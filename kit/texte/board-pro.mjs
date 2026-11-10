@@ -28,7 +28,7 @@ export const TEXTE = Object.freeze({
     proUnbekannt: "Unbekannter pro-Befehl: '{befehl}'. Erwartet: run | list",
     teilNichtInListe: "Kein Pro-Teil '{teil}'. Bekannt: {bekannt}",
     // Die Grenze zu Pro (Issue #1867, Plan #1866 E4, E9, E14)
-    proMeldung: "{funktion} gehört zu Pro, dem Teil des Kits für unbeaufsichtigte Läufe und den Betrieb im Unternehmen. Mehr dazu und Kontakt: {url}",
+    poProMeldung: "{funktion} gehört zu Pro, dem Teil des Kits für den Betrieb im Unternehmen. Mehr dazu und Kontakt: {url}",
     funktion_app: "Die Desktop-App",
     funktion_doctor: "Die Prüfung der Einrichtung mit doctor",
     funktion_update: "Das eigene Aktualisieren mit update",
@@ -53,7 +53,7 @@ export const TEXTE = Object.freeze({
     proUnbekannt: "Unknown pro command: '{befehl}'. Expected: run | list",
     teilNichtInListe: "No pro part '{teil}'. Known: {bekannt}",
     // The boundary to Pro (Issue #1867, Plan #1866 E4, E9, E14)
-    proMeldung: "{funktion} is part of Pro, the part of the kit for unattended runs and operation in a company. More and contact: {url}",
+    poProMeldung: "{funktion} is part of Pro, the part of the kit for operation in a company. More and contact: {url}",
     funktion_app: "The desktop app",
     funktion_doctor: "Checking the setup with doctor",
     funktion_update: "Updating with update",

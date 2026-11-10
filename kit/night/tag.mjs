@@ -43,7 +43,7 @@ import { LOKALER_KOMMENTARKOPF, PRUEFLAUF_BUDGET_DEFAULTS, SESSION_ABHAENGIGKEIT
   ladePruefLaufBudget, leseErgebnisText, leseKennzahlen, neueKommentare, pruefLaufBudgetDefaults,
   runSession, kennzeichenName, kennzeichenNamen } from "./session.mjs";
 import { hatFachplanReviewMarker, hatPlanReviewMarker } from "./bericht.mjs";
-import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, hatKlaerenLabel, wartendeSession } from "./wartend.mjs";
+import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, hatKlaerenLabel, vermerkBauen, wartendeSession } from "./wartend.mjs";
 import { KETTE_ZUSATZ, REVIEW_FERTIG_LABEL, beanspruchtGrund, belegteWurzeln, budgetDefaultsZeile,
   hatReviewFertigLabel, trackerImWorktreeUmleiten, vorabStandSetzen, wartendVermerken } from "./kette.mjs";
 
@@ -317,16 +317,14 @@ export const PRUEFLAUF_REST_ANKER = t("restAnker");
 
 /** Der Text des Vermerks aus `pruefLaufRestVermerken`, in der Sprache des Prozesses. */
 export function pruefLaufRestText(id, grund, schritt, stempel) {
-  return [
-    t("restAnker"),
-    "",
+  const einzelheiten = [
     t("restGelaufen", { stempel: stempel ?? t("ohneStempel") }),
     "",
     t("restUnvollstaendig", { grund, schritt }),
     "",
     t("restWeg", { id }),
-    "",
   ].join("\n");
+  return `${vermerkBauen({ kopf: t("restAnker"), was: t("poRestWas"), handlungen: [t("poRestHandlung", { id })], einzelheiten })}\n`;
 }
 
 /**
@@ -384,8 +382,9 @@ const PRUEFLAUF_STUFE = "pruefung";
  * falsche Ecke.
  */
 function pruefungNichtGestartet(kandidaten, grund) {
+  const text = vermerkBauen({ was: t("poNichtGestartetWas"), handlungen: [t("poNichtGestartetHandlung")], einzelheiten: t("nichtGestartet", { grund }) });
   for (const k of kandidaten) {
-    const res = abh.boardRoh("issue", "comment", String(k.id), "--text", t("nichtGestartet", { grund }));
+    const res = abh.boardRoh("issue", "comment", String(k.id), "--text", text);
     log(res.status === 0
       ? t("nichtGestartetGeschrieben", { id: k.id })
       : t("nichtGestartetFehler", { id: k.id, antwort: res.text.slice(0, 120) }));

@@ -31,10 +31,10 @@ export { TEXTE };
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
 
 // Der Anker des Halt-Kommentars der Kette, wie kit/night/kette.mjs ihn als
-// KETTE_HALT_ANKER schreibt — nur deutsch, das Register kennt ihn noch nicht. Ein Import aus
+// KETTE_HALT_ANKER schreibt, aus dem Register und in jeder Sprache gleich. Ein Import aus
 // kit/night/ koppelte das Board-Werkzeug an den Runner; der Gleichlauf steht als Test
 // in test/board-grooming-einstieg.test.mjs.
-export const KETTE_HALT_ANKER = "## Kette angehalten";
+export const KETTE_HALT_ANKER = markerName("ketteAngehalten", "de");
 
 // Der Vermerk, wie `offeneFragenGrund` in kit/night/kette.mjs ihn als erledigt liest
 // (`KEINE_PO_FRAGEN`): erste nichtleere Zeile, ein Listenstrich davor erlaubt.

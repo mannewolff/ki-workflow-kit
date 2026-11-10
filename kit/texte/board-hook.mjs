@@ -36,6 +36,7 @@ export const TEXTE = Object.freeze({
     eingabeUnlesbar: "Eingabe nicht lesbar ({grund})",
     dateiUnlesbar: "{pfad} nicht lesbar ({grund})",
     hookUnbekannt: "Unbekannter hook-Befehl: '{befehl}'",
+    sitzungsbeginnFehler: "board.mjs hook session-start: Pruefstand nicht gelesen ({grund})",
     schreibenAbgewiesen: "Abgewiesen: {werkzeug} auf {pfad} — der Pfad trifft die Schreibsperre \"{sperre}\" aus "
       + "permissions.deny. Diese Datei schreibt nur ein Mensch; der Schutz wird nicht umgangen, auch nicht ueber "
       + "die Shell. Das Paket haelt an, wie es die implement-Skills beschreiben: eigene Aenderungen namentlich "
@@ -69,6 +70,7 @@ export const TEXTE = Object.freeze({
     eingabeUnlesbar: "input not readable ({grund})",
     dateiUnlesbar: "{pfad} not readable ({grund})",
     hookUnbekannt: "Unknown hook command: '{befehl}'",
+    sitzungsbeginnFehler: "board.mjs hook session-start: check state not read ({grund})",
     schreibenAbgewiesen: "Rejected: {werkzeug} on {pfad} — the path matches the write lock \"{sperre}\" from "
       + "permissions.deny. Only a human writes this file; the protection is not bypassed, not via the shell "
       + "either. The package stops as the implement skills describe: revert your own changes by name, move the "

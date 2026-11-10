@@ -120,7 +120,7 @@ Nur eine Frage aus der Stopp-Klasse haelt an, genau eine je Halt. Was dann gesch
 
 1. Eigene uncommittete Aenderungen **namentlich** zuruecknehmen, selbst angelegte Dateien loeschen — nie pauschal den ganzen Arbeitsbaum verwerfen. Interaktiv koennen fremde Aenderungen darin liegen, und die gehoeren dem Menschen.
 2. `node .claude/kit/board.mjs issue label add <id> kit:clarify`
-3. Kommentar ans Issue nach der Transportregel (`CLAUDE-workflow.md`, „Lange Texte ans Board"): Datei `<tmpdir>/<id>-halt.md` stueckweise per Shell anlegen, dann `node .claude/kit/board.mjs issue comment <id> --text-file <tmpdir>/<id>-halt.md` — nie als Argument. Der Kommentar benennt den Punkt der Stopp-Klasse, die eine Frage und den Folgeschritt, diesen **woertlich**: `Daraus soll per /requirement eine fachliche Anforderung entstehen.` An genau diesem Satz erkennt der Runner den Halt-Kommentar; er steht dort als Konstante `HALT_FOLGESATZ` in `kit/night.mjs` und wird nicht umformuliert.
+3. Kommentar ans Issue in der festen Form (`CLAUDE-workflow.md`, „Meldungen an den PO“, Absatz „Halt an einer Entscheidung“), die Angaben nach der Transportregel (`CLAUDE-workflow.md`, „Lange Texte ans Board"): Datei `<tmpdir>/<id>-halt.json` stueckweise per Shell anlegen, dann `node .claude/kit/board.mjs issue stop-question <id> --file <tmpdir>/<id>-halt.json` — nie als Argument. Die Datei traegt `worum` (ein Satz in Alltagssprache), `fragen` mit genau einem Eintrag `{ "frage": …, "moeglichkeiten": [{ "name": …, "folge": … }, …], "empfehlung": { "nummer": …, "grund": … } }` — mindestens zwei Moeglichkeiten, und statt `empfehlung` der Satz `keineEmpfehlung`, wenn sich nichts empfehlen laesst — und `einzelheiten` mit dem Punkt der Stopp-Klasse und der technischen Begruendung. Den Folgesatz setzt das Kommando selbst als eigene Zeile darunter, **woertlich**: `Daraus soll per /requirement eine fachliche Anforderung entstehen.` An genau diesem Satz erkennt der Runner den Halt-Kommentar; er steht dort als Konstante `HALT_FOLGESATZ` in `kit/night.mjs` und wird nicht umformuliert. Er ist das Kennzeichen eines Halts und kuendigt keine Anforderung an. Endet das Kommando mit Exit 1, nennt `verstoesse` jede Stelle; die Session korrigiert die Datei und ruft es ein zweites Mal. **Verfehlt sie die Form auch dann**, schreibt sie den Halt wie bisher: Datei `<tmpdir>/<id>-halt.md` stueckweise per Shell anlegen, dann `node .claude/kit/board.mjs issue comment <id> --text-file <tmpdir>/<id>-halt.md` — nie als Argument —, mit dem Punkt der Stopp-Klasse, der einen Frage und dem Folgesatz woertlich. Die App bietet dann nur „Mit Claude besprechen“.
 4. `node .claude/kit/board.mjs issue move <id> backlog`
 5. Melden, dass die Frage am Board wartet und der Weg nach vorn `/requirement #<id>` ist — **kein Commit**. In `/implement-next` endet die Session damit; in `/implement-ready` geht der Lauf ohne weiteren Versuch an diesem Vorgang mit dem naechsten Ready-Issue weiter.
 
@@ -231,7 +231,7 @@ Nur explizit veränderte Dateien stagen — kein `git add -A` oder `git add .`. 
 Bericht ablegen und Karte nach In review ziehen ist **ein** Aufruf. Der Bericht steht als Argument in einfachen Anführungszeichen, ohne Zwischendatei, ohne Heredoc, ohne Pipe:
 
 ```bash
-node .claude/kit/board.mjs issue report <id> --text '## Abschlussbericht Issue #N
+node .claude/kit/board.mjs issue report <id> --author-model "<Modell der Sitzung>" --text '## Abschlussbericht Issue #N
 …'
 ```
 
@@ -246,7 +246,7 @@ node .claude/kit/board.mjs issue report <id> --part <n> --text '<Stück n>'
 Danach der abschließende Aufruf ohne `--text` — er setzt die Stücke in Nummernfolge zusammen, legt ab, zieht nach In review und räumt die Stücke erst danach:
 
 ```bash
-node .claude/kit/board.mjs issue report <id>
+node .claude/kit/board.mjs issue report <id> --author-model "<Modell der Sitzung>"
 ```
 
 Die letzte Zeile `Bericht-Lauf: <stempel>` setzt das Kit; die Session schreibt sie nicht. An ihr erkennt `issue report` den Bericht dieses Laufs: Eine Wiederholung legt keinen zweiten an, sondern lässt ihn bei gleichem Inhalt stehen und ersetzt ihn bei geändertem. **Scheitert die Meldung**, ist die Karte nicht bewegt, und die Ausgabe nennt den Grund. Die Wiederholung ist der Abschlussaufruf allein — bei der Stückform `issue report <id>` ohne `--text`, die Stücke liegen noch; bei der Einzelform derselbe Aufruf mit `--text`. Warum `issue report` von der Transportregel ausgenommen ist, steht in `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board". `issue report` zieht nur, wenn ein Commit dieses Laufs `Issue #N` nennt, sonst weist es ab und lässt Karte, Bericht und Stücke unberührt; ausgenommen sind `[Human]`-Karten, und `--without-commit '<Begründung>'` ist allein für Arbeit ohne Änderung im Repo da — die Begründung steht dann im Bericht.

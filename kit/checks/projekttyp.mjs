@@ -73,6 +73,19 @@ function lies(pfad) {
   try { return readFileSync(pfad, "utf-8"); } catch { return ""; }
 }
 
+/** Traegt die package.json der Wurzel ein Skript `test`? Fehlt sie oder ist sie kaputt: nein. */
+function hatTestSkript(wurzel) {
+  try { return typeof JSON.parse(lies(join(wurzel, "package.json"))).scripts?.test === "string"; } catch { return false; }
+}
+
+/** Das Pruefkommando, das die Ersteinrichtung vorschlaegt, oder null (Issue #2325). */
+export function pruefkommandoVorschlag(wurzel) {
+  const typ = erkenneProjekttyp(wurzel);
+  if (typ === "maven") return "mvn test";
+  if (typ === "gradle") return "./gradlew test";
+  return typ && hatTestSkript(wurzel) ? `${typ} test` : null;
+}
+
 /** Markiert einen Integrationslauf mit notAtCompletion; ein ausdruecklich gesetzter Wert bleibt. */
 function zurueckstellen(check) {
   const cmd = typeof check === "string" ? check : check?.cmd;

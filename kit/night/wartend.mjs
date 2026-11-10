@@ -45,9 +45,9 @@ import { abschlussDesLaufs, kartenpruefungAktiv, kartenpruefungStarten, umsetzun
   worktreesAufraeumen } from "./kitstand.mjs";
 import { abhaengigkeitsBefund, abhaengigkeitsBlock, parseDeps, gateKarte, kreisLogZeile, leseKarte,
   satisfiedIds } from "./abhaengigkeiten.mjs";
-import { frischeStufenFelder, KETTE_BUDGET_DEFAULTS, ladeKetteBudget, leseErgebnisText, leseKennzahlen, lesePruefung,
+import { anmeldungGescheitert, frischeStufenFelder, KETTE_BUDGET_DEFAULTS, ladeKetteBudget, leseErgebnisText, leseKennzahlen, lesePruefung,
   neueKommentare, paketWahl, runSession, salvagePrompt, stufenEinstellung, SALVAGE_TIMEOUT_MS, umsetzungKostenbudget,
-  verifyChecksForSalvage } from "./session.mjs";
+  verifyChecksForSalvage, vorpruefungFristMs } from "./session.mjs";
 import { bewertePruefung, verwerfeZusammenfassung, kommentareVon, zielUmsetzungMin } from "./bericht.mjs";
 import { anlassText, integrationFahren, integrationZeile, kartenpruefungStattText, mitReserve, nachholenEntfaelltText, nachholenNoetig, planGesperrtText, planVon, vorbereitungProText,
   vorbereitungStattText } from "./integration.mjs";
@@ -68,6 +68,19 @@ function t(schluessel, werte = {}) {
 
 /** Ein Text mit dem Praefix `Nachtlauf: `, das jeder Kommentar des Runners traegt. */
 const nachtlauf = (schluessel, werte = {}) => t("nachtlauf", { text: t(schluessel, werte) });
+
+// Der Baustein der Meldung an den PO, abgefangen wie das Register: Fehlt board/meldung.mjs neben
+// night.mjs, bleibt es beim bisherigen Text (Issue #2295, Plan #2238 A5, E5).
+const meldung = await import("../board/meldung.mjs").catch(() => null);
+
+/** Ein Vermerk am Board: Kopf, Teil fuer den PO, Handlungen und darunter die Einzelheiten. */
+export function vermerkBauen({ kopf, was, handlungen, einzelheiten }) {
+  if (meldung) return meldung.meldungBauen({ kopf, was, handlungen, einzelheiten, ziel: "board" });
+  return [kopf, einzelheiten].filter(Boolean).join("\n\n");
+}
+
+/** Der Teil fuer den PO aus den Schluesseln des Satzes und der einen Handlung. */
+const poTeil = (was, handlung, werte = {}) => ({ was: t(was, werte), handlungen: [t(handlung, werte)] });
 
 // Die Anker der Vermerke ohne Register, wie im Laufstand (Issue #1486).
 const ANKER_OHNE_REGISTER = Object.freeze({
@@ -200,6 +213,9 @@ export function wartendAnbinden(haken) {
 // dessen Reste im Stash liegen — dasselbe Muster wie STOPP_GRUND, fuer den Ausgang
 // `abgebrochen`, der den Lauf nicht anhaelt.
 let SALVAGE_GRUND = "";
+// Die Rettung dieser Runde ist gelungen (Issue #2322): Dann gilt ihre gruene Vorpruefung, nicht
+// der Nachweis der regulaeren Runde, und der Laufstand nennt sie.
+let SALVAGE_GELUNGEN = false;
 let ABBRUCH_GRUND = "";
 // Die Pakete, die in diesem Lauf abgebrochen sind (E15): Ein Paket, das von einem davon
 // abhaengt, zeigt am Gate `wartet` statt nur zurueckzugehen.
@@ -257,6 +273,7 @@ export function rundenMerkerZuruecksetzen() {
   ZEITLIMIT_BEENDET = false;
   HALT_ART = null;
   FESTGEFAHREN = null;
+  SALVAGE_GELUNGEN = false;
 }
 
 const MAX_ITERATIONS = 500; // Notbremse gegen Endlosschleifen, weit ueber jedem realen Lauf
@@ -320,6 +337,7 @@ export const GATE_ABLEHNUNG = {
     kurz: () => t("ungeprueftKurz"),
     log: () => t("ungeprueftLog"),
     kommentar: (id) => t("ungeprueftKommentar", { id }),
+    po: (id) => poTeil("poGateUngeprueftWas", "poGateUngeprueftHandlung", { id }),
   },
 };
 
@@ -427,10 +445,11 @@ export function warnWennLabelNirgendsVorkommt(ctx, ready) {
 /**
  * Die sieben Gruende, aus denen ein Ready-Issue nicht implementiert wird (Issue #404, #984).
  *
- * Rueckgabe: `null`, wenn das Issue drankommt — sonst `{ log, kommentar }` mit der
- * Protokollzeile und dem Text, der am Board haengen bleibt. Der Aufrufer verschiebt
- * das Issue danach ins Backlog; welcher Grund gilt, entscheidet allein diese
- * Funktion.
+ * Rueckgabe: `null`, wenn das Issue drankommt — sonst `{ log, kommentar, po }` mit der
+ * Protokollzeile, dem einzeiligen Text und dem Teil fuer den PO. `kommentar` ist zugleich der
+ * Grund in der Ergebnisdatei (Plan #2238, V4) und steht am Board unter den Einzelheiten, den
+ * ganzen Kommentar baut `gateVermerk`. Der Aufrufer verschiebt das Issue danach ins Backlog;
+ * welcher Grund gilt, entscheidet allein diese Funktion.
  *
  * Der volle Body wird erst geholt, wenn die fuenf Titel- und Label-Gates durch sind.
  * Ihn vorher zu laden waere ein Board-Aufruf je Issue, das ohnehin ausscheidet.
@@ -446,20 +465,24 @@ export function pruefeIssueGates(top, { gleichzeitig = false, unterwegs = null }
   const fremd = fremderHalter(top);
   if (fremd) return { art: "fremdLaeuft", auslassen: true, log: t("fremdLaeuftLog", { id: top.id, laufId: fremd.laufId }) };
   if (isFachlich(top.title)) {
-    return { log: t("gateFachlichLog", { id: top.id }), kommentar: nachtlauf("gateFachlich", { id: top.id }) };
+    return { log: t("gateFachlichLog", { id: top.id }), kommentar: nachtlauf("gateFachlich", { id: top.id }),
+      po: poTeil("poGateFachlichWas", "poGateFachlichHandlung", { id: top.id }) };
   }
   if (isIdee(top.title)) {
-    return { log: t("gateIdeeLog", { id: top.id }), kommentar: nachtlauf("gateIdee", { id: top.id }) };
+    return { log: t("gateIdeeLog", { id: top.id }), kommentar: nachtlauf("gateIdee", { id: top.id }),
+      po: poTeil("poGateIdeeWas", "poGateIdeeHandlung", { id: top.id }) };
   }
   if (isPlan(top.title)) {
-    return { log: t("gatePlanLog", { id: top.id }), kommentar: nachtlauf("gatePlan", { id: top.id }) };
+    return { log: t("gatePlanLog", { id: top.id }), kommentar: nachtlauf("gatePlan", { id: top.id }),
+      po: poTeil("poGatePlanWas", "poGatePlanHandlung", { id: top.id }) };
   }
   // Der Menschenschritt (Issue #984): Die Aufgabe liegt ausserhalb des Repositories, kein Zug
   // einer Sitzung erledigt sie. Der Kommentar sagt ausdruecklich, dass die Karte wartet und
   // nicht gescheitert ist — sonst sieht sie im Backlog aus wie ein gescheitertes Paket, und
   // wer die Spalten beim naechsten Blick aufs Board liest, findet sie nicht mehr da, wo er sie hingelegt hat.
   if (isMensch(top.title)) {
-    return { log: t("gateMenschLog", { id: top.id }), kommentar: nachtlauf("gateMensch") };
+    return { log: t("gateMenschLog", { id: top.id }), kommentar: nachtlauf("gateMensch"),
+      po: poTeil("poGateMenschWas", "poGateMenschHandlung") };
   }
   // Das Label bleibt dabei stehen: Es abzunehmen ist Sache des Menschen (A4).
   if (hatKlaerenLabel(top)) {
@@ -468,6 +491,7 @@ export function pruefeIssueGates(top, { gleichzeitig = false, unterwegs = null }
       log: t("gateKlaerenLog", { id: top.id, label }),
       grundArt: "klaeren",
       kommentar: nachtlauf("gateKlaeren", { label }),
+      po: poTeil("poGateKlaerenWas", "poGateKlaerenHandlung", { id: top.id }),
     };
   }
   // Auch dieses Label bleibt stehen (E11): Erst wenn der Mensch es abnimmt, prueft das
@@ -476,6 +500,7 @@ export function pruefeIssueGates(top, { gleichzeitig = false, unterwegs = null }
     return {
       log: t("gateGeschuetztLog", { id: top.id, label: kitLabel("geschuetzt", "kit:protected") }),
       kommentar: geschuetztGateText(),
+      po: poTeil("poGateGeschuetztWas", "poGateGeschuetztHandlung"),
     };
   }
 
@@ -496,6 +521,7 @@ export function pruefeIssueGates(top, { gleichzeitig = false, unterwegs = null }
       return {
         log: `#${top.id} ${texte.log()}`,
         kommentar: t("nachtlauf", { text: texte.kommentar(top.id) }),
+        po: texte.po(top.id),
       };
     }
   }
@@ -516,6 +542,7 @@ export function pruefeIssueGates(top, { gleichzeitig = false, unterwegs = null }
       grundArt: "abhaengigkeit",
       log: t("gateAbhaengigkeitLog", { id: top.id, nummern: unmet.map((d) => "#" + d).join(", ") }),
       kommentar: nachtlauf("gateAbhaengigkeit", { nummern: unmet.map((d) => "#" + d).join(", ") }),
+      po: poTeil("poGateAbhaengigkeitWas", "poGateAbhaengigkeitHandlung", { nummern: unmet.map((d) => "#" + d).join(", ") }),
       block: abhaengigkeitsBlock(befund),
       kreisLog: befund.kreise.map((k) => kreisLogZeile(top.id, k)),
     };
@@ -528,6 +555,16 @@ export function pruefeIssueGates(top, { gleichzeitig = false, unterwegs = null }
     log(t("dokumentVerweis", { id: top.id, verweise }));
   }
   return null;
+}
+
+/**
+ * Der Board-Kommentar eines Gates (Issue #2295, Plan #2238 A5, V4): der Teil fuer den PO, darunter
+ * der heutige Text samt Label-Nennung und dem Befund-Block. `gate.kommentar` bleibt einzeilig,
+ * denn er ist auch der Grund in der Ergebnisdatei.
+ */
+export function gateVermerk(gate) {
+  const einzelheiten = gate.block ? `${gate.kommentar}\n\n${gate.block}` : gate.kommentar;
+  return gate.po ? vermerkBauen({ ...gate.po, einzelheiten }) : einzelheiten;
 }
 
 // Wie lange ein Laufstand von einem anderen Rechner als lebend gilt (E5): die Vorgabe der
@@ -673,6 +710,11 @@ export function geschuetztAmBoardVermerken(karte, gate) {
  * Aufrufers). Wer die letzten beiden zusammenfasst, schreibt entweder eine
  * Fehlschlag-Zeile zu viel oder eine zu wenig.
  *
+ * Die Vorpruefung kuendigt sich an und hat eine Frist (Issue #2322), denn sie blockiert den
+ * Runner: Protokollzeile und Laufstand stehen vor ihrem Start. Ein Fristablauf ist
+ * `nichtMoeglich` wie rote Pruefungen. Ausgelassen wird sie nie — ohne sie fehlte dem Salvage
+ * die Grundlage.
+ *
  * Der Ausgang `gescheitert` traegt seit Issue #672 drei unterscheidbare Endzustaende,
  * weil sie nach dem Lauf drei verschiedene Griffe verlangen (seit Issue #1089 traegt der erste
  * den eigenen Rueckgabewert `ohneCommit`; die beiden anderen bleiben harter Stopp):
@@ -684,13 +726,19 @@ export function geschuetztAmBoardVermerken(karte, gate) {
  * einzige Spur, die die Salvage-Session sicher hinterlaesst.
  */
 async function versucheSalvage(top, args, sessionWahl, res, pruefung) {
+  const minuten = Math.ceil(vorpruefungFristMs() / 60_000);
+  log(t("vorpruefungStart", { id: top.id, minuten }));
+  standSetzen(top.id, "laeuft", t("standVorpruefung", { zeit: new Date().toISOString(), minuten }));
   const checks = verifyChecksForSalvage(ZUSTAND.config, top.id);
   if (!checks.ok) {
     // Kommando und Ausgabe dazu (Issue #668): Ohne sie stand hier ein Satz, der nur das
     // Urteil nannte. Wer nach dem Lauf sichtet, braucht den Befund — die letzten Zeilen sind
     // dieselbe Menge, die auch der Salvage-Prompt mitgibt.
     const tail = (checks.output || "").trim().split("\n").slice(-15).join("\n");
-    log(t("salvageNichtMoeglich", { grund: grundCheckRot(checks.rotesKommando ?? t("unbenanntesKommando"), t("vorpruefung")) }));
+    const grund = checks.fristAbgelaufen
+      ? t("grundVorpruefungFrist", { minuten })
+      : grundCheckRot(checks.rotesKommando ?? t("unbenanntesKommando"), t("vorpruefung"));
+    log(t("salvageNichtMoeglich", { grund }));
     if (tail) log(t("ausgabeRot", { tail }));
     return "nichtMoeglich";
   }
@@ -717,6 +765,7 @@ async function versucheSalvage(top, args, sessionWahl, res, pruefung) {
   const reste = abh.gitReste();
   if (salvaged && reste.length === 0) {
     log(t("salvageErfolg", { commit: lastCommitHash(), id: top.id }));
+    SALVAGE_GELUNGEN = true;
     // EIN Satz zum Zeitabbruch der regulaeren Runde, nicht der volle Vermerk (Plan #974,
     // E11): Kein Stand-Abschnitt und keine Empfehlung — an einer fertigen Karte ist nichts
     // zu teilen, und wer den Abbruch nach dem Lauf einordnen will, braucht hier nur die Auskunft,
@@ -906,8 +955,6 @@ export function wartendVermerk(schlusstext, pfade = []) {
     : stand;
 
   const teile = [
-    anker("wartend"),
-    "",
     grundWartend(),
     "",
     t("zuletztBekannt"),
@@ -921,7 +968,8 @@ export function wartendVermerk(schlusstext, pfade = []) {
     teile.push("", t("imArbeitsverzeichnis"), "", resteText(pfade));
   }
 
-  return `${teile.join("\n")}\n`;
+  const po = poTeil("poWartendWas", "poWartendHandlung");
+  return `${vermerkBauen({ kopf: anker("wartend"), ...po, einzelheiten: teile.join("\n") })}\n`;
 }
 
 /**
@@ -1000,8 +1048,6 @@ export function zeitlimitVermerk(grenzeMin, fortschritt, pfade = []) {
   }
 
   const teile = [
-    anker("zeitgrenze"),
-    "",
     t("zeitlimitGrund", { grund: grundZeitlimit(), grenze: grenzeText(grenzeMin) }),
     t("zeitlimitUhr"),
     "",
@@ -1024,7 +1070,8 @@ export function zeitlimitVermerk(grenzeMin, fortschritt, pfade = []) {
     teile.push("", t("imArbeitsverzeichnis"), "", resteText(pfade));
   }
 
-  return `${teile.join("\n")}\n`;
+  const po = poTeil("poZeitgrenzeWas", "poZeitgrenzeHandlung");
+  return `${vermerkBauen({ kopf: anker("zeitgrenze"), ...po, einzelheiten: teile.join("\n") })}\n`;
 }
 
 /**
@@ -1038,8 +1085,8 @@ export const FESTGEFAHREN_ANKER = anker("festgefahren");
  *
  * Reine Funktion wie `zeitlimitVermerk`: die Angaben der Bremse `{ pruefung, fehler,
  * versuche }`, die Laufzeit bis zum Abbruch und die Grenze in Minuten hinein, Text heraus.
- * Den Ort der gesicherten Aenderungen nennt er nicht — den Stash-Namen stellt `resteSichern`
- * voran (Review-Fund 4); bei sauberem Baum (`sauber`) sagt er selbst, dass nichts zu sichern
+ * Den Ort der gesicherten Aenderungen nennt er nicht — den Stash-Namen haengt `resteSichern`
+ * an (Review-Fund 4, Issue #2295); bei sauberem Baum (`sauber`) sagt er selbst, dass nichts zu sichern
  * war. Eine fehlende Angabe steht als "nicht bekannt" da, nie als erfundener Wert.
  */
 export function festgefahrenVermerk(info, laufzeitMin, grenzeMin, sauber = false) {
@@ -1047,8 +1094,6 @@ export function festgefahrenVermerk(info, laufzeitMin, grenzeMin, sauber = false
   const versuche = Number.isInteger(info?.versuche) ? t("versucheGleich", { anzahl: info.versuche }) : unbekannt;
   const laufzeit = laufzeitMin === null || laufzeitMin === undefined || laufzeitMin === "" ? unbekannt : t("minuten", { anzahl: laufzeitMin });
   const teile = [
-    anker("festgefahren"),
-    "",
     t("festgefahrenGrund", { grund: grundFestgefahren() }),
     "",
     t("festgefahrenPruefung", { wert: info?.pruefung || unbekannt }),
@@ -1060,7 +1105,8 @@ export function festgefahrenVermerk(info, laufzeitMin, grenzeMin, sauber = false
     t("keinRettungsversuch"),
   ];
   if (sauber) teile.push("", t("nichtsGesichert"));
-  return `${teile.join("\n")}\n`;
+  const po = poTeil("poFestgefahrenWas", "poFestgefahrenHandlung");
+  return `${vermerkBauen({ kopf: anker("festgefahren"), ...po, einzelheiten: teile.join("\n") })}\n`;
 }
 
 /**
@@ -1160,7 +1206,7 @@ function haltMitUnsauberemBaum(top, minutes, vorher) {
   const satz = t("haltUnsauber", { minuten: minutes, id: top.id, befund });
   log(`  ${satz}`);
   const getan = haltArt === "klaeren" ? t("haltGetanKlaeren", { label }) : t("haltGetanGeschuetzt");
-  abh.board("issue", "comment", String(top.id), "--text", nachtlauf("haltUnsauberKommentar", { getan }));
+  abh.board("issue", "comment", String(top.id), "--text", vermerkBauen({ was: t("poHaltUnsauber"), handlungen: null, einzelheiten: nachtlauf("haltUnsauberKommentar", { getan }) }));
   merkeHartenStopp("harterStopp", `${satz} ${resteText(abh.gitReste())}`);
   return "hardStop";
 }
@@ -1221,7 +1267,7 @@ async function behandleDirtyRunde(top, args, minutes, salvageAttempted, res, pru
   const satz = t("fehlschlagDirty", { minuten: minutes, id: top.id, grund });
   log(`  ${satz}`);
   // Der Vermerk ERWEITERT den Kommentar, anders als im Rueckstellungsfall: Dort ist er
-  // die ganze Botschaft, hier steht der Fehlschlag davor — mit den Pfaden aus
+  // die ganze Botschaft, hier folgt ihm der Fehlschlag (Issue #2295) — mit den Pfaden aus
   // `gitReste()`, denn der Baum ist unsauber.
   const vermerk = rundenVermerk(grund, res, abh.gitReste());
   return resteSichern(top, `${satz} ${resteText(abh.gitReste())}`, nachtlauf("fehlschlagDirtyKommentar", { grund }), vermerk);
@@ -1235,7 +1281,7 @@ function festgefahrenMerken(res) {
 
 /**
  * Die gebremste Runde mit unsauberem Baum (Issue #1390, Plan #1386, E9): `resteSichern`
- * unveraendert — Stash `nachtrest #<id> <lauf>`, Kommentar mit dem Stash vorn, Backlog; misslingt
+ * unveraendert — Stash `nachtrest #<id> <lauf>`, Kommentar mit dem Stash am Ende, Backlog; misslingt
  * der Stash, harter Stopp. Nur die Rueckgabe `abgebrochen` wird zu `festgefahren`.
  */
 function festgefahrenSichern(top, minutes, res) {
@@ -1425,7 +1471,9 @@ function resteSichern(top, grund, kommentar, vermerk = null) {
   }
   log(t("stashGesichert", { id: top.id, name }));
   const text = t("stashKommentar", { kommentar, name });
-  abh.board("issue", "comment", String(top.id), "--text", vermerk ? `${text}\n\n${vermerk}` : text);
+  // Der Vermerk zuerst (Issue #2295, E5): Er traegt Anker und Teil fuer den PO, der Ort der
+  // Sicherung gehoert ans Ende der Einzelheiten.
+  abh.board("issue", "comment", String(top.id), "--text", vermerk ? `${vermerk}\n${text}` : text);
   abh.board("issue", "move", String(top.id), "backlog");
   ABBRUCH_GRUND = t("abbruchGrund", { grund, name });
   return "abgebrochen";
@@ -1584,6 +1632,15 @@ export async function werteRunde({ top, res: sitzung, minutes, args, salvageAtte
   // Die Bremse (Issue #1390, Plan #1386, E7): aus dem Strom (`res.festgefahren`), sonst —
   // ohne Strom — aus der Zusammenfassung, die die Sitzung hinterliess.
   const res = sitzung?.festgefahren ? sitzung : { ...sitzung, festgefahren: bremseAusZusammenfassung(top.id) };
+  // Die abgelaufene Anmeldung (Issue #2373) liegt an keiner Karte und betraefe jede weitere
+  // Sitzung ebenso: harter Stopp, die Karte bleibt, wo sie liegt, auch ein Commit und Reste
+  // im Baum. Ein Rettungsversuch scheiterte an derselben Anmeldung.
+  if (anmeldungGescheitert(res.stdout)) {
+    const satz = t("anmeldungAbgelaufen", { minuten: minutes, id: top.id });
+    merkeHartenStopp("umgebung", `${satz} ${resteText(abh.gitReste())}`);
+    anhaltenVermerken(satz);
+    return "hardStop";
+  }
   // Der Zustand kommt vom Einzelabruf an der Karte, nicht aus der Sammelliste
   // `issue list --status in_review` (Issue #927): Im Lauf night-run-2026-09-25-061517
   // fuehrte die Liste eine Karte nicht, die nachweislich in In review stand — die
@@ -1736,7 +1793,7 @@ function stelleRundeZurueck(top, res, minutes, pruefung) {
  * Die Einheit traegt denselben Text, der am Board haengt. Als blosser Zaehler bliebe
  * beim Sichten offen, WELCHES Issue an welchem Gate liegt.
  */
-function stelleAmGateZurueck(top, gate) {
+export function stelleAmGateZurueck(top, gate) {
   log(gate.log);
   // Beim geschuetzten Treffer erst der Move, dann Label und Kommentar (E11) — der Kommentar
   // ist der Halt-Text samt Label-Zeile, ein zweiter entsteht nicht.
@@ -1749,8 +1806,7 @@ function stelleAmGateZurueck(top, gate) {
   // Die zweite Logzeile je Kreis (Issue #1063, E10) — die erste bleibt einzeilig wie bisher.
   for (const zeile of gate.kreisLog ?? []) log(zeile);
   // Der Befund-Block des Abhaengigkeits-Gates (Issue #1062, E10) nur hier, an der Karte.
-  const text = gate.block ? `${gate.kommentar}\n\n${gate.block}` : gate.kommentar;
-  abh.board("issue", "comment", String(top.id), "--text", text);
+  abh.board("issue", "comment", String(top.id), "--text", gateVermerk(gate));
   abh.board("issue", "move", String(top.id), "backlog");
   // Die Art des Grundes liest der Melder statt des Textes (Issue #1426); ein Gate ohne
   // eigene Art — Titel-Praefix, Review-Freigabe — ist `sonst`.
@@ -1968,6 +2024,7 @@ const RUNDEN_STAND = { erfolg: "fertig", angehalten: "wartet" };
 
 /** Der Grund im Laufstand einer Runde, je Ausgang aus dem, was die Auswertung schon weiss. */
 function rundenStandGrund(ausgang, { einheit, pruefung, res, commit }) {
+  if (ausgang === "erfolg" && SALVAGE_GELUNGEN) return t("standSalvageErfolg", { commit });
   if (ausgang === "erfolg") return t("standErfolg", { zustand: pruefung?.zustand ?? "ungeprueft", commit });
   if (ausgang === "angehalten") return t(HALT_STAND_TEXT[HALT_ART ?? "klaeren"]);
   if (ausgang === "deferred") return t("standWeiter", { grund: rundenGrund(res, pruefung) });
@@ -2507,6 +2564,15 @@ async function paketNachSession(eintrag, args, lauf, nacht) {
     paketAbschliessen(eintrag, { ausgang: "hardStop", grund: kopf }, lauf, nacht);
     return;
   }
+  // Die abgelaufene Anmeldung (Issue #2373): Der Lauf beginnt nichts mehr. Ein schon fertiges
+  // Paket geht trotzdem zur Uebernahme, seine Arbeit laege sonst in einer verworfenen Arbeitskopie.
+  const anmeldung = anmeldungGescheitert(eintrag.res?.stdout) ? t("anmeldungAbgelaufen", { minuten, id: paket.id }) : null;
+  if (anmeldung) {
+    log(`  ${anmeldung}`, schritt);
+    merkeHartenStopp("umgebung", anmeldung);
+    lauf.hardStop = true;
+    nacht.neueStoppen = true;
+  }
   await paketAuswerten(paket, paket.arbeitskopie);
   lauf.pruefungen.push(paket.pruefung);
   if (paket.erfolg) {
@@ -2514,7 +2580,7 @@ async function paketNachSession(eintrag, args, lauf, nacht) {
     nacht.fertig.set(paket.id, eintrag);
     return;
   }
-  paketAbschliessen(eintrag, paketOhneErgebnis(eintrag, minuten), lauf, nacht);
+  paketAbschliessen(eintrag, anmeldung ? { ausgang: "hardStop", grund: anmeldung } : paketOhneErgebnis(eintrag, minuten), lauf, nacht);
 }
 
 /**

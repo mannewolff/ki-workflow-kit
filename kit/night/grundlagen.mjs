@@ -239,7 +239,6 @@ const SCHALTER_FLAGS = {
   "--chain": "kette",
   "--check": "pruefen",
   "--dry-run": "dryRun",
-  "--yolo": "yolo",
   "--no-checks-ok": "noChecksOk",
   // Nur die Vorbereitung der Veroeffentlichung, und losgeloest von der aufrufenden Session (Issue #2139).
   "--prepare": "vorbereiten",
@@ -285,6 +284,10 @@ function entfallenesFlag(a) {
   fail(t("entfallenesFlag", { flag: a, zusatz }));
 }
 
+// Der Schalter, der alle Berechtigungspruefungen der Sessions abschaltete, ist entfernt (Issue #2319).
+// Wie ein entfallenes Flag endet er mit einer eigenen Meldung statt als unbekanntes Argument.
+const ENTFERNTER_SCHALTER = "--yolo";
+
 // Die frueheren deutschen Namen (Issue #1565, Plan #1548 E8): Es gibt sie nicht mehr, auch
 // nicht fuer eine Uebergangszeit. Wie ein entfallenes Flag enden sie mit dem Namen, der jetzt
 // gilt, statt als unbekanntes Argument. Der deutsche Name des Waechters erreicht den Parser,
@@ -302,6 +305,7 @@ const DEUTSCHE_FLAGS = { "--kette": "--chain", "--pruefen": "--check", "--waecht
 function liesArgument(args, argv, i) {
   const a = argv[i];
   if (ENTFALLENE_FLAGS.has(a)) entfallenesFlag(a);
+  if (a === ENTFERNTER_SCHALTER) fail(t("schalterEntfernt", { flag: a }));
   if (Object.hasOwn(DEUTSCHE_FLAGS, a)) fail(t("altname", { name: a, englisch: DEUTSCHE_FLAGS[a] }));
   if (a === "--verbose") return liesVerbose(args, argv, i) + 1;
   if (Object.hasOwn(WERT_FLAGS, a)) {
@@ -319,7 +323,7 @@ export function parseArgs(argv) {
   // max bleibt bewusst null: Der Default haengt am Modus, und der steht erst fest,
   // wenn alle Flags gelesen sind. Ein unbedingtes 10 hier machte einen modusabhaengigen
   // Wert von einem gesetzten ununterscheidbar (Issue #517). pruefeArgs loest ihn auf.
-  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, yolo: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, nochmal: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null };
+  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, nochmal: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null };
   let i = 0;
   while (i < argv.length) {
     i = liesArgument(args, argv, i);

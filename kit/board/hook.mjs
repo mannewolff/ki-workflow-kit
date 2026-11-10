@@ -3,7 +3,8 @@
  * board/hook.mjs — Hook gegen Pipe und Umleitung hinter ausgenommenen Kommandos im
  * Board-Werkzeug (Issue #1223, Plan #1199, E17): die Pruefungen `pruefeBashZeile` und
  * `pruefeHintergrund` und der Befehl `hook bash-check`; dazu der Befehl `hook write-check`
- * gegen Schreibwerkzeuge an geschuetzten Dateien (Issue #1740).
+ * gegen Schreibwerkzeuge an geschuetzten Dateien (Issue #1740) und der Befehl
+ * `hook session-start` fuer den Pruefstand zu Beginn der Sitzung (Issue #2316).
  *
  * Ein Teil von kit/board.mjs. Der Einstieg laedt ihn erst nach der Auskunft ueber
  * --version und --help und exportiert seine Namen unveraendert weiter. Dieser Teil
@@ -17,8 +18,10 @@
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
 
+import { spawnSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { fail } from "./grundlagen.mjs";
 import { schreibSperrenPfade, tokenFormen, trifftGeschuetzt } from "./geschuetzt.mjs";
@@ -377,10 +380,47 @@ function strengeAbgesenkt(eingabe, datei) {
   return { schluessel: "strengeAbgewiesen", werte: { liste: abschwaechungen.map((a) => `  - ${abschwaechungText(a)}`).join("\n") } };
 }
 
+// ============================================================
+// Pruefstand zu Beginn der Sitzung (Issue #2316, Plan #2309, E1, E13)
+// ============================================================
+
+// Unter dem `timeout` von 20 s des Hook-Eintrags: Der Abruf darf 10 s dauern, und ein Ueberschreiten
+// endet hier mit Exit 0 statt im Abbruch durch Claude Code.
+const SITZUNGSBEGINN_FRIST_MS = 15_000;
+
+const gesetzt = (wert) => typeof wert === "string" && wert.trim() !== "";
+
+/**
+ * `hook session-start` — SessionStart-Hook von Claude Code: die Zeile aus
+ * `worktree.mjs card-check-state --fetch` als `systemMessage` fuer den Menschen und als
+ * `additionalContext` fuer die Sitzung. Der Runner (`KIT_AGENT_MODEL`) und die Desktop-App
+ * (`KIT_APP_SESSION`, die App zeigt den Pruefstand selbst) bekommen nichts, auch keinen Abruf.
+ * Exit immer 0: Ein Fehler hier darf keine Sitzung aufhalten, er steht nur auf stderr.
+ */
+export function hookSitzungsbeginn({ spawn = spawnSync, env = process.env, cwd = process.cwd() } = {}) {
+  const ohneAusgabe = { exitCode: 0, stdout: "", stderr: "" };
+  if (gesetzt(env.KIT_AGENT_MODEL) || gesetzt(env.KIT_APP_SESSION)) return ohneAusgabe;
+  const gescheitert = (grund) => ({ ...ohneAusgabe, stderr: `${t("sitzungsbeginnFehler", { grund })}\n` });
+
+  const skript = fileURLToPath(new URL("../worktree.mjs", import.meta.url));
+  const res = spawn(process.execPath, [skript, "card-check-state", "--fetch"], { cwd: env.CLAUDE_PROJECT_DIR || cwd, encoding: "utf-8", env, timeout: SITZUNGSBEGINN_FRIST_MS });
+  let antwort;
+  try {
+    antwort = JSON.parse(String(res.stdout ?? "").trim().split(/\r?\n/).at(-1));
+  } catch {
+    return gescheitert(res.error?.message || String(res.stderr ?? "").trim() || `Exit ${res.status}`);
+  }
+  if (antwort?.ok === false) return gescheitert(antwort.fehler);
+  if (!antwort?.zeile) return ohneAusgabe;
+  const ausgabe = { systemMessage: antwort.zeile, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: antwort.zeile } };
+  return { ...ohneAusgabe, stdout: `${JSON.stringify(ausgabe)}\n` };
+}
+
 export async function dispatchHook(command, hilfe) {
-  const pruefung = { "bash-check": hookBashPruefen, "write-check": hookSchreibenPruefen }[command];
+  const pruefung = { "bash-check": hookBashPruefen, "write-check": hookSchreibenPruefen, "session-start": hookSitzungsbeginn }[command];
   if (pruefung) {
-    const { exitCode, stderr } = pruefung();
+    const { exitCode, stdout, stderr } = pruefung();
+    if (stdout) process.stdout.write(stdout);
     if (stderr) process.stderr.write(stderr);
     process.exitCode = exitCode;
     return;

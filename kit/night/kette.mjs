@@ -53,9 +53,11 @@ import { flatten, kennzahlenAddieren, ketteBudgetDefaults, kostenAddieren, KETTE
 import { berichtFuerKette, berichtSchreiben, hatPlanReviewMarker, kommentareVon, planReviewWert,
   pruefBericht, vorbereitungsBericht, wartendeMenschenschritte } from "./bericht.mjs";
 import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, geschuetztAmBoardVermerken, hatKlaerenLabel, laufeRunde,
-  pruefeIssueGates, rundenMerker, traegtLabel, wartendVermerk, wartendeSession } from "./wartend.mjs";
+  pruefeIssueGates, rundenMerker, traegtLabel, vermerkBauen, gateVermerk, wartendVermerk, wartendeSession } from "./wartend.mjs";
 import { integrationAusVorbereitung, integrationFahren, integrationObergrenzeMs, kartenpruefungStattText, menschKarte,
   vorbereitungProText, vorbereitungStattText } from "./integration.mjs";
+
+import { haltFormFehler, haltFragenLesen, haltMeldungBauen, meldungBauen } from "../board/meldung.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-kette.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-kette.mjs";
@@ -605,7 +607,7 @@ export const ABDECKUNG_ZUSATZ = "Dieser Lauf ist unbeaufsichtigt: Es sieht niema
   + "Beende deine Arbeit nicht, solange eine von dir angestossene lange Arbeit laeuft: "
   + "Warte auf ihr Ergebnis oder brich sie ab und melde den Abbruch als Fehlschlag.";
 // Der Anker des Halt-Kommentars am Fachplan.
-export const KETTE_HALT_ANKER = "## Kette angehalten";
+export const KETTE_HALT_ANKER = namen ? namen.markerName("ketteAngehalten", "de") : "## Kette angehalten";
 // Die Routing-Labels der beiden entfallenen Betriebsarten: Wer sie noch setzt, bekommt
 // eine Zeile im Protokoll statt eines stillen Laufs (Fachplan #635, Kriterium 12).
 const ALTE_ROUTING_LABELS = ["kit:nightreview", "kit:nightplan", "kit:nightissues"];
@@ -1556,7 +1558,10 @@ async function stufePakete(kette, planId) {
     const nachherPlan = abh.board("issue", "get", planId);
     const halt = neueKommentare(vorherPlan, nachherPlan).find((k) => erkenneMarker(String(k)) === "issuesHalt");
     if (halt) {
-      return { ausgang: "angehalten", grund: t("paketeStoppFrage", { id: planId }), dokId: planId, frage: halt };
+      // Die Frage steht im Plan (Plan #2310, A9); der Kommentar traegt sie nur, wenn der Abschnitt
+      // keine nennt, etwa bei einem offenen Vertrag.
+      const frage = stoppFragenGrund(nachherPlan.body) === null ? halt : abschnittText(nachherPlan.body, OFFENE_FRAGEN_UEBERSCHRIFT) || halt;
+      return { ausgang: "angehalten", grund: t("paketeStoppFrage", { id: planId }), dokId: planId, frage };
     }
     return { ausgang: "abgebrochen", grund: t("keinPaket", { id: planId }) };
   }
@@ -1728,8 +1733,7 @@ function gateVermerken(karte, id, gate) {
   if (gate.art === "geschuetzt") {
     geschuetztAmBoardVermerken(karte, gate);
   } else if (gate.unmet) {
-    const text = gate.block ? `${gate.kommentar}\n\n${gate.block}` : gate.kommentar;
-    const res = abh.boardRoh("issue", "comment", id, "--text", text);
+    const res = abh.boardRoh("issue", "comment", id, "--text", gateVermerk(gate));
     if (res.status !== 0) log(t("abhaengigkeitNicht", { id, text: res.text.slice(0, 200) }));
   }
 }
@@ -1774,7 +1778,11 @@ export function umsetzungBudgetGrund(kette, lauf) {
  * der Karte schon denselben Vermerk, liefert die Funktion `null`.
  */
 export function pushVermerk(karte, verweise) {
-  const text = t("pushVermerk", { verweise });
+  const text = vermerkBauen({
+    was: t("poPushWartenWas"),
+    handlungen: [t("poPushWartenHandlung")],
+    einzelheiten: t("pushVermerk", { verweise }),
+  });
   return kommentareVon(karte).at(-1)?.trim() === text ? null : text;
 }
 
@@ -2145,6 +2153,12 @@ function haltWegNachVorn(kette, planId) {
   ];
 }
 
+/** Worum es geht und die Fragen, wenn `frage` vollstaendig in der Form steht (Plan #2310, E3), sonst `null`. */
+function haltInDerForm(frage) {
+  const gelesen = haltFragenLesen(frage);
+  return gelesen && haltFormFehler(gelesen).length === 0 ? gelesen : null;
+}
+
 /**
  * Der Halt der Kette (Plan #638, A8): die eine Frage als Kommentar an der gekennzeichneten
  * Karte und kit:klaeren dort. Der Plan bleibt als Entwurf stehen. Das Label abnehmen darf
@@ -2153,6 +2167,9 @@ function haltWegNachVorn(kette, planId) {
  * Adressat ist die Karte, die das Kennzeichen trug (Issue #896), nicht die Wurzel: Beim
  * Plan-Auftrag ist das der Plan selbst, und ein `kit:klaeren` an der fachlichen
  * Anforderung sperrte dort eine Karte, die in diesem Lauf nichts beauftragt hat.
+ *
+ * Oben steht die Frage in Alltagssprache, darunter getrennt der technische Teil (Plan #2310, A9).
+ * Eine Frage ausserhalb der Form steht nur dort, oben dann der feste Text (E3).
  */
 function haltAmAuftrag(kette, ergebnis) {
   const ziel = String(kette.karte.id);
@@ -2160,16 +2177,17 @@ function haltAmAuftrag(kette, ergebnis) {
   // bevor sie an einer Stopp-Frage halten kann, und der Plan-Auftrag bringt sie mit.
   const planId = kette.stufen.plan?.id ?? ergebnis.dokId;
   const pfad = join(tmpdir(), `night-halt-${process.pid}-${ziel}-${ZUSTAND.LAUF_STEMPEL ?? abh.jetzt().getTime()}.md`);
-  const text = [
-    KETTE_HALT_ANKER,
-    "",
+  const einzelheiten = [
     t("haltKopf", { stempel: ZUSTAND.LAUF_STEMPEL ?? t("ohneStempel"), stufe: ergebnis.stufe, dok: ergebnis.dokId, grund: ergebnis.grund }),
     "",
     ergebnis.frage,
     "",
     ...haltWegNachVorn(kette, planId),
-    "",
   ].join("\n");
+  const form = haltInDerForm(ergebnis.frage);
+  const text = form
+    ? haltMeldungBauen({ kopf: KETTE_HALT_ANKER, ...form, einzelheiten, ziel: "board" })
+    : meldungBauen({ kopf: KETTE_HALT_ANKER, was: t("poHaltOhneForm"), handlungen: null, einzelheiten, ziel: "board" });
   writeFileSync(pfad, text, "utf-8");
   try {
     abh.board("issue", "comment", ziel, "--text-file", pfad);
@@ -2677,7 +2695,7 @@ function ketteNichtGestartet(kandidaten, grund) {
  * versucht, haengte der Karte den Hinweis mehrfach an. Ein gescheiterter Board-Aufruf
  * wird protokolliert und haelt den Lauf nicht auf — der Kommentar ist Hinweis, kein Gate.
  */
-function pruefungFehltKommentieren(u, anker = KETTE_UNGEPRUEFT_ANKER) {
+function pruefungFehltKommentieren(u, anker = KETTE_UNGEPRUEFT_ANKER, po = "Ungeprueft") {
   const karte = leseKarte(u.id);
   if (!karte) {
     log(t("hinweisNichtLesbar", { id: u.id }));
@@ -2688,7 +2706,8 @@ function pruefungFehltKommentieren(u, anker = KETTE_UNGEPRUEFT_ANKER) {
     return;
   }
   const kopf = namen ? namen.markerName(namen.erkenneMarker(anker), namen.prozessSprache()) : anker;
-  const res = abh.boardRoh("issue", "comment", String(u.id), "--text", `${kopf}\n\n${u.grund}.\n`);
+  const text = vermerkBauen({ kopf, was: t(`poKette${po}Was`), handlungen: [t(`poKette${po}Handlung`, { id: u.id })], einzelheiten: `${u.grund}.` });
+  const res = abh.boardRoh("issue", "comment", String(u.id), "--text", `${text}\n`);
   log(res.status === 0
     ? t("hinweisGeschrieben", { id: u.id })
     : t("hinweisNicht", { id: u.id, text: res.text.slice(0, 120) }));
@@ -2739,7 +2758,7 @@ function uebersprungeneVerbuchen(uebersprungen, alle, kettenLabel, dryRun) {
     // auch dort, er ist nur eine Protokollzeile.
     if (!dryRun && abgelehnt.includes(u)) pruefungFehltKommentieren(u);
     // Die unpassende Einstellung (Issue #1244, A9) auf demselben Weg, mit eigenem Anker.
-    if (!dryRun && istZielUnpassendGrund(u.grund)) pruefungFehltKommentieren(u, KETTE_ZIEL_ANKER);
+    if (!dryRun && istZielUnpassendGrund(u.grund)) pruefungFehltKommentieren(u, KETTE_ZIEL_ANKER, "Ziel");
   }
   hinweisAufUnbekanntesKennzeichen(alle, abgelehnt, kettenLabel);
 }

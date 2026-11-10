@@ -42,6 +42,33 @@ git log origin/<productionBranch>..origin/<mainBranch> --oneline
 
 Diese Commits kommen in den PR-Body als Änderungsübersicht.
 
+**Der Versuch beginnt hier** (Plan #1831, E3, E4, E7). Vor Schritt 3, in der Hauptkopie:
+
+```bash
+node .claude/kit/board.mjs code delivery begin --stage merge
+```
+
+Das Kommando hält Name und Zeitpunkt der Freigabe fest und trägt ein ausstehendes Ergebnis des
+Build-Diensts an den Paketen früherer Läufe nach. Die Basis der Meldung holt der Skill gleich danach,
+die Ausgabe des zweiten Aufrufs ist `<sha origin/<productionBranch>>`:
+
+```bash
+git fetch origin <productionBranch>
+git rev-parse origin/<productionBranch>
+```
+
+**Jeder Halt danach meldet sich** an die Karten, in der Hauptkopie — auch auf dem kurzen Weg und
+wenn der PR in Schritt 10 nicht entsteht:
+
+```bash
+node .claude/kit/board.mjs code delivery end --base <sha origin/<productionBranch>> --commit <sha origin/<mainBranch>> --outcome nicht-veroeffentlicht --model "<Modell der Sitzung>"
+```
+
+`<sha origin/<mainBranch>>` ist der Stand aus Schritt 3, der veröffentlicht werden sollte; ab dem
+Release-Commit in Schritt 7 steht dort dessen Hash. `<Modell der Sitzung>` ist die Modellkennung der
+laufenden Sitzung, etwa `claude-opus-5-5`. Scheitert einer dieser Aufrufe, steht das als eine Zeile
+im Bericht und hält nichts auf.
+
 ### 3. CI-Status prüfen (Gate — vor dem Release)
 
 Die `buildChecks` sind ein gutes Gate, aber sie messen nur, was diese Maschine messen
@@ -83,7 +110,7 @@ mit hinaus. Die CI urteilt weiter über genau den Stand, der veröffentlicht wir
 
 Das Ergebnis entscheidet:
 
-- **`rot`: kein PR.** Der Skill nennt die roten Jobs mit Namen und endet. Dieselbe Härte wie beim buildChecks-Gate — ein Release ist der teuerste Zeitpunkt für eine Warnung, die man überliest. **Exit-Code 1 der Achse wird wie `rot` behandelt**, denn ein Adapterfehler darf kein Freifahrtschein sein.
+- **`rot`: kein PR.** Der Skill nennt die roten Jobs mit Namen und endet. Dieselbe Härte wie beim buildChecks-Gate — ein Release ist der teuerste Zeitpunkt für eine Warnung, die man überliest. **Exit-Code 1 der Achse wird wie `rot` behandelt**, denn ein Adapterfehler darf kein Freifahrtschein sein. Den Halt meldet er mit `--outcome nicht-veroeffentlicht` wie in Schritt 2.
 - **`laeuft`:** Der Skill nennt die laufenden Jobs und fragt genau einmal: `CI läuft noch. PR trotzdem erstellen? (ja/nein)`. Nur die Antwort `ja` fährt fort; jede andere Antwort endet ohne PR. `merge production` läuft nur auf die getippte Phrase und damit nie unbeaufsichtigt, die Rückfrage ist hier also unproblematisch.
 - **`keine`:** Der Lauf fährt unverändert weiter — ein Projekt ohne CI ist nicht releaseunfähig.
 
@@ -123,8 +150,9 @@ Das Kommando prüft die laufende Version: Ihr Tag `v<version>` liegt auf dem Ser
 `RELEASING.md` des ausgelieferten Stands trägt den Abschnitt `## rollback production`. Gehandelt
 wird nach dem Feld `halt`:
 
-- **`halt: true`** — der Skill endet hier: kein Worktree, kein Prüflauf, kein PR. Er gibt je
-  Eintrag in `fehlt` dessen `text` aus. Bei `grund` `tag` ist das das Tag-Kommando aus
+- **`halt: true`** — der Skill endet hier: kein Worktree, kein Prüflauf, kein PR. Er gibt das Feld
+  `meldung` wörtlich aus: oben der Teil für den PO, darunter unter „Einzelheiten für den
+  Support“ je Eintrag in `fehlt` dessen `text`. Bei `grund` `tag` ist das das Tag-Kommando aus
   Schritt 9 für die laufende Version; `<commit>` ist ihr Commit `chore: v<version>` auf
   `origin/<productionBranch>`. Bei `grund` `abschnitt` nennt der Text den fehlenden Abschnitt
   `## rollback production` in `RELEASING.md`, der ausgeliefert sein muss. Ist alles
@@ -376,6 +404,11 @@ dort und wird hier nicht wiederholt. Jedes Ende dieses Ablaufs ohne Push auf
 `<mainBranch>` — Rot, Fristablauf, abgewiesener Push — endet hier ohne PR, weiter mit
 Schritt 8. Ohne `pushCheck` im Build-Dienst bleibt es beim direkten Push oben.
 
+**Keine eigene Meldung für diesen Push** (Plan #1831, E11).
+Der Push des Release-Commits wird nicht zusätzlich als Übertragung gemeldet, auf keinem der beiden
+Wege: Der Release-Commit trägt kein `(Issue #N)`, und mehr geht hier nicht hinaus. Die Meldung aus
+dem Weg über den Build-Dienst von /push-main entfällt darum.
+
 ### 8. Rückweg, Nachziehen, Worktree abbauen
 
 > `Schritt 8 von 12 — Rueckweg und Abbau (laeuft)`
@@ -460,6 +493,16 @@ node .claude/kit/board.mjs code pr \
 
 Der Adapter erstellt den PR/MR provider-unabhaengig. Bei `codeHost: local` gibt er einen gefuehrten Merge-Dialog aus.
 
+**Die Veröffentlichung an die Karten melden** (Plan #1831, E7). Sobald der PR steht, in der
+Hauptkopie:
+
+```bash
+node .claude/kit/board.mjs code delivery end --base <sha origin/<productionBranch>> --commit <sha Release-Commit> --pr <url> --outcome pr-angelegt --model "<Modell der Sitzung>"
+```
+
+`<sha Release-Commit>` ist der Hash aus Schritt 7, ohne Release-Commit `<sha origin/<mainBranch>>`.
+Liefert der Adapter keine URL (`codeHost: local`), entfällt `--pr`.
+
 ### 11. GitHub-Release-Kommando ausgeben — erst nach dem Tag ausführbar
 
 Am Ende dieses Laufs existiert der Tag **noch nicht**: Schritt 9 hat nur die
@@ -485,6 +528,8 @@ mit Release.
 
 ### 12. PR/MR-URL und die beiden Kommandos zurückgeben
 
+Die Rückmeldung beginnt mit einem Satz für den PO, in der Sprache des Projekts und ohne Entwicklerbegriffe: nach dem PR „Die neue Version ist vorbereitet, aber noch nicht veröffentlicht. Sie wird veröffentlicht, sobald die Übernahme unter der Adresse unten freigegeben ist.“; endet der Lauf ohne PR (rote Prüfung, Abbruch), „Es wurde nichts veröffentlicht.“ mit genau einer Aussage: Das Kit versucht es selbst, er muss entscheiden, oder er braucht den Support. Die Angaben unten folgen darunter.
+
 Gib die URL aus dem Adapter-Output aus, gefolgt von den Kommandos aus Schritt 9
 und 11 in **einem** Code-Block. Der Merge ist Mannes Aufgabe — Claude merged nicht,
 und den Tag setzt er ebenfalls selbst.
@@ -509,6 +554,8 @@ Grund.
 > git tag -a vX.Y.Z <hash> -m "Release vX.Y.Z" && git push origin vX.Y.Z
 > gh release create vX.Y.Z --title vX.Y.Z --notes-file <pfad>
 > ```
+
+**Schlusszeile.** Ist `nichtGemeldet` in der Ausgabe von `code delivery begin` oder `end` nicht leer, endet die Rückmeldung mit der Zeile `Nicht gemeldet: #<a>, #<b>`. Diese Karten tragen die Meldung nicht; am Ausgang des Laufs ändert das nichts.
 
 ## Der kurze Weg
 

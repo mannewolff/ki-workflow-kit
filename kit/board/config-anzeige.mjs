@@ -127,7 +127,7 @@ export const EINSTELLUNGEN = Object.freeze({
   "night.concurrentPackages": paar("Gleichzeitige Aufgaben", "Tasks at the same time"),
   "night.implementationNightMin": paar("Zeitrahmen eines Umsetzungslaufs", "Implementation run time limit"),
   "night.implementationCostUsd": paar("Kostenrahmen je Umsetzung", "Cost limit per implementation"),
-  "night.logRetentionDays": paar("Aufbewahrung der Protokolle", "How long records are kept"),
+  "night.logRetentionDays": paar("Aufbewahrung der Aufzeichnungen", "How long records are kept"),
   checkRun: paar("Täglicher Prüfdurchlauf", "Daily review run"),
   "checkRun.label": paar("Kennzeichen für den Prüfdurchlauf", "Marker for the review run"),
   "checkRun.checkMin": paar("Zeitrahmen je Prüfung", "Time limit per review"),

@@ -215,7 +215,7 @@ function bahnWert(rest) {
 // Der Wert der Ergebnis-Zeile (A10): `Issue #M`, `Idee <ideaId>` bzw. `Idea <ideaId>`, `Commit <sha>`.
 const ERGEBNIS = /^(?:Issue\s+#(\d+)|(?:Idee|Idea)\s+(\S+)|Commit\s+([0-9a-f]{7,40}))(?:\s|$)/i;
 // Der Spur-Kommentar der Zielskills als erste nichtleere Zeile: `Fortsetzung: Issue #M` bzw. `Fortsetzung: Idee <ideaId> …`.
-const FORTSETZUNG = /^Fortsetzung:\s*(?:Issue\s+#(\d+)|Idee\s+(\S+))(?:\s|$)/;
+export const FORTSETZUNG = /^Fortsetzung:\s*(?:Issue\s+#(\d+)|Idee\s+(\S+))(?:\s|$)/;
 
 function ergebnisAus(m, quelle) {
   if (!m) return null;

@@ -172,6 +172,16 @@ node .claude/kit/board.mjs release attach-card --version <v> --issue <n>
 
 `<n>` ist das Feld `id` aus `issue create`, `<v>` die `version` des Eintrags. Erst mit `attach-card` greifen die Nachprüfung in `push main` und das Label aus E9. Scheitert `issue create`, bleibt es bei der Zeile oben. Scheitert `label add`, wird das gemeldet und hält nicht auf. Scheitert `attach-card`, nennt der Startstatus die angelegte Karte und den Aufruf zum Wiederholen — ein zweites `issue create` für denselben Hotfix entfällt dann. Die angelegte Karte steht als Zeile `Hotfix <version>: Karte #<n> angelegt` statt der Zeile `ohne Karte`. Dieser Schritt legt nur Karten an; er ändert keine Datei im Projekt.
 
+### 6e. Prüfstand der Karten (beide Modi)
+
+**Pro.** Der Prüfstand der Karten gehört zu Pro (Plan #2309, E1). In Community entfällt dieser Schritt ohne Zeile; ob die Installation Community ist, sagt das Feld `ausgabe` aus Schritt 6b. In Pro sagt ein eigener Aufruf, wie es um die Prüfung der fertigen Karten steht:
+
+```bash
+node .claude/kit/board.mjs app card-check-state --fetch
+```
+
+Das Feld `zeile` steht unverändert als eigene Zeile unter der Kopfzeile. Den Stand legt der Skill nicht selbst aus. Ist `zeile` leer, erscheint nichts. Exit ungleich 0 bleibt still, kein Fehler: Die Ausnahme der unbekannten Achse aus Schritt 3 gilt auch für ein Kit, das `card-check-state` noch nicht kennt.
+
 ### 7. Zusammenfassung ausgeben
 
 Kompakter Session-Start-Stand.

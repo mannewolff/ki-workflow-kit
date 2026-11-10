@@ -143,6 +143,19 @@ Gelesen werden:
   Schritt 7; alle anderen Schritte bleiben. Endet der Aufruf mit einem Fehler (ungültiger
   Wert), hält der Skill an — kein Rückfall auf den lokalen Weg.
 
+**Der Versuch beginnt hier** (Plan #1831, E3, E4). Nach dem Lesen der Config, in der Hauptkopie:
+
+```bash
+node .claude/kit/board.mjs code delivery begin --stage push
+```
+
+Das Kommando hält Name und Zeitpunkt der Freigabe fest und trägt ein ausstehendes Ergebnis des
+Build-Diensts an den Paketen früherer Läufe nach. Ab hier ruft jeder Ausgang dieses Laufs einmal
+`code delivery end`, immer aus der Hauptkopie, denn dort liegt die Versuchsdatei.
+`<Modell der Sitzung>` ist die Modellkennung der laufenden Sitzung, etwa `claude-opus-5-5`.
+Scheitert einer dieser Aufrufe, steht das als eine Zeile im Bericht und hält nichts auf.
+Im Modus `prepare` entfällt der Aufruf, denn er überträgt nichts (E12).
+
 ### 2. Stand prüfen
 
 ```bash
@@ -185,7 +198,9 @@ seinen Feldern:
   `Hotfix v<version> fehlt im Hauptzweig — Karte #<karte>` (bei `karte: null`: `ohne Karte`)
   und den Weg: ein Commit im Bereich mit der Zeile `Hotfix: v<version>` im Body, wie ihn die
   Karte „Hotfix v<version> in den Hauptzweig übernehmen“ aus `/hotfix-production`, Schritt 12,
-  beschreibt. Danach endet er; ein neuer Anlauf gibt frei, sobald die Zeile im Bereich liegt.
+  beschreibt. Den Halt meldet er wie in Schritt 8 mit `--outcome nicht-uebertragen`,
+  `--base origin/<mainBranch>` und `--commit <mainBranch>`, ohne `--way`. Danach endet er; ein
+  neuer Anlauf gibt frei, sobald die Zeile im Bereich liegt.
 - **`uebernommen` nicht leer** — der Fix steckt im Bereich. Der Lauf merkt sich je Eintrag
   `version` und `commit`: Schritt 3 macht den Auslieferungszweig zum Vorfahren, Schritt 5 holt
   das Review nach, Schritt 7 schließt den Hotfix ab.
@@ -228,6 +243,16 @@ wo eine Kette mit dem Ziel „Veröffentlichung vorbereitet“ den Stand unbeauf
 In Pro entfällt er: Dort gibt es keine Vorbereitung (Plan #2145, E14), und der Worktree entsteht
 auf dem lokalen `<mainBranch>` wie bei `uebernehmen: false`.
 
+**Die Basis festhalten** (Plan #1831, E15). Direkt nach dem Fetch, in der Hauptkopie; die Ausgabe
+ist `<basis>` in jedem `code delivery end` dieses Laufs:
+
+```bash
+git rev-parse origin/<mainBranch>
+```
+
+Gemerkt wird der Commit, nicht der Name: Nach dem Push zeigt `origin/<mainBranch>` auf den neuen
+Stand, und zwischen ihm und dem gepushten Commit läge kein Paket mehr.
+
 **Das Urteil zuerst** (Plan #2131, A9; Kriterium 4 der fachlichen Quelle #2130). Vor jedem
 weiteren Schritt — vor Worktree, Prüflauf und Push — nennt der Skill in einer Zeile, ob für den
 Stand ein grünes Urteil vorliegt. Grün ist es bei `uebernehmen: true`. Sonst nennt die Zeile den
@@ -266,6 +291,10 @@ Sicherheitsprüfung trägt (eine ältere Kit-Fassung) oder keines mit `gruen`. D
 Sicherheitsprüfung in Schritt 5 (Plan #1988, E8). Das Ergebnis `entfallen` mit Vermerk trägt eine
 Vorbereitung, deren Strenge die Prüfung vor die Auslieferung legt; `check-preparation` nimmt es
 nur an, solange die Strenge das weiter tut (Issue #2116).
+
+Beim Nicht-Übernehmen ruft der Skill hier kein `code delivery end`: Der Versuch läuft weiter, und
+erst sein Ausgang meldet sich. Die Datei der Vorbereitung liest nur `--way vorbereitet`, und eine
+übernommene Vorbereitung wird erst nach ihrer Meldung in Schritt 7 verworfen (Plan #1831, E15).
 
 Das Kommando `create` räumt liegengebliebene Release-Worktrees ab, legt den neuen außerhalb des
 Repos an, spiegelt `.claude/` hinein (Kit-Kopie, Config, Token) und gibt den Pfad als JSON
@@ -634,6 +663,21 @@ git -C <pfad> push origin HEAD:<mainBranch>
 Fast-Forward; wird er abgewiesen, ist `origin` zwischenzeitlich weitergelaufen — dann endet
 der Lauf mit dieser Meldung, und der Mensch entscheidet.
 
+**Die Übertragung an die Karten melden** (Plan #1831, E6, E15). Nur nach dem gelungenen Push,
+unmittelbar danach und in der Hauptkopie; `<sha>` ist die Ausgabe von
+`git -C <pfad> rev-parse HEAD`. Auf dem lokalen Weg:
+
+```bash
+node .claude/kit/board.mjs code delivery end --base <basis> --commit <sha> --way lokal --in <pfad> --outcome uebertragen --model "<Modell der Sitzung>"
+```
+
+Hat Schritt 3 eine Vorbereitung übernommen, zählt ihr Prüflauf, auch auf dem Weg über den
+Build-Dienst:
+
+```bash
+node .claude/kit/board.mjs code delivery end --base <basis> --commit <sha> --way vorbereitet --outcome uebertragen --model "<Modell der Sitzung>"
+```
+
 Nach dem Push auf `<mainBranch>` — auch auf dem Weg über den Build-Dienst — verwirft der
 Skill eine übernommene Vorbereitung mit `check-preparation --discard`, wie in
 Schritt 3 beschrieben. Ohne Push bleibt sie für den nächsten Anlauf liegen.
@@ -697,6 +741,23 @@ der Absatz, und der Hotfix bleibt offen.
 Die drei Schritte laufen **immer**, auch nach einem roten Prüflauf, einem Rebase-Konflikt,
 einem Halt im Vor-Push-Schritt oder einem abgewiesenen Push — ein liegengebliebener Worktree ist genau der Rest, den
 dieser Weg beseitigt.
+
+**Einen Halt an die Karten melden** (Plan #1831, E3, E15). Hat dieser Lauf nicht auf
+`<mainBranch>` gepusht, steht zuerst diese Meldung, in der Hauptkopie und solange der Worktree
+noch steht:
+
+```bash
+node .claude/kit/board.mjs code delivery end --base <basis> --commit <sha> --way lokal --in <pfad> --outcome nicht-uebertragen --model "<Modell der Sitzung>"
+```
+
+- `--commit`: bei einem Halt in Schritt 3 (Rebase-Konflikt, gescheiterter Merge,
+  `create` ohne Worktree) das lokale `<mainBranch>`, und `--in <pfad>` entfällt, denn gelaufen ist
+  noch nichts. Bei einem Halt in Schritt 5 und danach `HEAD` des Release-Worktrees, also die
+  Ausgabe von `git -C <pfad> rev-parse HEAD`.
+- `--way`: Das Beispiel ist der lokale Weg. Der Notfallweg nennt `--way notfall --in <pfad>`, eine
+  übernommene Vorbereitung `--way vorbereitet`. Auf dem Weg über den Build-Dienst steht
+  `--way build-dienst`, nach einem roten Urteil `--way build-dienst --build rot`, nach einem grünen
+  Urteil und abgewiesenem Push `--way build-dienst --build gruen`, jeweils ohne `--in`.
 
 **Den Anlauf festhalten** (Plan #2131, A12; Kriterium 6 der fachlichen Quelle #2130). Zuerst,
 in der Hauptkopie, eine Zeile für diesen Anlauf in `.claude/veroeffentlichungen.tsv`:
@@ -768,6 +829,8 @@ node .claude/kit/worktree.mjs remove <pfad>
 
 ### 9. Bestätigung
 
+Die Bestätigung beginnt mit einem Satz für den PO, in der Sprache des Projekts und ohne Entwicklerbegriffe: nach einem gelungenen Push „Deine Änderungen sind veröffentlicht. Du kannst sie jetzt testen.“; ohne Veröffentlichung (rote Prüfung, Abbruch, abgewiesener Push) zuerst das Feld `meldung` aus `attempt`, `create` oder `publish-state` wörtlich, und fehlt es, „Es wurde nichts veröffentlicht.“ mit dem, was er jetzt tun kann. Die Angaben unten folgen darunter.
+
 Melde den neuen Stand auf `origin/<mainBranch>` mit dem letzten Commit-Hash.
 
 **Die Nachweiszeile, je erzeugtem Commit.** Nenne den Hash, das Ergebnis des deckenden
@@ -819,6 +882,8 @@ Haupt-Working-Tree unberührt geblieben ist.
 Hinweis auf nächsten Schritt:
 > "Commit-Batch gepusht. Wenn der Test-Server automatisch zieht: dort prüfen. Dann auf Wunsch \`merge production\` für den PR nach production."
 
+**Schlusszeile.** Ist `nichtGemeldet` in der Ausgabe von `code delivery begin` oder `end` nicht leer, endet die Bestätigung mit der Zeile `Nicht gemeldet: #<a>, #<b>`. Diese Karten tragen die Meldung nicht; am Ausgang des Laufs ändert das nichts.
+
 ## Der geprüfte Stand (`publish-state`)
 
 **Pro.** Gilt, wenn Schritt 1 im Feld `"pushPruefung"` ein Objekt mit `"ort": "buildDienst"`
@@ -832,7 +897,8 @@ Schritte 3 bis 9 entfallen; dieser Weg zählt seine eigenen, `Schritt k von 4`.
 **Offene Hotfixes.** Hat Schritt 2 übernommene Hotfixes gemeldet (`uebernommen` nicht leer),
 endet der Lauf vor Schritt 1 mit diesem Grund: Den Auslieferungszweig zum Vorfahren machen und das
 Review nachholen (Schritt 3 und 5) veränderte den geprüften Stand. Der Weg nach vorn ist
-`/push-main full`.
+`/push-main full`. Den Halt meldet er wie unten für ein anderes `ergebnis` als `gruen`, mit dem
+lokalen `<mainBranch>` als `--commit`.
 
 > `Schritt 1 von 4 — Stand lesen (laeuft)`
 
@@ -844,7 +910,7 @@ node .claude/kit/worktree.mjs publish-state
 
 Das Kommando holt `origin` selbst und meldet als JSON `ergebnis`, `commit`, `zweig` (der eigene
 Prüfzweig dieses Rechners), `karten`, `jobs`, `adresse`, `sicherheit`, `kitStand`, `handgriff`,
-`ursache` und `naechsterSchritt`. Im Kit-Repo steht davor eine Zeile `Kit-Stand:` mit Commit und
+`ursache`, `naechsterSchritt` und `meldung`. Im Kit-Repo steht davor eine Zeile `Kit-Stand:` mit Commit und
 Herkunft; der Skill gibt sie unverändert weiter, denn mit diesem Stand des Kits arbeitet der Lauf
 (Plan #2145, E16). Dann nennt er in einer Zeile das `ergebnis` mit den Karten aus `karten`.
 Gehandelt wird allein nach `ergebnis`:
@@ -858,13 +924,32 @@ Gehandelt wird allein nach `ergebnis`:
   frei; er wartet nicht.
 - **`nicht-geprueft`**, **`konflikt`** und **`unvollstaendig`** — der Skill nennt `ursache`, bei
   einem Fund an der Umgebung dazu `handgriff`.
+- **`nicht-lesbar`** — das Ergebnis der Prüfung ließ sich gerade nicht abrufen, weil `git fetch`
+  oder die Abfrage des Build-Diensts scheiterte oder der Aufruf aus einer Sandbox kam; am Stand ist
+  nichts falsch. Der Lauf endet ohne Push und ohne `attempt`, `meldung` wird wörtlich ausgegeben.
+  Eine interaktive Sitzung darf den Aufruf einmal wiederholen, als eigenen Aufruf allein in der
+  Zeile; eine Sitzung des Runners (gesetztes `KIT_AGENT_MODEL`) tut es nicht.
 - **`nichts`** — es gibt nichts zu veröffentlichen.
+
+Trägt die Ausgabe `meldung`, gibt der Skill sie wörtlich aus, bevor er anhält oder fragt: oben der
+Teil für den PO, darunter die Einzelheiten für den Support mit `ursache`, den roten Jobs, der
+`adresse` und `naechsterSchritt`; was die Punkte oben nennen, steht damit schon dort und wird nicht
+wiederholt (Plan #2238, A9).
+
+Endet der Lauf hier, meldet der Skill das zuerst an die Karten, in der Hauptkopie und bei
+`nicht-lesbar` erst nach einer Wiederholung. `<commit>` ist der Wert aus `publish-state`, fehlt er,
+das lokale `<mainBranch>`; bei `rot` kommt `--build rot` hinzu:
+
+```bash
+node .claude/kit/board.mjs code delivery end --base origin/<mainBranch> --commit <commit> --way build-dienst --outcome nicht-uebertragen --model "<Modell der Sitzung>"
+```
 
 Bei jedem anderen `ergebnis` als `gruen` endet der Lauf mit `naechsterSchritt` als letzter
 Zeile — ohne Push, ohne `attempt`, ohne eigene Prüfung und ohne Start. Ein solches `push main`
 zählt nicht als Anlauf (Kriterium 6 der fachlichen Quelle #2130). Eine erneute Prüfung desselben
 Stands löst der Mensch aus; `naechsterSchritt` nennt dann
-`node .claude/kit/night.mjs --card-check --again`. Fällt der Build-Dienst aus, bleibt dem
+`node .claude/kit/night.mjs --card-check --again`, bei `nicht-lesbar` dagegen
+`node .claude/kit/worktree.mjs publish-state`, denn dort gibt es nichts neu zu prüfen. Fällt der Build-Dienst aus, bleibt dem
 Inhaber der Notfallweg `/push-main emergency`; den vollen Weg mit eigenem Prüflauf gibt es nur
 mit `/push-main full`.
 
@@ -873,7 +958,7 @@ mit `/push-main full`.
 Ohne grünes Urteil der Sicherheitsprüfung gibt nur das ausdrückliche `ja` des Menschen frei
 (#1978, Kriterium 9). Trägt `sicherheit` kein `ergebnis` `gruen` oder ist es `null`, fragt der
 Skill wörtlich: „Sicherheitsprüfung für <commit> nicht grün: <ergebnis oder keine>. Ohne sie
-veröffentlichen?“ Alles außer `ja` endet ohne Push; den Anlauf hält dann `attempt` mit
+veröffentlichen?“ Alles außer `ja` (im englischen Projekt `yes`) endet ohne Push; den Anlauf hält dann `attempt` mit
 `--result red` (Sicherheitsprüfung `rot`) oder `--result aborted` (sonst) fest, beide mit
 `--reason`. Nach einem `ja` vermerkt die Bestätigung „ohne Sicherheitsprüfung veröffentlicht“.
 
@@ -895,6 +980,8 @@ Build-Dienst geprüft hat, bei erreichbarem Code-Host in höchstens 10 Minuten u
 Den Schutz des Hauptzweigs prüft der Code-Host am Commit selbst (#1346). **Kein `--force`.** Wird
 der Push abgewiesen, ist `origin` seit `publish-state` weitergelaufen: Der Skill hält den Anlauf mit
 `--result aborted --reason "<Meldung>"` fest und endet; ein neues `push main` liest den Stand neu.
+Endet der Lauf hier ohne Push, nach einem Nein zur Sicherheitsprüfung oder einem abgewiesenen Push,
+meldet er das wie oben, mit `--build gruen`.
 
 > `Schritt 3 von 4 — Anlauf und Nullpunkt (laeuft)`
 
@@ -911,6 +998,12 @@ node .claude/kit/checks.mjs integration --pushed <commit>
 Der erste hält den einen Anlauf dieser Veröffentlichung fest (wie in Schritt 8), der zweite setzt
 den Nullpunkt des Integrationslaufs (wie in Schritt 7). Scheitert einer, steht das als eine Zeile
 im Bericht; der Push ist schon geschehen.
+
+Dazu die Meldung an die Karten (Plan #1831, E6), ebenfalls in der Hauptkopie:
+
+```bash
+node .claude/kit/board.mjs code delivery end --base <basis> --commit <commit> --way build-dienst --build gruen --outcome uebertragen --model "<Modell der Sitzung>"
+```
 
 > `Schritt 4 von 4 — Nachziehen und Prüfzweig (laeuft)`
 
@@ -943,7 +1036,7 @@ löscht der Skill nie: Sie räumt der andere Rechner bei seiner nächsten Prüfu
 `origin/<mainBranch>` seine Commits als Patch enthält, damit seine Statusdatei nie auf einen fremd
 gelöschten Zweig zeigt. Scheitert das Löschen, steht es als eine Zeile im Bericht.
 
-**Bestätigung.** Der Bericht nennt den neuen Stand von `origin/<mainBranch>` mit dem Hash, die
+**Bestätigung.** Sie beginnt mit dem Satz für den PO aus Schritt 9. Der Bericht nennt den neuen Stand von `origin/<mainBranch>` mit dem Hash, die
 Zeile `Kit-Stand:`, falls `publish-state` sie ausgab, die Karten aus `karten` und die
 Nachweiszeile:
 
@@ -956,7 +1049,7 @@ Dazu das Ergebnis der Sicherheitsprüfung aus `sicherheit` mit ihren Befunden, n
 welchem Grund nicht und ob der Prüfzweig gelöscht ist. Hat das Projekt einen Mutationstest
 eingerichtet, steht `Mutationstest: im Build-Dienst gelaufen, Ergebnis im Build-Log` dort. Der
 CI-Hinweis entfällt: Der Build-Dienst hat vor dem Push geprüft. Den Hinweis auf den nächsten Schritt
-gibt der Skill wie in Schritt 9.
+und die Schlusszeile zu `nichtGemeldet` gibt der Skill wie in Schritt 9.
 
 ## Weg über den Build-Dienst (`pushCheck`)
 
@@ -1050,7 +1143,13 @@ wird der Batch, der hinausgeht. `kritisch` und `ausfall` halten an wie dort.
    git -C <pfad> push origin HEAD:<mainBranch>
    ```
 
-   Für ihn gilt der Absatz zu `--force` und zum abgewiesenen Push aus Schritt 7.
+   Für ihn gilt der Absatz zu `--force` und zum abgewiesenen Push aus Schritt 7. Unmittelbar
+   danach, in der Hauptkopie und vor dem Verwerfen der Vorbereitung, die Meldung an die Karten;
+   auf einem übernommenen Stand gilt `--way vorbereitet` wie in Schritt 7:
+
+   ```bash
+   node .claude/kit/board.mjs code delivery end --base <basis> --commit <sha> --way build-dienst --build gruen --outcome uebertragen --model "<Modell der Sitzung>"
+   ```
 
 **Bei `rot` hält der Skill an wie bei einem roten Lauf in Schritt 5:** kein Push auf
 `<mainBranch>`, Meldung, welcher Job rot ist (die Liste `jobs` des Aufrufs), und die
@@ -1143,6 +1242,12 @@ läuft wie in Schritt 5; `kritisch` hält an, `ausfall` wird erfragt wie dort.
    node .claude/kit/checks.mjs integration --pushed <sha>
    ```
 
+6. Nur wenn der Push gelang: die Meldung an die Karten, in der Hauptkopie und vor Schritt 8:
+
+   ```bash
+   node .claude/kit/board.mjs code delivery end --base <basis> --commit <sha> --way notfall --in <pfad> --outcome uebertragen --model "<Modell der Sitzung>"
+   ```
+
 Danach Schritt 8 wie oben, auch nach einem Halt.
 
 **Schritt 9 auf diesem Weg** nennt in der Nachweiszeile den lokalen Lauf wie auf dem
@@ -1170,6 +1275,8 @@ gehört zu Community: In Pro gibt es keine Vorbereitung, an ihre Stelle tritt di
 
 **Schritte 1 bis 6** wie oben, mit diesen Abweichungen:
 
+- **An die Karten geht nichts** (Plan #1831, E12): Der Modus überträgt nichts, den vorbereiteten
+  Stand meldet erst das nächste `push main`.
 - **Schritt 3:** Der Fetch in der Hauptkopie (`git fetch origin <mainBranch>`) ist erlaubt,
   weil der Runner die Umsetzungssperre hält — kein Bau verliert dabei den Boden.
   `check-preparation` entfällt. Der Worktree entsteht mit eigenem Präfix:
@@ -1215,7 +1322,7 @@ node .claude/kit/worktree.mjs record-preparation <pfad> --result <green|green-op
   offenen Punkt heißt das Ergebnis `green-open`.
 - Den Build-Dienst-Punkt setzt das Kommando selbst — die Session übergibt ihn nicht.
 
-**Danach Schritt 8 ohne Nachziehen:** `return` und `remove` wie oben,
+**Danach Schritt 8 ohne Nachziehen und ohne Meldung an die Karten:** `return` und `remove` wie oben,
 `catch-up-check` und das Rebase des lokalen `<mainBranch>` entfallen. Schritt 9 meldet
 das Ergebnis von `record-preparation`.
 

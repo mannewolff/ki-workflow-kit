@@ -235,10 +235,13 @@ export function nachziehenPruefen(repoRoot = process.cwd(), sperren = [UMSETZUNG
 //
 // Die Kette arbeitet in einem eigenen Worktree ausserhalb des Repos: Im Repo laege
 // er als untracked Verzeichnis im `git status` des Umsetzungslaufs. `.claude/` ist bis
-// auf `workflow.config.json` und `launch.json` nicht versioniert; ein frischer Worktree
-// traegt damit die Config, aber weder Kit-Kopie noch Skills, Settings oder Token. Der
-// Runner spiegelt deshalb `.claude/` der Hauptkopie hinein — ohne `night-run-*`, denn
-// Log und Ergebnisstand bleiben in der Hauptkopie.
+// auf `workflow.config.json`, `launch.json`, `settings.json` und
+// `settings.local.vorlage.json` (Issue #2269) nicht versioniert; ein frischer Worktree
+// traegt damit Config und gemeinsame Einstellungen, aber weder Kit-Kopie noch Skills,
+// persoenliche Settings oder Token. Der Runner spiegelt deshalb `.claude/` der Hauptkopie
+// hinein — ohne `night-run-*`, denn Log und Ergebnisstand bleiben in der Hauptkopie. Die
+// `settings.json` der Hauptkopie geht dabei ueber die versionierte, wie die Config (Plan
+// #2268 E13).
 
 /**
  * Der Ordnername eines Worktrees; der Praefix dient dem Aufraeumen beim Start.
@@ -309,7 +312,9 @@ export function volleKennung(repoRoot, commit) {
  * Die Markierung des Runners `kit-stand.json` und das Register `veroeffentlichungen.tsv` bleiben
  * ebenfalls zurueck (Issue #2132): Im Release-Worktree hielt die gespiegelte Markierung
  * `sync-blobs` an. Ebenso die Statusdatei der Pruefung je Karte `kartenpruefung.json` (Issue #2149):
- * Sperre und Nachlauf gehoeren dem Prozess der Hauptkopie.
+ * Sperre und Nachlauf gehoeren dem Prozess der Hauptkopie. Auch die Liste der eigenen Reparaturkarten
+ * `reparaturkarten.json` (Issue #2321): Gelesen und geschrieben wird sie nur in der Hauptkopie, eine
+ * Kopie im Worktree waere ein veralteter zweiter Stand.
  */
 function bleibtInHauptkopie(name) {
   return name.startsWith("night-run-")
@@ -321,6 +326,7 @@ function bleibtInHauptkopie(name) {
     || name === "ausfuehrungen.tsv"
     || name === "kit-stand.json"
     || name === "kartenpruefung.json"
+    || name === "reparaturkarten.json"
     || name === "veroeffentlichungen.tsv";
 }
 

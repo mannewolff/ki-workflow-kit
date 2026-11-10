@@ -22,6 +22,7 @@
  *   node .claude/kit/worktree.mjs attempt --base <sha> --commit <sha> --result <e> [--reason <text>]
  *   node .claude/kit/worktree.mjs clean-check-branch
  *   node .claude/kit/worktree.mjs publish-state
+ *   node .claude/kit/worktree.mjs card-check-state [--fetch]
  *   node .claude/kit/worktree.mjs in <pfad> -- <kommando> [argumente]
  *
  * KEIN ZWEITER WEG (Entscheidung des Pakets): Angelegt, gespiegelt und abgeraeumt wird mit
@@ -64,12 +65,13 @@ import {
   worktreeAnlegen, worktreeEntfernen, worktreesAufraeumen, befundeZurueck, nachziehenPruefen, ohneVorbereitung,
   configVonPlatte, pruefzweigOffenLesen, PRUEFZWEIG_OFFEN_DATEI, gitIm,
 } from "./board/arbeitskopie.mjs";
+import { meldungBauen, TEXTE as TEXTE_MELDUNG } from "./board/meldung.mjs";
 import { TEXTE } from "./texte/worktree.mjs";
 
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.1.0";
+const KIT_VERSION = "6.2.0";
 
 // Die Texttabelle liegt im Teil texte/ (Issue #1524); exportiert bleibt sie unter ihrem Namen.
 export { TEXTE };
@@ -88,6 +90,30 @@ function t(schluessel, werte = {}) {
 const ANGEHAENGT = ".claude/ausfuehrungen.tsv";
 /** Die Datei, die der Rueckweg ERSETZT: Sie bezeugt genau einen Stand. */
 const ZUSAMMENFASSUNG = ".claude/checks-summary.json";
+
+const SUPPORT = "poSupportFragen";
+
+/**
+ * Die Meldung fuer den PO zu einem Rot oder Abbruch beim Veroeffentlichen (Issue #2300, Plan #2238
+ * A3, A9; Fachplan #1821, Kriterium 5): `satz` sagt, dass nichts veroeffentlicht wurde, `aussage`
+ * ist genau eine der drei aus board/meldung.mjs. Der Support ist selbst die Handlung, die beiden
+ * anderen stehen im Satz; ohne `handlung` ist nichts zu tun. Nennt der Support-Fall eine `handlung`
+ * (Issue #2312), steht sie an seiner Stelle und bringt den Weg zum Support selbst mit.
+ */
+function poMeldung({ satz, aussage, handlung, einzelheiten }) {
+  const sagt = namen.text(TEXTE_MELDUNG, aussage);
+  const beiSupport = aussage === SUPPORT;
+  return meldungBauen({
+    was: beiSupport ? t(satz) : `${t(satz)} ${sagt}`,
+    handlungen: beiSupport && !handlung ? [sagt] : [handlung && t(handlung)].filter(Boolean),
+    einzelheiten, ziel: "konsole",
+  });
+}
+
+/** Ein Fehler, der den Weg zur Veroeffentlichung abbricht: `fehler` bleibt, `meldung` kommt dazu. */
+function abbruch(einzelheiten) {
+  return Object.assign(new Error(einzelheiten), { meldung: poMeldung({ satz: "poVorbereitung", aussage: SUPPORT, einzelheiten }) });
+}
 
 function pfadIn(root, relativ) {
   return join(root, ...relativ.split("/"));
@@ -226,7 +252,7 @@ function installiereIn(pfad, repoRoot, configWurzel = repoRoot) {
 
   worktreeEntfernen(pfad, repoRoot);
   const code = res.status === null ? t("signal", { signal: res.signal }) : t("exitCode", { status: res.status });
-  throw new Error(t("installRot", { kommando, code }));
+  throw abbruch(t("installRot", { kommando, code }));
 }
 
 /**
@@ -241,7 +267,7 @@ function aufRefZuruecksetzen(pfad, repoRoot) {
     const res = spawnSync("git", befehl, { cwd: pfad, encoding: "utf-8" });
     if (res.status === 0) continue;
     worktreeEntfernen(pfad, repoRoot);
-    throw new Error(t("unberuehrtRot", { befehl: befehl[0], meldung: (res.stderr || res.stdout || "").trim() }));
+    throw abbruch(t("unberuehrtRot", { befehl: befehl[0], meldung: (res.stderr || res.stdout || "").trim() }));
   }
 }
 
@@ -359,6 +385,12 @@ function tsvFeld(wert) {
   return wert.replaceAll("\\", "\\\\").replaceAll("\t", String.raw`\t`).replaceAll("\n", String.raw`\n`).replaceAll("\r", String.raw`\r`);
 }
 
+// Die Anlaeufe, die nichts veroeffentlicht haben, und was sie dem PO sagen (Issue #2300).
+const PO_ANLAUF = Object.freeze({
+  rot: { satz: "poAnlaufRot", aussage: SUPPORT },
+  abgebrochen: { satz: "poAnlaufAbgebrochen", aussage: "poDuEntscheidest", handlung: "poAnlaufHandlung" },
+});
+
 /**
  * `attempt` (Issue #2137, Plan #2131, A12; Fachplan #2130, Kriterium 6): haelt einen Anlauf von
  * `push main` fest, eine Zeile je Aufruf in `.claude/veroeffentlichungen.tsv` der Hauptkopie —
@@ -378,7 +410,10 @@ function anlaufFesthalten(repoRoot, cliArgs) {
   const datei = pfadIn(repoRoot, VEROEFFENTLICHUNGEN);
   mkdirSync(dirname(datei), { recursive: true });
   appendFileSync(datei, `${[zeitpunkt, basis, kennung, ausgang, grund].map(tsvFeld).join("\t")}\n`, "utf-8");
-  return { ok: true, datei: VEROEFFENTLICHUNGEN, zeitpunkt, basis, commit: kennung, ausgang, grund };
+  const meldung = Object.hasOwn(PO_ANLAUF, ausgang)
+    ? poMeldung({ ...PO_ANLAUF[ausgang], einzelheiten: [t("anlaufEinzelStand", { commit: kurz(kennung) }), grund].filter(Boolean).join("\n") })
+    : null;
+  return { ok: true, datei: VEROEFFENTLICHUNGEN, zeitpunkt, basis, commit: kennung, ausgang, grund, meldung };
 }
 
 /**
@@ -413,7 +448,13 @@ async function vorbereitungPruefenAufruf(repoRoot, verwerfen) {
 // Commit, seinen Pruefzweig, den Zeitpunkt des Uebertragens und was die Pruefung daneben fand.
 
 /** Die Werte von `ergebnis`; `nichts`, wenn es nichts zu veroeffentlichen gibt. */
-export const PUBLISH_ERGEBNISSE = Object.freeze(["gruen", "rot", "laeuft", "nicht-geprueft", "konflikt", "unvollstaendig", "nichts"]);
+export const PUBLISH_ERGEBNISSE = Object.freeze(["gruen", "rot", "laeuft", "nicht-geprueft", "nicht-lesbar", "konflikt", "unvollstaendig", "nichts"]);
+
+// Der naechste Schritt, wenn nur das Ablesen scheiterte (Issue #2312): derselbe Aufruf noch einmal.
+const ABLESE_KOMMANDO = "node .claude/kit/worktree.mjs publish-state";
+
+// Zeitlimit des Abrufs `versuch` (Plan #2309, E5): Die Anzeige wartet nicht auf ein haengendes Netz.
+const ABRUF_VERSUCH_MS = 10_000;
 
 const kurz = (commit) => String(commit ?? "").slice(0, 12);
 
@@ -425,6 +466,25 @@ function gitOk(repoRoot, args) {
 }
 
 const commitDa = (repoRoot, commit) => Boolean(commit) && gitIm(repoRoot, ["cat-file", "-e", `${commit}^{commit}`]).status === 0;
+
+/** Holt `origin` mit Zeitlimit und ohne Rueckfrage an das Terminal (E5); Rueckgabe, ob es gelang. */
+function abrufVersuchen(repoRoot) {
+  return spawnSync("git", ["fetch", "-q", "--prune", "origin"], {
+    encoding: "utf-8", cwd: repoRoot, timeout: ABRUF_VERSUCH_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  }).status === 0;
+}
+
+/**
+ * Der Abruf von `origin` nach `u.abruf` (E4, E5). Rueckgabe `{ ursache }`, wenn `pflicht` nicht lesen
+ * konnte, `{ gescheitert: true }`, wenn `versuch` scheiterte, sonst `{}`.
+ */
+function abrufFahren(repoRoot, u) {
+  if (u.abruf === "ohne") return {};
+  if (u.abruf === "versuch") return abrufVersuchen(repoRoot) ? {} : { gescheitert: true };
+  if (u.env.SANDBOX_RUNTIME === "1") return { ursache: t("psSandbox") };
+  const abruf = gitIm(repoRoot, ["fetch", "-q", "--prune", "origin"]);
+  return abruf.status === 0 ? {} : { ursache: t("psAbruf", { fehler: (abruf.stderr || "").trim().split("\n").at(-1) }) };
+}
 
 /**
  * Die Commits von `ref`, deren Patch `oben` nicht traegt (`git cherry <oben> <ref>` mit `+`), ohne
@@ -472,18 +532,20 @@ function nurAbgebrochen(jobs) {
  */
 async function urteilAmCommit({ repoRoot, config, teil, pruefung, commit, u }) {
   const nicht = (ursache, felder = {}) => ({ ergebnis: "nicht-geprueft", ursache, jobs: [], adresse: pruefung.adresse ?? null, rot: [], ...felder });
+  // Ein gescheitertes Ablesen sagt nichts ueber den Stand (Issue #2312).
+  const nichtLesbar = (err) => nicht(t("psAbfrage", { fehler: err.message.split("\n")[0] }), { ergebnis: "nicht-lesbar" });
   let host;
   try {
     host = await u.codeHost(config);
   } catch (err) {
-    return nicht(t("psAbfrage", { fehler: err.message.split("\n")[0] }));
+    return nichtLesbar(err);
   }
   if (typeof host?.getCiStatus !== "function") return nicht(t("psOhneHost", { host: config?.codeHost ?? "?" }));
   let ci;
   try {
     ci = await host.getCiStatus(commit, pruefung.zweig);
   } catch (err) {
-    return nicht(t("psAbfrage", { fehler: err.message.split("\n")[0] }));
+    return nichtLesbar(err);
   }
   const jobs = Array.isArray(ci?.jobs) ? ci.jobs : [];
   const adresse = ci?.adresse ?? pruefung.adresse ?? null;
@@ -512,25 +574,64 @@ function urteilLokal({ repoRoot, teil, pruefung, u }) {
   const felder = { jobs: [], adresse: null, rot: pruefung.rot ?? [] };
   if (pruefung.ergebnis === "gruen") return { ergebnis: "gruen", ursache: null, ...felder };
   if (pruefung.ergebnis === "rot") return { ergebnis: "rot", ursache: t("psRot", { rot: felder.rot.join(", ") }), ...felder };
-  if (teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }).laeuft) return { ergebnis: "laeuft", ursache: t("psLaeuftLokal"), ...felder };
+  if (teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }).laeuft) {
+    return { ergebnis: "laeuft", ursache: pruefung.zweig ? t("psLaeuft", { commit: kurz(pruefung.commit) }) : t("psLaeuftLokal"), ...felder };
+  }
   return { ergebnis: "nicht-geprueft", ursache: pruefung.ursache ?? t("psLokalOhne"), ...felder };
 }
 
+/**
+ * Ob das Urteil aus der Statusdatei kommt statt vom Build-Dienst. Ohne Pruefzweig immer; mit
+ * `nurStatus` (Plan #2309, E4) auch dann, ausser die Datei kann ueberholt sein, weil der Lauf im
+ * Build-Dienst den Pruefprozess ueberdauert: `laeuft` bei totem Prozess und `nicht-geprueft`
+ * (dieses hier immer mit `gepusht`, ohne endete die Beurteilung schon vorher).
+ */
+function urteilAusStatus({ repoRoot, teil, pruefung, u }) {
+  if (!pruefung.zweig) return true;
+  if (!u.nurStatus || pruefung.ergebnis === "nicht-geprueft") return false;
+  return pruefung.ergebnis !== "laeuft" || teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }).laeuft;
+}
+
 /** Der naechste Schritt zu einem Ergebnis; ein Umgebungsfund hat genau einen, den Handgriff (E9). */
-function naechsterSchritt({ ergebnis, commit, mainBranch, sicherheit, handgriff, reparatur, kommando }) {
+function naechsterSchritt({ ergebnis, commit, mainBranch, sicherheit, handgriff, reparatur, reparaturAngehalten, kommando }) {
   if (handgriff) return handgriff;
   if (ergebnis === "gruen") {
     const push = t("psSchrittGruen", { commit, haupt: mainBranch });
     return sicherheit?.ergebnis === "gruen" ? push : t("psSchrittOhneSicherheit", { push, sicherheit: sicherheit?.ergebnis ?? t("psKeineSicherheit") });
   }
   if (ergebnis === "rot") {
-    if (reparatur?.length) return t("psSchrittReparatur", { karten: reparatur.map((r) => `#${r.karte}`).join(", ") });
+    if (reparatur?.length && !reparaturAngehalten) return t("psSchrittReparatur", { karten: reparatur.map((r) => `#${r.karte}`).join(", ") });
     return t("psSchrittRot", { kommando });
   }
   if (ergebnis === "laeuft") return t("psSchrittLaeuft");
   if (ergebnis === "nichts") return t("psSchrittNichts");
+  if (ergebnis === "nicht-lesbar") return ABLESE_KOMMANDO;
   if (ergebnis === "konflikt") return t("psSchrittKonflikt", { kommando });
   return kommando;
+}
+
+// Der Satz fuer den PO zu den Ergebnissen ohne eigene Unterscheidung (Issue #2300).
+const PO_ERGEBNIS = Object.freeze({ konflikt: "poKonflikt", unvollstaendig: "poUnvollstaendig", "nicht-geprueft": "poNichtGeprueft" });
+
+/** Was dem PO zu einem Ergebnis gesagt wird; `null`, wenn nichts anhaelt. Ein Rot haengt an der Reparatur, wie in der Pruefung je Karte. */
+function poAusgang({ ergebnis, handgriff, reparatur, reparaturAngehalten, sicherheit }) {
+  if (ergebnis === "gruen") return sicherheit?.ergebnis === "gruen" ? null : { satz: "poSicherheit", aussage: "poDuEntscheidest", handlung: "poSicherheitHandlung" };
+  if (ergebnis === "nicht-lesbar") return { satz: "poNichtLesbar", aussage: SUPPORT, handlung: "poNichtLesbarHandlung" };
+  if (ergebnis !== "rot" && !Object.hasOwn(PO_ERGEBNIS, ergebnis)) return null;
+  if (handgriff) return { satz: "poUmgebung", aussage: SUPPORT };
+  if (ergebnis !== "rot") return { satz: PO_ERGEBNIS[ergebnis], aussage: SUPPORT };
+  if (!reparatur?.length) return { satz: "poRotOhne", aussage: SUPPORT };
+  return reparaturAngehalten ? { satz: "poRotAngehalten", aussage: SUPPORT } : { satz: "poRotSelbst", aussage: "poKitVersuchtSelbst" };
+}
+
+/** Die Meldung fuer den PO zu einem Stand; darunter Ursache, die roten Jobs mit Adresse und der naechste Schritt. */
+function standMeldung(stand) {
+  const ausgang = poAusgang(stand);
+  if (!ausgang) return null;
+  const jobs = stand.ergebnis === "rot"
+    ? [t("psEinzelJobs", { jobs: stand.jobs.filter((j) => j.ergebnis === "rot").map((j) => j.name).join(", ") }), t("psEinzelAdresse", { adresse: stand.adresse ?? t("psKeineAdresse") })]
+    : [];
+  return poMeldung({ ...ausgang, einzelheiten: [stand.ursache, ...jobs, stand.naechsterSchritt].filter(Boolean).join("\n") });
 }
 
 /**
@@ -545,7 +646,10 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
     : null;
   const kopf = { commit, karten: pruefung.karten ?? [], adresse: pruefung.adresse ?? null, sicherheit, handgriff: pruefung.handgriff ?? null };
   if (pruefung.ergebnis === "konflikt" || pruefung.konflikt?.length) {
-    const konflikte = (pruefung.konflikt ?? []).map(({ zweig, dateien }) => t("psKonflikt", { zweig, dateien: (dateien ?? []).join(", ") }));
+    const konflikte = (pruefung.konflikt ?? []).map(({ zweig, commit, dateien }) => {
+      const liste = (dateien ?? []).join(", ");
+      return commit ? t("psKonfliktCommit", { commit, dateien: liste }) : t("psKonflikt", { zweig, dateien: liste });
+    });
     return ["konflikt", { ...kopf, ursache: [pruefung.ursache, ...konflikte].filter(Boolean).join("; ") }];
   }
   if (pruefung.ergebnis === "nicht-geprueft" && !pruefung.gepusht) {
@@ -558,12 +662,14 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
   if (gitIm(repoRoot, ["merge-base", "--is-ancestor", basis, commit]).status !== 0) {
     return ["nicht-geprueft", { ...kopf, ursache: t("psKeinFastForward", { commit: kurz(commit), haupt: mainBranch }) }];
   }
-  const urteil = pruefung.zweig
-    ? await urteilAmCommit({ repoRoot, config, teil, pruefung, commit, u })
-    : urteilLokal({ repoRoot, teil, pruefung, u });
+  const urteil = urteilAusStatus({ repoRoot, teil, pruefung, u })
+    ? urteilLokal({ repoRoot, teil, pruefung, u })
+    : await urteilAmCommit({ repoRoot, config, teil, pruefung, commit, u });
   return [urteil.ergebnis, {
     ...kopf, jobs: urteil.jobs, adresse: urteil.adresse ?? kopf.adresse, ursache: urteil.ursache,
+    handgriff: urteil.ergebnis === "nicht-lesbar" ? null : kopf.handgriff,
     reparatur: urteil.ergebnis === "rot" ? pruefung.reparatur : null,
+    reparaturAngehalten: urteil.ergebnis === "rot" ? pruefung.reparaturAngehalten : null,
   }];
 }
 
@@ -575,13 +681,27 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
  * `nicht-geprueft` mit dem Weg `--card-check --again` (E1): Ohne eingehaengtes Commit-Gate startet
  * kein Hook eine Pruefung. Prueft nichts selbst und startet nichts.
  *
+ * `nicht-lesbar` (Issue #2312): Das Ergebnis liess sich gerade nicht abrufen, weil `git fetch` oder
+ * die Abfrage des Build-Diensts scheiterte oder der Aufruf aus einer Sandbox kam
+ * (`SANDBOX_RUNTIME=1`, dort endet er vor dem Abruf). Das sagt nichts ueber den Stand; der naechste
+ * Schritt ist derselbe Aufruf, keine neue Pruefung.
+ *
+ * Die Anzeige des Pruefstands (Issue #2314, Plan #2309, E3, E4, E5) waehlt ueber `umgebung`, wie viel
+ * Netz sie braucht. `abruf`: `pflicht` (Vorgabe, wie `push main`), `versuch` (Zeitlimit, ein Scheitern
+ * laesst die zuletzt geholten Staende gelten und setzt `abrufGescheitert`) oder `ohne`. `nurStatus`
+ * nimmt das Urteil aus der Statusdatei (`urteilAusStatus`) und legt `status` und `lauf` in jedes
+ * Ergebnis, weil die Anzeige sie nur von hier bekommt. Die Sandbox-Sperre gilt nur fuer `pflicht`.
+ *
+ * `eigeneOffen`, `ungeprueft`, `ohneKarte`, `juengsterCommit` und `juengsterCommitZeit` beschreiben die eigenen
+ * unveroeffentlichten Commits; `null` (`ohneKarte`: leer), wenn der Aufruf vor dem Lesen endete.
+ *
  * `teil` ist der Pro-Teil `card-check`, `kit` der Runner fuer den Kit-Stand (oder `null`);
- * `umgebung` ersetzt Code-Host, Uhr, Lebenspruefung und Rechner fuer Tests.
+ * `umgebung` ersetzt ausserdem Code-Host, Uhr, Lebenspruefung, Rechner und Umgebungsvariablen fuer Tests.
  */
 export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = null, umgebung = {} }) {
   const u = {
     codeHost: async (cfg) => (await import(new URL("./board/adapter.mjs", import.meta.url).href)).resolveCodeHost(cfg),
-    jetzt: Date.now, lebt: undefined, rechner: undefined, ...umgebung,
+    jetzt: Date.now, lebt: undefined, rechner: undefined, env: process.env, abruf: "pflicht", nurStatus: false, ...umgebung,
   };
   const mainBranch = config?.mainBranch || "main";
   const basis = `origin/${mainBranch}`;
@@ -589,30 +709,43 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
   const kitStand = kitStandMelden(repoRoot, mainBranch, kit);
   // Der eigene Pruefzweig: `push main` loescht nach dem Push nur ihn, mit Lease auf `commit` (Issue #2157).
   const zweig = teil.eigenerPruefzweig(config, u.rechner ? { rechner: u.rechner } : {});
+  const anzeige = u.nurStatus ? { status: teil.statusLesen(repoRoot), lauf: teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }) } : {};
+  let abrufGescheitert = false;
+  let offen = { eigeneOffen: null, ungeprueft: null, ohneKarte: [], juengsterCommit: null, juengsterCommitZeit: null };
   const melden = (ergebnis, felder = {}) => {
     const stand = {
-      ok: true, ergebnis, commit: null, zweig, karten: [], jobs: [], adresse: null, sicherheit: null, kitStand, handgriff: null, ursache: null, ...felder,
+      ok: true, ergebnis, commit: null, zweig, karten: [], jobs: [], adresse: null, sicherheit: null, kitStand, handgriff: null, ursache: null,
+      abrufGescheitert, ...offen, ...anzeige, ...felder,
     };
-    stand.naechsterSchritt = naechsterSchritt({ ...stand, mainBranch, kommando, reparatur: felder.reparatur });
+    stand.naechsterSchritt = naechsterSchritt({ ...stand, mainBranch, kommando });
+    stand.meldung = standMeldung(stand);
     delete stand.reparatur;
+    delete stand.reparaturAngehalten;
     return stand;
   };
 
-  const abruf = gitIm(repoRoot, ["fetch", "-q", "--prune", "origin"]);
-  if (abruf.status !== 0) return melden("nicht-geprueft", { ursache: t("psAbruf", { fehler: (abruf.stderr || "").trim().split("\n").at(-1) }) });
+  const abruf = abrufFahren(repoRoot, u);
+  abrufGescheitert = abruf.gescheitert === true;
+  if (abruf.ursache) return melden("nicht-lesbar", { ursache: abruf.ursache });
   if (gitIm(repoRoot, ["rev-parse", "--verify", "-q", basis]).status !== 0) return melden("nicht-geprueft", { ursache: t("psBasisFehlt", { haupt: mainBranch }) });
 
   const fremde = teil.fremdeZweige(repoRoot, config?.pushPruefung?.zweig, zweig)
     .filter((ref) => fehlendePatches(repoRoot, teil, basis, ref).length > 0);
   const eigeneOffen = fehlendePatches(repoRoot, teil, basis, mainBranch);
+  const { karten, ohneKarte } = teil.buendelErmitteln(repoRoot, { basis, commit: mainBranch });
+  const juengster = eigeneOffen.at(-1)?.commit;
+  offen = {
+    eigeneOffen: eigeneOffen.length, ungeprueft: eigeneOffen.length, ohneKarte, juengsterCommit: juengster ?? null,
+    juengsterCommitZeit: juengster ? gitOk(repoRoot, ["show", "-s", "--format=%cI", juengster]) : null,
+  };
   if (eigeneOffen.length === 0 && fremde.length === 0) return melden("nichts", { ursache: t("psNichts", { haupt: mainBranch }) });
 
-  const status = teil.statusLesen(repoRoot);
+  const status = anzeige.status ?? teil.statusLesen(repoRoot);
   const pruefung = status.pruefung ?? null;
   const commit = commitDa(repoRoot, pruefung?.commit) ? pruefung.commit : null;
   const eigeneFehlen = commit ? fehlendePatches(repoRoot, teil, commit, mainBranch) : eigeneOffen;
+  offen.ungeprueft = eigeneFehlen.length;
   if (eigeneFehlen.length > 0) {
-    const { karten } = teil.buendelErmitteln(repoRoot, { basis, commit: mainBranch });
     const lauf = teil.pruefungLaeuft(repoRoot, { lebt: u.lebt });
     if (lauf.laeuft) return melden("laeuft", { commit, karten, ursache: t("psNachlauf", { pid: lauf.pid, commits: commitListe(eigeneFehlen) }) });
     return melden("nicht-geprueft", { commit, karten, ursache: t("psUngeprueft", { commits: commitListe(eigeneFehlen) }) });
@@ -632,13 +765,46 @@ async function veroeffentlichungsStandAufruf(repoRoot) {
   if (!teil) {
     return {
       ok: true, ergebnis: null, commit: null, zweig: null, karten: [], jobs: [], adresse: null, sicherheit: null, kitStand: null, handgriff: null,
-      ursache: null, naechsterSchritt: t("psCommunity"),
+      ursache: null, naechsterSchritt: t("poCommunity"), meldung: null,
     };
   }
   const runner = await runnerLaden();
   const stand = await veroeffentlichungsStand({ repoRoot, config: configVonPlatte(repoRoot) ?? {}, teil, kit: runner });
   if (stand.kitStand?.zeile) process.stdout.write(`${stand.kitStand.zeile}\n`);
   return stand;
+}
+
+/**
+ * Der Aufruf `card-check-state [--fetch]` (Issue #2315, Plan #2309, E3 bis E5): der Pruefstand fuer
+ * Sitzungszeile und Desktop-App, immer aus der Statusdatei. Ohne Pro-Teil endet er vor jedem
+ * Git-Aufruf. `--fetch` holt `origin` mit Zeitlimit, ausser eine lebende Pruefung haelt die Sperre:
+ * Ein paralleler Abruf koennte ihren stoeren. Eine unlesbare Statusdatei ist „nicht geprueft“; jeder
+ * andere Fehler geht weiter.
+ */
+async function pruefstandAufruf(cliArgs) {
+  const teil = await kartenpruefungLaden();
+  if (!teil) return { ok: true, zustand: null };
+  const repoRoot = repoWurzel();
+  const config = configVonPlatte(repoRoot) ?? {};
+  const jetzt = Date.now();
+  try {
+    const abruf = cliArgs.includes("--fetch") && !teil.pruefungLaeuft(repoRoot).laeuft ? "versuch" : "ohne";
+    const stand = await veroeffentlichungsStand({ repoRoot, config, teil, umgebung: { abruf, nurStatus: true } });
+    return { ok: true, ...teil.pruefanzeigeBauen({ stand, jetzt }) };
+  } catch (err) {
+    if (statusLesbar(teil, repoRoot)) throw err;
+    const stand = { ergebnis: "nicht-geprueft", zweig: teil.eigenerPruefzweig(config), ursache: err.message, statusUnlesbar: true };
+    return { ok: true, ...teil.pruefanzeigeBauen({ stand, status: {}, lauf: { laeuft: false }, jetzt }) };
+  }
+}
+
+function statusLesbar(teil, repoRoot) {
+  try {
+    teil.statusLesen(repoRoot);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -720,6 +886,7 @@ async function fuehreAus(kommando, cliArgs) {
   if (kommando === "clean-check-branch") return pruefzweigBereinigen(repoWurzel());
   if (kommando === "attempt") return anlaufFesthalten(repoWurzel(), cliArgs);
   if (kommando === "publish-state") return veroeffentlichungsStandAufruf(repoWurzel());
+  if (kommando === "card-check-state") return pruefstandAufruf(cliArgs);
   throw new Error(t("unbekannt", { kommando }));
 }
 
@@ -758,7 +925,8 @@ function hilfe() {
                                                         main copy: time, base, commit, result,
                                                         reason; attempts with the same base
                                                         count as one publication up to the
-                                                        first pushed
+                                                        first pushed; field meldung: text for
+                                                        the PO after red or aborted
   clean-check-branch                                    Catches up on the release of the check
                                                         branch from .claude/pruefzweig-offen.json:
                                                         deletes it on origin only with lease on
@@ -769,8 +937,18 @@ function hilfe() {
                                                         fetches, then JSON with ergebnis,
                                                         commit, zweig, karten, jobs, adresse,
                                                         sicherheit, kitStand, handgriff,
-                                                        ursache, naechsterSchritt; checks and
-                                                        starts nothing itself
+                                                        ursache, naechsterSchritt, meldung (text
+                                                        for the PO if nothing is published);
+                                                        checks and starts nothing itself
+  card-check-state [--fetch]                            The state of the card check for session
+                                                        line and desktop app (Pro): JSON with
+                                                        zustand, ergebnis, stand, karten,
+                                                        ohneKarte, seit, gelesen, reparatur,
+                                                        frueher, geprueft, veroeffentlichen,
+                                                        zeile, meldung, ende; reads the status
+                                                        file, --fetch also fetches origin unless
+                                                        a check holds the lock; without Pro
+                                                        zustand: null and no git call
   in <path> -- <command> [arguments]                    Starts <command> with <path> as
                                                         working directory, without a shell; output
                                                         and exit code of the command pass through
@@ -793,7 +971,7 @@ async function main() {
     }
     process.stdout.write(`${JSON.stringify(await fuehreAus(kommando, cliArgs))}\n`);
   } catch (err) {
-    process.stdout.write(`${JSON.stringify({ ok: false, fehler: err.message })}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: false, fehler: err.message, ...(err.meldung ? { meldung: err.meldung } : {}) })}\n`);
     process.exit(1);
   }
 }

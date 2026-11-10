@@ -233,6 +233,33 @@ export const MARKER = Object.freeze({
   // Geklaerter Stand einer Idee aus /triage (Issue #1627, Plan #1623 A6, E1).
   bahn: eintrag("Bahn:", "Lane:"),
   ergebnis: eintrag("Ergebnis:", "Result:"),
+  // Die Trennzeile unter dem Teil fuer den PO (Issue #2294, Plan #2238 E4): kit/board/meldung.mjs.
+  einzelheiten: eintrag("Einzelheiten für den Support", "Details for support"),
+  // Die feste Form einer Halt-Frage und die Entscheidung dazu (Issue #2334, Plan #2310 A1, E1):
+  // kit/board/meldung.mjs baut und liest sie. Der Anker der Kette bleibt in jeder Sprache gleich.
+  haltFrage: eintrag("Frage:", "Question:"),
+  haltEmpfehlung: eintrag("Empfehlung:", "Recommendation:"),
+  haltOhneEmpfehlung: eintrag("Keine Empfehlung:", "No recommendation:"),
+  haltEntschieden: eintrag("## Halt entschieden", "## Halt decided"),
+  ketteAngehalten: eintrag("## Kette angehalten"),
+  // Die Meldungen zu Commit, Uebertragung und Veroeffentlichung, die kanban-kit je Zeilenanfang
+  // liest (Issue #1833, Plan #1831 V1 bis V4, E9). `Stand:` bleibt allein die Laufstand-Zeile.
+  commit: eintrag("Commit:"),
+  prueflauf: eintrag("Prüflauf:", "Check run:"),
+  umgesetztVon: eintrag("Umgesetzt von:", "Implemented by:"),
+  uebertragung: eintrag("## Übertragung auf den Hauptzweig", "## Push to main"),
+  buildNachgetragen: eintrag("## Build-Dienst nachgetragen", "## Build service recorded"),
+  veroeffentlichung: eintrag("## Veröffentlichung", "## Release"),
+  versuch: eintrag("Versuch:", "Attempt:"),
+  basis: eintrag("Basis:", "Base:"),
+  weg: eintrag("Weg:", "Way:"),
+  buildDienst: eintrag("Build-Dienst:", "Build service:"),
+  ausgang: eintrag("Ausgang:", "Outcome:"),
+  freigegebenVon: eintrag("Freigegeben von:", "Approved by:"),
+  ausgefuehrtVon: eintrag("Ausgeführt von:", "Executed by:"),
+  pakete: eintrag("Pakete:", "Packages:"),
+  version: eintrag("Version:"),
+  quelle: eintrag("Quelle:", "Source:"),
 });
 
 /**
@@ -401,6 +428,41 @@ export function vertragWort(sache, sprache) {
 /** Die Tabelle VERTRAG in der Sprache, je Sache das Wort — die Ausgabe von `board.mjs names`. */
 export function vertragWoerter(sprache) {
   return Object.fromEntries(Object.keys(VERTRAG).map((sache) => [sache, vertragWort(sache, sprache)]));
+}
+
+/**
+ * Die Werte hinter den Zeilen der Meldungen zu Commit, Uebertragung und Veroeffentlichung
+ * (Issue #1833, Plan #1831 V1 bis V4, E9), je Sprache; die Zeilenanfaenge stehen in MARKER.
+ */
+export const MELDUNG_WERTE = Object.freeze({
+  // Ergebnis eines Laufs und seine Leerformen.
+  gruen: eintrag("gruen", "green"),
+  rot: eintrag("rot", "red"),
+  keine: eintrag("keine", "none"),
+  ausstehend: eintrag("ausstehend", "pending"),
+  nichtErfasst: eintrag("nicht erfasst", "not recorded"),
+  // Werte hinter `Weg:`.
+  lokal: eintrag("lokal", "local"),
+  buildDienst: eintrag("build-dienst", "build-service"),
+  notfall: eintrag("notfall", "emergency"),
+  vorbereitet: eintrag("vorbereitet", "prepared"),
+  // Werte hinter `Ausgang:`.
+  uebertragen: eintrag("übertragen", "pushed"),
+  nichtUebertragen: eintrag("nicht übertragen", "not pushed"),
+  pullRequestAngelegt: eintrag("Pull Request angelegt", "pull request opened"),
+  nichtVeroeffentlicht: eintrag("nicht veröffentlicht", "not released"),
+  // Quelle beim lokalen Weg.
+  prueflauf: eintrag("Prüflauf", "check run"),
+});
+
+/** Ein Wert einer Meldung in der Sprache; eine unbekannte Sprache gilt als `de`. */
+export function meldungWort(sache, sprache) {
+  return nameIn(MELDUNG_WERTE, "Meldungswert", sache, sprache);
+}
+
+/** Die Tabelle MELDUNG_WERTE in der Sprache, je Sache das Wort — die Ausgabe von `board.mjs names`. */
+export function meldungWoerter(sprache) {
+  return Object.fromEntries(Object.keys(MELDUNG_WERTE).map((sache) => [sache, meldungWort(sache, sprache)]));
 }
 
 /** Ueberschriften vergleichbar machen: klein, Umlaute in beiden Schreibweisen, Leerraum einfach. */

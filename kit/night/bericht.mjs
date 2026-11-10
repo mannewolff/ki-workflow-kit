@@ -36,6 +36,7 @@ import { ZUSTAND, NACHBAR_CHECKS, log, boardRoh, vergleicheText } from "./grundl
 import { VORBEREITUNG_DATEI, pidAusInhalt, prozessLaeuft, kitStandZeile } from "./kitstand.mjs";
 import { abschnittLesen, leseKarte } from "./abhaengigkeiten.mjs";
 import { COLUMN_DEFAULTS } from "../board/grundlagen.mjs";
+import { meldungBauen } from "../board/meldung.mjs";
 import { pruefzweigOffenLesen } from "../board/arbeitskopie.mjs";
 // Die Marker in Body und Kommentaren gelten unter beiden Namen (Issue #1443, Plan #1420 E15).
 import { leseMarker, erkenneMarker, ueberschriftZeile, markerName, prozessSprache, text } from "../board/namen.mjs";
@@ -60,12 +61,13 @@ function anzeige(art, wert) {
 // #428). Bedingt und mit werfendem Ersatz wie im Einstieg: Fehlt der Nachbar, wirft der Stub
 // erst, wenn wirklich jemand den Pfad braucht. Der Pfad ist nicht literal, deshalb nennt die
 // Gruppe dieses Teils den Bereich pruefungen von Hand (E3).
-const { zusammenfassungPfad } = existsSync(NACHBAR_CHECKS)
+const { zusammenfassungPfad, ausfuehrungenLesen } = existsSync(NACHBAR_CHECKS)
   ? await import(pathToFileURL(NACHBAR_CHECKS).href)
   : {
       zusammenfassungPfad: () => {
         throw new Error(t("checksFehlt", { pfad: NACHBAR_CHECKS }));
       },
+      ausfuehrungenLesen: () => [],
     };
 
 // --- Abhaengigkeiten nach aussen (Plan #1199, E6) ---
@@ -535,6 +537,35 @@ function gewackeltZeilen(pakete) {
     t("gewackelt", { cmd, faelle, karten: karten.join(", #") }));
 }
 
+/** Wie viele Pruefkommandos der Bericht je Paket ueber der Zielmarke nennt (Issue #2323). */
+const LANGSAMSTE_ANZAHL = 3;
+
+/**
+ * Die Zeilen des Ausfuehrungsprotokolls seit Beginn dieses Laufs (Issue #2323). Ohne laufenden
+ * Lauf — ein Bericht ueber Fixtures — keine: Dann bleibt der Bericht eine reine Funktion seiner
+ * Argumente. Ein fehlendes Protokoll liefert `ausfuehrungenLesen` als leere Liste.
+ */
+function ausfuehrungenDesLaufs() {
+  const start = Date.parse(ZUSTAND.LAUF?.start);
+  return Number.isNaN(start) ? [] : ausfuehrungenLesen().filter((z) => z.zeitMs >= start);
+}
+
+/**
+ * Die langsamsten Pruefkommandos eines Pakets (Issue #2323), gelesen ueber die Kartenspalte des
+ * Protokolls: Bei gleichzeitigen Paketen ueberlappen sich die Zeitraeume, nur die Karte trennt
+ * sie. Ein mehrfach gelaufenes Kommando belegt einen Platz, mit seiner laengsten Dauer — sonst
+ * fuellte eine wiederholte Pruefung die Liste allein.
+ */
+function langsamsteZeilen(id, ausfuehrungen) {
+  const jeKommando = new Map();
+  for (const z of ausfuehrungen) {
+    if (z.karte !== String(id) || !Number.isFinite(z.dauerMs)) continue;
+    jeKommando.set(z.cmd, Math.max(jeKommando.get(z.cmd) ?? 0, z.dauerMs));
+  }
+  return [...jeKommando].sort(([, a], [, b]) => b - a).slice(0, LANGSAMSTE_ANZAHL)
+    .map(([cmd, dauerMs]) => t("prueflaufLangsam", { cmd, sekunden: (dauerMs / 1000).toFixed(1) }));
+}
+
 /**
  * Die Luecken der Pruefbereiche aller Pakete des Laufs unter einer eigenen Zeile (Issue #1720,
  * Plan #1713, Kriterium 11): je Luecke Paket, Test, Datei und Pruefkommando. Gemeldet, nicht
@@ -568,8 +599,11 @@ export function prueflaufZeilen(einheiten, ziel = undefined) {
   const pakete = (Array.isArray(einheiten) ? einheiten : []).filter((e) => e?.pruefung);
   if (pakete.length === 0) return [t("prueflaufKeine")];
   const zeilen = [t("prueflaufKopf")];
+  const unterMarke = (e) => (endlicheZahl(e.dauerMs) ?? Infinity) <= marke * 60000;
+  const ausfuehrungen = pakete.every(unterMarke) ? [] : ausfuehrungenDesLaufs();
   for (const e of pakete) {
     zeilen.push(...prueflaufPaketZeile(e));
+    if (!unterMarke(e)) zeilen.push(...langsamsteZeilen(e.id, ausfuehrungen));
     // Jede Datei mit Namen (E8): Eine Zahl sagte nicht, wo das Loch ist. Der Abschluss
     // bleibt davon unberuehrt — die Luecke ist ein Befund, kein rotes Ergebnis.
     const ohne = e.pruefung?.ohneZuordnung ?? [];
@@ -581,7 +615,7 @@ export function prueflaufZeilen(einheiten, ziel = undefined) {
     }
   }
   zeilen.push(...gewackeltZeilen(pakete), ...bereichsabgleichZeilen(pakete));
-  const erreicht = pakete.filter((e) => (endlicheZahl(e.dauerMs) ?? Infinity) <= marke * 60000).length;
+  const erreicht = pakete.filter(unterMarke).length;
   zeilen.push(t("unterMarke", { erreicht, gesamt: pakete.length, marke }));
   return zeilen;
 }
@@ -826,6 +860,9 @@ function ursprungDokumentZeile(d, vorher, fehler) {
 
 const ohneNullen = (id) => String(id).replace(/^0+(?=\d)/, "");
 
+// Der Grund des Wartens auf einen Push kommt aus der Kette, in beiden Sprachen erkannt.
+const WARTET_AUF_PUSH = /^(?:wartet auf einen Push|waits for a push)/;
+
 /**
  * Warum ein Paket fehlt, aus dem Stand der Umsetzungsstufe (Kriterium 5 des Fachplans #1279).
  * Verglichen ohne fuehrende Nullen: Die Stufe fuehrt die Nummern des Trackers (lokal `0003`),
@@ -840,8 +877,7 @@ function fehlendGrund(umsetzung, id) {
   const fest = (umsetzung.festgefahren ?? []).find(gleich);
   if (fest) return t("fehlendFestgefahren", { pruefung: fest.pruefung });
   const offen = (umsetzung.nichtBegonnen ?? []).find(gleich);
-  // Der Grund des Wartens auf einen Push kommt aus der Kette, in beiden Sprachen erkannt.
-  if (offen) return /^(?:wartet auf einen Push|waits for a push)/.test(offen.grund ?? "") ? t("fehlendPush", { grund: offen.grund }) : t("fehlendNichtBegonnen", { grund: offen.grund });
+  if (offen) return WARTET_AUF_PUSH.test(offen.grund ?? "") ? t("fehlendPush", { grund: offen.grund }) : t("fehlendNichtBegonnen", { grund: offen.grund });
   return t("fehlendNichtErfasst");
 }
 
@@ -1051,6 +1087,94 @@ function berichtHinweise(stichtagFehlt) {
   return stichtagFehlt ? [t("hinweiseKopf"), "", t("stichtagFehlt", { hinweis: stichtagFehlt }), ""] : [];
 }
 
+// --- Der Teil fuer den PO (Issue #2297, Plan #2238 A3, A6, E5; Fachplan #1821, Kriterium 4) ---
+//
+// Oben im Bericht: was er testen kann, was auf ihn wartet und was nicht geklappt hat. Eine „Sache“
+// ist eine Zeile samt der einen naechsten Handlung. Gruende und Pruefkommandos bleiben in den
+// Einzelheiten: Sie sind Text fuer den Support und enthalten Entwicklerbegriffe.
+
+const poBezeichnungen = (pakete, ids) => ids.map((id) => paketBezeichnung(pakete, id)).join(", ");
+const poNummern = (ids) => ids.map((id) => `#${id}`).join(", ");
+const eintragId = (e) => String(e && typeof e === "object" ? e.id : e);
+
+const PO_HALT = Object.freeze({
+  klaeren: { zeile: "poFrage", handlung: "poFrageHandlung" },
+  geschuetzt: { zeile: "poGeschuetzt", handlung: "poGeschuetztHandlung" },
+});
+
+/** Die Halte: je angehaltenem Paket seine Art; ein Halt ausserhalb der Umsetzung ist eine Frage (wie `berichtHaltArten`). */
+function poHalte(einheit, stand, pakete) {
+  const angehalten = (stand?.angehalten ?? []).map(String);
+  if (angehalten.length === 0) {
+    return einheit.ausgang === "angehalten" ? [{ zeile: t("poFrageAuftrag"), handlung: t("poFrageAuftragHandlung") }] : [];
+  }
+  return angehalten.map((id) => {
+    const art = PO_HALT[stand.haltArten?.[id]] ?? PO_HALT.klaeren;
+    return { zeile: t(art.zeile, { bezeichnung: paketBezeichnung(pakete, id) }), handlung: t(art.handlung, { id }) };
+  });
+}
+
+function poMenschenschritte(stand, pakete) {
+  return wartendeMenschenschritte(stand).map(({ id, haengen }) => ({
+    zeile: t("poMensch", { bezeichnung: paketBezeichnung(pakete, id), daran: haengen.length > 0 ? t("poDaranHaengen", { liste: poNummern(haengen) }) : "" }),
+    handlung: t("poMenschHandlung", { id }),
+  }));
+}
+
+/** Die uebrigen nicht begonnenen Pakete; was an einem Menschenschritt haengt, nennt dessen Zeile. */
+function poNichtBegonnen(stand, pakete) {
+  const amMenschen = new Set(wartendeMenschenschritte(stand).flatMap(({ id, haengen }) => [id, ...haengen]));
+  const offen = (stand?.nichtBegonnen ?? []).filter((e) => !amMenschen.has(String(e.id)));
+  const gruppe = (eintraege, zeile, handlung) => {
+    const ids = eintraege.map((e) => String(e.id));
+    return ids.length > 0 ? [{ zeile: t(zeile, { liste: poBezeichnungen(pakete, ids) }), handlung: t(handlung, { nummern: poNummern(ids) }) }] : [];
+  };
+  return [
+    ...gruppe(offen.filter((e) => WARTET_AUF_PUSH.test(e.grund ?? "")), "poVeroeffentlichung", "poVeroeffentlichungHandlung"),
+    ...gruppe(offen.filter((e) => !WARTET_AUF_PUSH.test(e.grund ?? "")), "poNichtBegonnen", "poNichtBegonnenHandlung"),
+  ];
+}
+
+/** Pakete ohne Umsetzungsstufe, etwa unter Variante A: Sie warten auf das GO des PO. */
+function poFreigabe(einheit, stand, pakete) {
+  const ids = einheit.stufen?.pakete?.ids ?? [];
+  if (stand || einheit.ausgang !== "fertig" || ids.length === 0) return [];
+  return [{ zeile: t("poFreigabe", { liste: poBezeichnungen(pakete, ids.map(String)) }), handlung: t("poFreigabeHandlung") }];
+}
+
+// Ein Lauf mit einem dieser Ausgaenge hat aufgehoert, ohne dass eine Zeile der Pakete es erklaert.
+const PO_ABBRUCH_AUSGAENGE = new Set(["abgebrochen", "unvollstaendig", "liegengeblieben"]);
+
+/** Was nicht geklappt hat. Wiederholen genuegt nach einem Abbruch (Regeltext, `run:aborted`). */
+function poNichtGeklappt(einheit, stand, pakete) {
+  const sache = (e, zeile, handlung) => ({ zeile: t(zeile, { bezeichnung: paketBezeichnung(pakete, e.id) }), handlung: t(handlung, { id: e.id }) });
+  const sachen = [
+    ...(stand?.festgefahren ?? []).map((e) => sache(e, "poFestgefahren", "poFestgefahrenHandlung")),
+    ...(stand?.zurueckgestellt ?? []).map((e) => sache(e, "poZurueckgestellt", "poZurueckgestelltHandlung")),
+  ];
+  // Eine ausgelassene Umsetzung ist kein Abbruch: Ihre Pakete stehen unter „nicht begonnen“.
+  if (PO_ABBRUCH_AUSGAENGE.has(einheit.ausgang) && !stand?.ausgelassen) sachen.push({ zeile: t("poAbbruch"), handlung: t("poAbbruchHandlung") });
+  return sachen;
+}
+
+const poAbschnitt = (kopf, sachen) => (sachen.length > 0 ? [kopf, ...sachen.map((s) => `- ${s.zeile}`)].join("\n") : null);
+
+/** Der Teil fuer den PO als `was` und `handlungen` fuer `meldungBauen`, in der Folge des Lesens. */
+function berichtPoTeil(einheit, pakete) {
+  const stand = einheit.stufen?.umsetzung;
+  const testbar = (stand?.umgesetzt ?? []).map(eintragId);
+  const wartet = [...poHalte(einheit, stand, pakete), ...poMenschenschritte(stand, pakete), ...poNichtBegonnen(stand, pakete), ...poFreigabe(einheit, stand, pakete)];
+  const schief = poNichtGeklappt(einheit, stand, pakete);
+  return {
+    was: [
+      testbar.length > 0 ? t("poTestbar", { liste: poBezeichnungen(pakete, testbar) }) : t("poNichtsZumTesten"),
+      poAbschnitt(t("poWartetKopf"), wartet),
+      poAbschnitt(t("poNichtGeklapptKopf"), schief),
+    ].filter(Boolean).join("\n\n"),
+    handlungen: [...(testbar.length > 0 ? [t("poTesten")] : []), ...[...wartet, ...schief].map((s) => s.handlung)],
+  };
+}
+
 export function berichtBauen(einheit, {
   plan = null, pakete = [], einarbeitung = null, abdeckung = null, budget = {}, start, stempel, frage = null, jetzt = Date.now(),
   // Die Paket-Einheiten des Laufs und die Zielmarke (Issue #926): Der Bericht rechnet die
@@ -1063,7 +1187,7 @@ export function berichtBauen(einheit, {
   stichtagFehlt = null,
 } = {}) {
   const stufen = einheit.stufen ?? {};
-  const z = [`${berichtAnker()} ${stempel ?? ZUSTAND.LAUF_STEMPEL ?? t("ohneStempel")}`, ""];
+  const z = [];
   z.push(
     t("ausgangKopf"), "", ...berichtAusgang(einheit, pakete), "",
     t("stufenKopf"), "", ...berichtStufen(einheit, plan, pakete), "",
@@ -1109,7 +1233,9 @@ export function berichtBauen(einheit, {
   z.push(...berichtHinweise(stichtagFehlt));
   if (kitStand) z.push(kitStandZeile(kitStand), "");
   z.push(t("berichtSchluss"), "");
-  return z.join("\n");
+  // Die feste Ueberschrift bleibt erste Zeile, darunter der Teil fuer den PO (E5).
+  const kopf = `${berichtAnker()} ${stempel ?? ZUSTAND.LAUF_STEMPEL ?? t("ohneStempel")}`;
+  return meldungBauen({ kopf, ...berichtPoTeil(einheit, pakete), einzelheiten: z.join("\n"), ziel: "board" });
 }
 
 // Die Ergebnisse der Vorbereitung im Wortlaut des Fachplans (#1192, Kriterium 16) stehen als

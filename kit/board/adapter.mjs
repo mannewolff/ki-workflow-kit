@@ -753,7 +753,7 @@ class GitHubCodeHost {
     return { status: ciGesamturteil(jobs), adresse: roteAdresse ?? adresse, jobs };
   }
 
-  /** Die Zeilen `Verursacher (<cmd>): …` aus dem Protokoll der roten Jobs des Laufs `id` (E6). */
+  /** Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll der roten Jobs des Laufs `id` (E6, Issue #2362). */
   async getVerursacher(id) {
     return verursacherZeilen(ciText("gh", ["run", "view", String(id), "--log-failed"]));
   }
@@ -938,13 +938,16 @@ function ciText(datei, args) {
 // Die Zeile schreibt `checks.mjs` im Build-Dienst in der Sprache des Projekts
 // (`verursacherZeile`). gh setzt Job, Schritt und Zeitstempel davor, GitLab Farbcodes.
 const VERURSACHER_ZEILE = /(?:Verursacher|Causers) \(.*?\): .*$/;
+// Die Zeile des Sonar-Scanners bei durchgefallenem Quality Gate (Issue #2362), mit der Adresse des
+// Dashboards; der Scanner setzt Uhrzeit und `ERROR` davor.
+const QUALITY_GATE_ZEILE = /QUALITY GATE STATUS: FAILED\b.*$/;
 const ANSI = new RegExp(String.raw`${String.fromCodePoint(0x1b)}\[[0-9;]*[A-Za-z]`, "g");
 
-/** Die Zeilen `Verursacher (<cmd>): …` eines Protokolls, ohne Praefix; ohne Treffer leer. */
+/** Die Zeilen `Verursacher (<cmd>): …` und `QUALITY GATE STATUS: FAILED …` eines Protokolls, ohne Praefix; ohne Treffer leer. */
 function verursacherZeilen(protokoll) {
   const zeilen = [];
   for (const zeile of String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)) {
-    const treffer = VERURSACHER_ZEILE.exec(zeile);
+    const treffer = VERURSACHER_ZEILE.exec(zeile) ?? QUALITY_GATE_ZEILE.exec(zeile);
     if (treffer) zeilen.push(treffer[0].trimEnd());
   }
   return zeilen;
@@ -1270,7 +1273,7 @@ class GitLabCodeHost {
     return { status: ciGesamturteil(jobs), adresse: detail.web_url ?? liste[0].web_url ?? null, jobs };
   }
 
-  /** Die Zeilen `Verursacher (<cmd>): …` aus dem Protokoll des Jobs `id` (E6). */
+  /** Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll des Jobs `id` (E6, Issue #2362). */
   async getVerursacher(id) {
     return verursacherZeilen(ciText("glab", ["ci", "trace", String(id)]));
   }

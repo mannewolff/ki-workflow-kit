@@ -21,6 +21,9 @@
 export const TEXTE = Object.freeze({
   de: Object.freeze({
     haltErklaerung: "Dieses Paket nennt Dateien, die nur ein Mensch schreiben darf — eine Session darf sie nicht aendern und den Schutz nicht umgehen. Ein Mensch nimmt die Aenderung, die die zitierten Zeilen verlangen, selbst vor und nimmt danach das Label `{label}` ab; beim naechsten Anlauf laeuft das Paket dann durch, solange es keine weitere geschuetzte Datei nennt.",
+    poGeschuetztWas: "Diese Karte verlangt eine Änderung, die nur ein Mensch vornehmen darf. Das Kit hat sie darum nicht umgesetzt und zurück ins Backlog gelegt.",
+    poGeschuetztHandlung: "Bitte den Support, die unten genannte Änderung vorzunehmen und die Sperre an der Karte aufzuheben.",
+    poGeschuetztFreigabe: "Gib die Karte danach wieder frei.",
     abschnittFehlt: "Abschnitt '## {name}' fehlt",
     abschnittMehrfach: "Abschnitt '## {name}' steht {anzahl}-mal",
     abschnittReihenfolge: "Abschnitt '## {name}' steht nicht in der vorgeschriebenen Reihenfolge",
@@ -47,6 +50,9 @@ export const TEXTE = Object.freeze({
   }),
   en: Object.freeze({
     haltErklaerung: "This package names files that only a human may write — a session must not change them and must not bypass the protection. A human makes the change the quoted lines require themselves and then removes the label `{label}`; on the next attempt the package then runs through, as long as it names no further protected file.",
+    poGeschuetztWas: "This card requires a change only a human may make. The kit therefore did not implement it and put it back in the backlog.",
+    poGeschuetztHandlung: "Ask support to make the change named below and to lift the block on the card.",
+    poGeschuetztFreigabe: "Release the card again afterwards.",
     abschnittFehlt: "Section '## {name}' is missing",
     abschnittMehrfach: "Section '## {name}' appears {anzahl} times",
     abschnittReihenfolge: "Section '## {name}' is not in the prescribed order",

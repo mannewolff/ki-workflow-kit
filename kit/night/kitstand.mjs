@@ -404,7 +404,7 @@ function vorbereitungMainBranch(repoRoot) {
 }
 
 /** Die Kartennummern aller `(Issue #N)`-Betreffe zwischen `origin` und `commit`, aelteste zuerst (E11). */
-function paketeZwischen(repoRoot, origin, commit) {
+export function paketeZwischen(repoRoot, origin, commit) {
   const res = gitIm(repoRoot, ["log", "--reverse", "--format=%s", origin ? `${origin}..${commit}` : commit]);
   if (res.status !== 0) throw new Error(t("paketeLogFehlgeschlagen", { meldung: ersteZeile((res.stderr || "").trim()) }));
   const pakete = [];
@@ -566,6 +566,7 @@ export function vorbereitungFesthalten({ repoRoot, pfad, ergebnis, offen = [], f
     mutation: bezeugt.mutation,
     fetch,
     zeitpunkt,
+    ...pruefZeitpunktFeld(pfad),
     sicherheit: sicherheitFeld({ repoRoot, commit, sicherheit, rot: endErgebnis === "rot", zeitpunkt }),
     laufId: env.KIT_NIGHT_RUN || null,
     kitStand: env.KIT_STAND || null,
@@ -575,6 +576,20 @@ export function vorbereitungFesthalten({ repoRoot, pfad, ergebnis, offen = [], f
   mkdirSync(dirname(ziel), { recursive: true });
   writeFileSync(ziel, JSON.stringify(inhalt, null, 2) + "\n", "utf-8");
   return inhalt;
+}
+
+/**
+ * Das Feld `pruefZeitpunkt` der Vorbereitung (Issue #1834, Plan #1831, E6): der `zeitpunkt` der
+ * Zusammenfassung des Laufs im Worktree `pfad`. Fehlt sie, ist sie kaputt oder traegt sie keinen
+ * `zeitpunkt`, entfaellt das Feld.
+ */
+function pruefZeitpunktFeld(pfad) {
+  try {
+    const { zeitpunkt } = JSON.parse(readFileSync(join(pfad, ".claude", "checks-summary.json"), "utf-8"));
+    return zeitpunkt ? { pruefZeitpunkt: zeitpunkt } : {};
+  } catch {
+    return {};
+  }
 }
 
 /** Das Feld `sicherheit` der Vorbereitung: gemessen, entfallen mit Vermerk oder `null`. */

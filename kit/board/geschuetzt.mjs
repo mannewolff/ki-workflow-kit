@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import { istMensch, zerlegeAbschnitte, abschnittsTitel, CHECK_FORM_ABSCHNITTE } from "./dokumente.mjs";
 import { SPRACHEN, erkenneLabel, labelName, erkenneMarker, leseMarker, markerName, ueberschriftZeile, UEBERSCHRIFTEN,
   normUeberschrift, ueberschriftName, prozessSprache, text } from "./namen.mjs";
+import { meldungBauen } from "./meldung.mjs";
 import { szenarienVerstossIn } from "./szenarien.mjs";
 import { pruefeVertraege } from "./vertraege.mjs";
 
@@ -292,9 +293,10 @@ function inBackticks(pfad) {
 }
 
 /**
- * Der Halt-Kommentar nach E17 ohne die Label-Zeile aus E11: unter dem Anker je getroffenem
- * Pfad eine Listenzeile mit genau einem Backtick-Pfad, darunter die Zeilen aus Aufgabe und
- * Akzeptanzkriterium, in denen er steht, woertlich als Zitat.
+ * Der Halt-Kommentar nach E17 ohne die Label-Zeile aus E11: unter dem Anker der Teil fuer den PO,
+ * darunter als Einzelheiten je getroffenem Pfad eine Listenzeile mit genau einem Backtick-Pfad und
+ * die Zeilen aus Aufgabe und Akzeptanzkriterium, in denen er steht, woertlich als Zitat. Die
+ * Label-Zeile haengt der Aufrufer an, sie bleibt letzte Zeile (Issue #2295, Plan #2238 A5).
  */
 export function geschuetztKommentar(treffer) {
   const jePfad = new Map();
@@ -303,13 +305,13 @@ export function geschuetztKommentar(treffer) {
     jePfad.get(pfad).push(zeile);
   }
   const liste = [...jePfad].flatMap(([pfad, zeilen]) => [`- ${inBackticks(pfad)}`, ...zeilen.map((z) => `  > ${z}`)]);
-  return [
-    GESCHUETZT_ANKER,
-    "",
-    t("haltErklaerung", { label: GESCHUETZT_LABEL }),
-    "",
-    ...liste,
-  ].join("\n");
+  return meldungBauen({
+    kopf: GESCHUETZT_ANKER,
+    was: t("poGeschuetztWas"),
+    handlungen: [t("poGeschuetztHandlung"), t("poGeschuetztFreigabe")],
+    einzelheiten: [t("haltErklaerung", { label: GESCHUETZT_LABEL }), "", ...liste].join("\n"),
+    ziel: "board",
+  });
 }
 
 /** Die Zeile ist der Anker allein, unter beiden Namen (Issue #1443). */

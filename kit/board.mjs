@@ -31,9 +31,9 @@
  *       des Projektverzeichnisses (Issue #584).
  *       '--idempotency-key <wert>' wiederholt 'issue create' und 'issue comment'
  *       gefahrlos, wenn der Ausgang unklar blieb (Issue #834).
- *   node board.mjs issue report <id> --text '<bericht>' | --text-file <pfad> [--without-commit '<begruendung>']
+ *   node board.mjs issue report <id> --text '<bericht>' | --text-file <pfad> [--without-commit '<begruendung>'] [--author-model <modell>]
  *   node board.mjs issue report <id> --part <n> --text '<stueck>'
- *   node board.mjs issue report <id> [--without-commit '<begruendung>'] [--no-move]
+ *   node board.mjs issue report <id> [--without-commit '<begruendung>'] [--no-move] [--author-model <modell>]
  *       Legt den Abschlussbericht ab und zieht nach In review, je Lauf idempotent
  *       (Issue #1022): gleicher Bericht desselben Laufs -> nichts, geaenderter ->
  *       ersetzt. --part schreibt Stueck n nach .claude/berichte/, der Aufruf ohne
@@ -43,6 +43,9 @@
  *       die Begruendung steht als Zeile im Bericht. --no-move (Issue #1786) legt nur den
  *       Bericht ab und zieht nicht; Laufzeile und Commit-Suche beziehen sich dann auf den
  *       Commit in KIT_PACKAGE_BASE (Start der Paket-Arbeitskopie), ohne ihn bricht es ab.
+ *       Mit Commit traegt der Schwanz des Berichts die Zeilen Commit:, Prüflauf: und
+ *       Umgesetzt von: (Issue #1835); --author-model nennt das Modell, Vorgabe
+ *       KIT_AGENT_MODEL, fehlt beides, steht "nicht erfasst".
  *   node board.mjs issue run-state <id> --state running|aborted|waiting|done --text-file <pfad>
  *       Label und Kommentar '## Laufstand' einer Karte in einem Zug, wiederholbar
  *       (Issue #1083). Labelnamen aus night.stand.labels.
@@ -66,6 +69,9 @@
  *   node board.mjs issue hold <id> --reason "<grund>" | --lift
  *       Warten eines Fachplans auf ein Ereignis setzen oder heben, Zeile und Label in
  *       einem Zug (Issue #1662).
+ *   node board.mjs issue stop-question <id> --file <json>
+ *       Schreibt einen Halt an einer Entscheidung in der festen Form (Issue #2337, Plan #2310
+ *       A2, E10); bei einem Formfehler Exit 1 mit `verstoesse` und kein Kommentar.
  *   node board.mjs issue repair --summary <datei> | --ci <sha> [--author-model <modell>]
  *       Reparaturkarten aus einem roten Prueflauf (Issue #2092, Plan #2087 A7, A8): je
  *       roter Pruefung und Plan eine [Task]-Karte im Backlog mit der Zeile
@@ -91,7 +97,24 @@
  *       gruen|rot, keine ohne Build-Dienst, "kein Lauf" nach 5 Minuten ohne sichtbaren
  *       Lauf, frist nach <n> Minuten mit dem erreichten Schritt. Kurze Kennungen loest es
  *       wie ci-status zur vollen auf; eine unbekannte endet mit Exit 1.
- *   node board.mjs code contract-repo <name>
+ *   node board.mjs code delivery begin --stage push|merge
+ *   node board.mjs code delivery end --commit <sha> --base <sha> --outcome <ausgang> [--way <weg>]
+ *                              [--build <ergebnis>] [--in <pfad>] [--pr <url>] [--model <m>]
+ *       Uebertragung und Veroeffentlichung melden sich an jedem Paket aus den Betreffen
+ *       (Issue #N) zwischen Basis und Stand (Issue #1836, Plan #1831 A3, A4). Ausgabe von end:
+ *       { ok, versuch, pakete, gemeldet, nichtGemeldet }.
+ *   node board.mjs code delivery begin --stage push|merge
+  node board.mjs code delivery end --commit <sha> --base <sha> --outcome <ausgang> [--way <weg>] [--build <ergebnis>] [--in <pfad>] [--pr <url>] [--model <m>]
+      Meldet Uebertragung (push) und Veroeffentlichung (merge) an jedes Paket aus den
+      Betreffen (Issue #N) zwischen --base und --commit (Issue #1836). begin haelt Freigabe
+      und Zeitpunkt in .claude/auslieferung-versuch.json fest, end schreibt den Kommentar je
+      Paket und loescht die Datei; ein wiederholtes end legt keinen zweiten Kommentar an.
+      --outcome: uebertragen | nicht-uebertragen | pr-angelegt | nicht-veroeffentlicht.
+      --way (nur push): lokal | build-dienst | notfall | vorbereitet. --build: gruen | rot.
+      --in: Worktree mit dem Pruefungslauf (lokal, notfall). --model, Vorgabe
+      KIT_AGENT_MODEL. Ausgabe: { ok, versuch, pakete, gemeldet, nichtGemeldet }; eine Karte,
+      die nicht zu melden war, steht in nichtGemeldet, Exit 0.
+  node board.mjs code contract-repo <name>
  *       Gebauter Stand des Partnerrepos aus vertragsRepos (Issue #1615, Plan #1611 E7),
  *       flach geklont nach <tmpdir>/kit-contract-repos/<name>-<commit12>.
  *   node board.mjs code protection status | setup [--branch <z>] | suspend --in <pfad>
@@ -165,7 +188,7 @@
   node board.mjs app projects [--root <pfad>] [--settings <pfad>]   JSON: die Projekte fuer die Projektauswahl der
       Desktop-App, mit --root die Suche der Einstellungs-Oberflaeche, sonst die Projektliste des Rechners (Issue #1898,
       Plan #1895 E3). --settings nennt die settings.mjs fuer die Suche, wenn neben dem Kit keine liegt (Issue #1994).
-  node board.mjs app session-args   JSON: die Rechte der Gespraechssitzungen der App, permissionArgs(false) (E2).
+  node board.mjs app session-args   JSON: die Rechte der Gespraechssitzungen der App, permissionArgs() (E2).
   node board.mjs app inbox   JSON: der Eingang der App — wartet (Karten mit Label klaeren, Fachplaene mit offener
       Frage, Pakete im Backlog mit geprueftem Plan, Commits vor push main und merge production), fachplaene und
       ideen mit ihrem Stand; Labelnamen in der Projektsprache (Issue #1899, Plan #1895 E4), dazu das Pruef-Label
@@ -190,6 +213,9 @@
   node board.mjs app brand   JSON: die Marke der App aus app.brand — name, logo (data-URL, hoechstens 512 KB, sonst
       null mit Hinweis), akzent, akzentDunkel —, veroeffentlichen { team, betrieb } aus app.publish, leitstand aus
       app.controlCenterUrl und hinweise (Issue #1941, Plan #1939 E3).
+  node board.mjs app card-check-state [--fetch]   JSON: der Pruefstand aus worktree.mjs card-check-state (Issue #2315).
+  node board.mjs app decide <id> --question <n> --choice <n> | --text-file <pfad> [--kind requirement]   JSON: schreibt die
+      Entscheidung eines Menschen an die Karte des Halts; ohne Aufsicht gesperrt (Issue #2340).
   node board.mjs app team   JSON: rahmen je Start (durchlauf, umsetzung, gleichErledigen) mit zeitMin und kostenUsd,
       pruefer aus issueReview.reviewers und pruefungen aus buildChecks (Issue #1941); prioritaeten ist die wirksame
       Liste aus app.priorities, sonst die Vorgabe (Issue #2073).
@@ -204,7 +230,7 @@ import { spawnSync } from "node:child_process";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.1.0";
+const KIT_VERSION = "6.2.0";
 
 // Die Hilfe gibt es je Kommando genau einmal, englisch, in jedem Projekt (Issue #1557, Plan
 // #1548 E7). Sie antwortet, bevor ein Teil geladen ist (Plan #1199, E2).
@@ -242,9 +268,9 @@ Usage:
                              [--idempotency-key <value>]
       '-' reads from stdin, good for short texts; for long ones '--text-file' (Issue #584).
       --idempotency-key as with 'issue create' (Issue #834).
-  node board.mjs issue report <id> --text '<report>' | --text-file <path> [--without-commit '<reason>']
+  node board.mjs issue report <id> --text '<report>' | --text-file <path> [--without-commit '<reason>'] [--author-model <model>]
   node board.mjs issue report <id> --part <n> --text '<piece>'
-  node board.mjs issue report <id> [--without-commit '<reason>'] [--no-move]
+  node board.mjs issue report <id> [--without-commit '<reason>'] [--no-move] [--author-model <model>]
       Files the completion report and then moves the card to In review (Issue #1022).
       The report gets a run stamp line as its last line (the card's latest move to
       in_progress from .claude/bewegungen.tsv). Idempotent per run: same content ->
@@ -261,6 +287,9 @@ Usage:
       package worktree), the commit is the latest in <base>..HEAD naming "Issue #<N>".
       Without KIT_PACKAGE_BASE it aborts. Output then carries bewegt: false
       instead of status.
+      With a commit the end of the report carries the lines Commit:, the check run
+      covering it and the implementing model (Issue #1835). --author-model names the
+      model, default KIT_AGENT_MODEL; without either it reads "not recorded".
       Output: { ok, id, bericht: angelegt|ersetzt|unveraendert, status: in_review,
                commit: <short hash>|ohne|mensch }.
   node board.mjs issue run-state <id> --state running|aborted|waiting|done --text-file <path>
@@ -351,6 +380,13 @@ Usage:
       the line is written anyway: label null, labelFehler with the adapter's message,
       exit 0. Output { ok, id, wartet: <reason> | null, label: "gesetzt" | "abgenommen" |
       null, labelFehler }. The kit never calls --lift itself.
+  node board.mjs issue stop-question <id> --file <json>
+      Writes a halt at a decision in the fixed form (Issue #2337, Plan #2310 A2, E10).
+      <json> is { kopf?, worum, fragen: [{ frage, moeglichkeiten: [{ name, folge }],
+      empfehlung: { nummer, grund } | keineEmpfehlung }], einzelheiten? }. Checks form and
+      wording of the part for the PO; on a work package the follow-up sentence goes into
+      the technical part as a line of its own, the runner recognises the halt by it.
+      Output { ok: true, id }; on a violation { ok: false, verstoesse }, exit 1, no comment.
   node board.mjs issue check-form <id> [--art requirement|plan|idea|human|task]
   node board.mjs issue check-form --body-file <path> --title "<titel>" [--art ...]
       Form check against the machine gates of the stage (Issue #628): requirement
@@ -418,6 +454,17 @@ Usage:
       an unknown id ends with exit 1. --branch and --check-branches filter like
       in ci-status. KIT_CI_WAIT_FRIST_LAUF_MS and
       KIT_CI_WAIT_TAKT_MS shorten the deadline and the poll interval for tests.
+  node board.mjs code delivery begin --stage push|merge
+  node board.mjs code delivery end --commit <sha> --base <sha> --outcome <ausgang> [--way <weg>] [--build <ergebnis>] [--in <path>] [--pr <url>] [--model <m>]
+      Reports a push (push) or a release (merge) to every package from the subjects
+      (Issue #N) between --base and --commit (Issue #1836). begin records the approval and
+      its time in .claude/auslieferung-versuch.json, end writes the comment per package and
+      deletes the file; a repeated end adds no second comment.
+      --outcome: uebertragen | nicht-uebertragen | pr-angelegt | nicht-veroeffentlicht.
+      --way (push only): lokal | build-dienst | notfall | vorbereitet. --build: gruen | rot.
+      --in: worktree with the check run (lokal, notfall). --model, default KIT_AGENT_MODEL.
+      Output: { ok, versuch, pakete, gemeldet, nichtGemeldet }; a card that could not be
+      reported is listed in nichtGemeldet, exit 0.
   node board.mjs code contract-repo <name>
       Built state of the partner repo <name> from vertragsRepos (Issue #1615):
       git ls-remote on its branch (default main), then a shallow clone to
@@ -505,6 +552,11 @@ Usage:
       exit 2 when file_path (or notebook_path) matches an Edit(...)/Write(...) rule
       under permissions.deny in .claude/settings.json or .claude/settings.local.json,
       absolute or relative to the project root, regardless of the permission mode.
+  node board.mjs hook session-start
+      SessionStart hook (Issue #2316): shows the line from worktree.mjs card-check-state
+      --fetch as systemMessage and hands it to the session as additionalContext. Silent
+      without a call when KIT_AGENT_MODEL or KIT_APP_SESSION is set, silent without a
+      line; always exit 0.
 
   node board.mjs scenarios baseline
       The cut-off for the scenario duty (Issue #1591, Plan #1588 E3): lists every
@@ -516,9 +568,12 @@ Usage:
       The fixed lines of the skills in the project language (Issue #1558, Plan #1548):
       headings, markers, review and incorporation heads. Output: { language, lines:
       { "<German line>": "<line in the project language>" }, contract: { "<key>":
-      "<word>" } } from the registers MARKER and UEBERSCHRIFTEN; a heading is listed
-      with '## ' in front. 'contract' holds the fixed words of a contract entry in a
-      plan from the table VERTRAG (Issue #1612). Read-only.
+      "<word>" }, delivery: { "<key>": "<word>" }, begriffe: [ "<term>" ] } from the registers
+      MARKER and UEBERSCHRIFTEN; a heading is listed with '## ' in front. 'contract' holds the
+      fixed words of a contract entry in a plan from the table VERTRAG (Issue #1612). 'delivery'
+      holds the values behind the lines about commit, push and release from the table
+      MELDUNG_WERTE (Issue #1833). 'begriffe' lists the developer terms a message for the PO
+      must not use, in the project language (Issue #2292). Read-only.
 
   node board.mjs doctor [--report]   checks the setup, changes nothing; plain text, exit 0 only when all set (Issue #1777).
       --report also saves a report for support as a file, usually under .claude/doctor/ (Issue #1893).
@@ -584,7 +639,7 @@ Usage:
 
   node board.mjs app session-args
       JSON array: the permission arguments of the app's conversation sessions, the same as the
-      runner's sessions without yolo (Plan #1895 E2).
+      runner's sessions (Plan #1895 E2).
 
   node board.mjs app inbox
       JSON for the app's inbox (Plan #1895 E4): 'wartet' lists cards with the clarify label,
@@ -620,6 +675,17 @@ Usage:
       (App)" on the current branch, without pushing; other changes and the personal layer
       .claude/workflow.config.local.json stay untouched. Without a change no commit, and the
       JSON says there is nothing to commit (Plan #1895 E9).
+
+  node board.mjs app card-check-state [--fetch]
+      JSON from worktree.mjs card-check-state, the state of the card check for the app
+      (Issue #2315); --fetch fetches origin first.
+
+  node board.mjs app decide <id> --question <n> --choice <n> | --text-file <path> [--kind requirement]
+      Writes a human's decision on one open question to the card of the halt, as the comment
+      "## Halt entschieden: Frage <n>" with author and date, and lifts the halt after the last
+      open question; --kind requirement leaves it standing. A second call changes nothing.
+      JSON: geschrieben, entscheidung, urheber, offen, aufgehoben, and aufhebenGesperrt if the
+      board refuses (Issue #2340). Rejected while KIT_AGENT_MODEL is set.
 
   node board.mjs app version
       JSON with the published app version from the asset app.json of the latest release of
@@ -725,9 +791,12 @@ const { vertragsRepoHolen } = await import("./board/vertraege.mjs");
 // Englisch benannte Config auf die deutschen Namen (Issue #1436, Plan #1420 E10).
 const { normalisiereConfig } = await import("./board/config-namen.mjs");
 // Die Meldung zu einem frueheren deutschen Namen (Issue #1557, Plan #1548).
-const { altnameHinweis, EINGABEWERTE, text, projektSprache, festeZeilen, vertragWoerter } = await import("./board/namen.mjs");
+const { altnameHinweis, EINGABEWERTE, text, projektSprache, festeZeilen, vertragWoerter, meldungWoerter, markerName, prozessSprache } = await import("./board/namen.mjs");
+const { haltFormFehler, haltMeldungBauen } = await import("./board/meldung.mjs");
 // Die Texte des Einstiegs an den Menschen (Issue #1524: im Teil texte/).
 export const { TEXTE } = await import("./texte/board.mjs");
+// Die Entwicklerbegriffe je Projektsprache (Issue #2292, Plan #2238 E1).
+const { BEGRIFFE } = await import("./texte/entwicklerbegriffe.mjs");
 
 /** Ein Text des Einstiegs in der Projektsprache (Issue #1477, E13). */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
@@ -988,6 +1057,45 @@ function optionDatei(args, name) {
 const AUFTRAG_GESCHUETZT = Object.freeze({ geschuetzteTreffer, geschuetztFreigabe, geschuetztKommentar,
   GESCHUETZT_LABEL, GESCHUETZT_LABEL_GESETZT, GESCHUETZT_LABEL_NICHT_GESETZT });
 
+/** Die Angaben aus der JSON-Datei; `{ fehler }`, wenn sie kein gueltiges JSON ist. */
+function haltAngabenLesen(inhalt) {
+  try {
+    return { daten: JSON.parse(inhalt) };
+  } catch (e) {
+    return { fehler: t("stopQuestionKeinJson", { grund: e.message }) };
+  }
+}
+
+/** Was neben `haltFormFehler` die Lesbarkeit des Kommentars traegt: Ueberschrift und Einzelheiten. */
+function haltRahmenFehler({ kopf, einzelheiten }) {
+  return [
+    ...(kopf == null || (typeof kopf === "string" && /^## \S.*$/.test(kopf)) ? [] : [t("stopQuestionKopf")]),
+    ...(einzelheiten == null || typeof einzelheiten === "string" ? [] : [t("stopQuestionEinzelheiten")]),
+  ];
+}
+
+/**
+ * `issue stop-question <id> --file <json>` (Issue #2337, Plan #2310 A2, E2, E10): schreibt einen
+ * Halt an einer Entscheidung in der einen Form. Der Folgesatz steht nur bei einer Aufgabe, denn
+ * allein dort liest ihn der Runner als Kennzeichen eines Halts.
+ */
+async function issueStopQuestion(tracker, args) {
+  const id = args._[0];
+  if (id === undefined) abbruch(t("checkGeschuetztOhneId", { befehl: "issue stop-question" }));
+  const inhalt = optionDatei(args, "file");
+  if (inhalt === null) abbruch(t("optionErforderlich", { option: "file" }));
+  const { daten, fehler } = haltAngabenLesen(inhalt);
+  const verstoesse = fehler ? [fehler] : [...haltFormFehler(daten), ...haltRahmenFehler(daten ?? {})];
+  if (verstoesse.length > 0) {
+    out({ ok: false, verstoesse });
+    process.exit(1);
+  }
+  const { title } = await tracker.getIssue(String(id));
+  const istAufgabe = ![istFachlich, istPlan, istIdee, istMensch].some((ist) => ist(title ?? ""));
+  const folgesatz = istAufgabe ? markerName("haltFolgesatz", prozessSprache()) : undefined;
+  return issueComment(tracker, { _: [id], text: haltMeldungBauen({ ...daten, folgesatz, ziel: "board" }) });
+}
+
 /**
  * `issue repair --summary <datei> | --ci <sha>` (Issue #2092, #2094): Reparaturkarten aus einem
  * roten Prueflauf. `--ci` liest das Protokoll des Build-Diensts ueber den Code-Host, unter der
@@ -1037,6 +1145,7 @@ async function dispatchIssue(command, args) {
     case "check-form": return issueCheckForm(tracker, config, args);
     case "check-protected": return issueCheckGeschuetzt(tracker, args);
     case "hold":    return out(await issueHold(tracker, config, args));
+    case "stop-question": return issueStopQuestion(tracker, args);
     case "history": return issueVorgeschichte(tracker, config, args, HELP);
     case "repair":  return issueReparatur(args);
     default:
@@ -1235,6 +1344,44 @@ function codeVertragsRepo(config, args) {
   }
 }
 
+/** Der Wert einer Option oder `undefined`; eine Option ohne Wert bricht ab. */
+function optionWert(args, name) {
+  if (args[name] === true) abbruch(t("optionOhneWert", { option: name }));
+  return args[name] === undefined ? undefined : String(args[name]);
+}
+
+function pflichtWert(args, name) {
+  return optionWert(args, name) ?? abbruch(t("optionErforderlich", { option: name }));
+}
+
+/** `code delivery begin|end` (Issue #1836, Plan #1831 A3). Der Teil laedt erst hier. */
+async function codeDelivery(host, config, args) {
+  const { deliveryBegin, deliveryEnd } = await import("./board/auslieferung.mjs");
+  const schritt = args._[0];
+  try {
+    if (schritt === "begin") return out(await deliveryBegin({ stage: pflichtWert(args, "stage"), tracker: resolveTracker(config), host, config }));
+    if (schritt === "end") {
+      return out(await deliveryEnd({
+        commit: pflichtWert(args, "commit"),
+        base: pflichtWert(args, "base"),
+        outcome: pflichtWert(args, "outcome"),
+        way: optionWert(args, "way"),
+        buildResult: optionWert(args, "build"),
+        inPath: optionWert(args, "in"),
+        pr: optionWert(args, "pr"),
+        model: optionWert(args, "model"),
+        tracker: resolveTracker(config),
+        host,
+        config,
+      }));
+    }
+  } catch (e) {
+    if (e instanceof BoardError) return abbruch(e.message);
+    throw e;
+  }
+  return unbekannterBefehl("code delivery", schritt);
+}
+
 async function dispatchCode(command, args) {
   const config = loadConfig();
   // Braucht keinen Code-Host: Der Abruf geht ueber git an die URL aus der Config.
@@ -1247,6 +1394,7 @@ async function dispatchCode(command, args) {
     case "ci-status": return codeCiStatus(host, config, args);
     case "ci-wait":   return codeCiWait(host, config, args);
     case "protection": return codeSchutz(host, config, args);
+    case "delivery":  return codeDelivery(host, config, args);
     default:
       unbekannterBefehl("code", command);
   }
@@ -1575,7 +1723,7 @@ async function main() {
   } else if (axis === "names") {
     // Achse ohne Unterbefehl (Issue #1558): die festen Zeilen in der Projektsprache.
     const language = projektSprache(readWorkflowConfig());
-    out({ language, lines: festeZeilen(language), contract: vertragWoerter(language) });
+    out({ language, lines: festeZeilen(language), contract: vertragWoerter(language), delivery: meldungWoerter(language), begriffe: BEGRIFFE[language] });
   } else {
     process.stdout.write(HELP);
     abbruch(t("unbekannteAchse", { achse: axis, erwartet: ACHSEN.join(" | ") }));

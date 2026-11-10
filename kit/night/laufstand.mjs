@@ -56,6 +56,10 @@ function t(schluessel, werte = {}) {
 // Ohne Register die deutschen Namen, wie es sie bis Issue #1440 allein gab.
 const MARKER_OHNE_REGISTER = Object.freeze({ laufId: "Lauf-ID:", stand: "Stand:", position: "Position:", protokoll: "Protokoll:" });
 
+// Der Baustein der Meldung an den PO, abgefangen wie das Register: Fehlt board/meldung.mjs neben
+// night.mjs, bleibt es beim bisherigen Text (Issue #2297, Plan #2238 A6, E5).
+const meldung = await import("../board/meldung.mjs").catch(() => null);
+
 /** Der Name eines Laufstand-Markers in der Sprache des Prozesses. */
 function marker(sache) {
   return namen ? namen.markerName(sache, namen.prozessSprache()) : MARKER_OHNE_REGISTER[sache];
@@ -276,13 +280,30 @@ export function laufPositionSetzen(karte, position) {
  * Die Kopfzeilen des Laufstands (E3, E5, E15): welcher Runner ihn haelt, wann er ihn
  * schrieb und an welcher Stelle seines Laufs die Karte steht. Aus der Journalzeile, damit
  * ein Nachtrag den Stand des Laufs traegt, der ihn schrieb. Eine Zeile aus einem Journal
- * vor #1186 hat keine Lauf-ID und bleibt ohne Kopf.
+ * vor #1186 hat keine Lauf-ID und bleibt ohne Kopf. Oben steht der Teil fuer den PO, die
+ * Feldzeilen und der bisherige Text folgen unveraendert darunter (Issue #2297, E5).
  */
 function laufstandText(zeile) {
   if (!zeile.laufId) return zeile.text;
   const kopf = [`${marker("laufId")} ${zeile.laufId}`, `${marker("stand")} ${zeile.zeit}`];
   if (zeile.position) kopf.push(`${marker("position")} ${t("positionWert", zeile.position)}`);
-  return zeile.text ? `${zeile.text}\n\n${kopf.join("\n")}\n` : `${kopf.join("\n")}\n`;
+  return `${mitTeilFuerPo(zeile.zustand, [zeile.text, kopf.join("\n")].filter(Boolean).join("\n\n"))}\n`;
+}
+
+// Je Zustand der Satz fuer den PO und die eine Handlung; ohne Handlung sagt die Meldung, dass nichts
+// zu tun ist. Der Wortlaut bleibt allgemein, denn der Text eines Stands ist Text fuer den Support.
+const PO_STAND = Object.freeze({
+  laeuft: { was: "poLaeuft", handlungen: [] },
+  wartet: { was: "poWartet", handlungen: ["poWartetHandlung"] },
+  abgebrochen: { was: "poAbgebrochen", handlungen: ["poAbgebrochenHandlung"] },
+  fertig: { was: "poFertig", handlungen: ["poFertigHandlung"] },
+});
+
+/** Die Einzelheiten eines Stands unter dem Teil fuer den PO; ein unbekannter Zustand bleibt ohne. */
+function mitTeilFuerPo(zustand, einzelheiten) {
+  const po = PO_STAND[zustand];
+  if (!meldung || !po) return einzelheiten;
+  return meldung.meldungBauen({ was: t(po.was), handlungen: po.handlungen.map((h) => t(h)), einzelheiten, ziel: "board" });
 }
 
 /** Der englische Wert eines Zustands fuer `issue run-state --state` (Issue #1556, Plan #1548 E5). */

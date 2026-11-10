@@ -34,6 +34,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BoardError } from "./grundlagen.mjs";
+import { meldungBauen } from "./meldung.mjs";
 import { markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
 import { kartenGruppen as kartenGruppenAusGit } from "../checks.mjs";
 
@@ -274,16 +275,15 @@ function kartenBody(gruppe, { verursacher, config, env, sprache }) {
   ].join("\n");
 }
 
-/** Der Kommentar an die offene Karte desselben Befunds. */
+/** Der Kommentar an die offene Karte desselben Befunds: Teil fuer den PO, darunter der Fundblock im Wortlaut (Issue #2296). */
 function kommentarText(gruppe, basis, verursacher) {
-  return [
-    t("kommentarKopf"),
-    "",
+  const einzelheiten = [
     t("kommentarEinleitung", { basis }),
     "",
     ...gruppe.befunde.flatMap((b) => [b.wortlaut, ""]),
     verursacher,
   ].join("\n");
+  return meldungBauen({ kopf: t("kommentarKopf"), was: t("poErneutWas"), handlungen: [t("poErneutHandlung")], einzelheiten, ziel: "board" });
 }
 
 /** Ein Titel ohne Praefix der Art (`[Task] …`), zum Vergleich mit der Kennung. */

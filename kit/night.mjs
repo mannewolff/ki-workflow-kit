@@ -52,7 +52,6 @@
  *                      Gesamtgrenze des Umsetzungslaufs in Minuten (sonst
  *                      night.implementationNightMin, sonst keine)
  *   --dry-run          zeigt Reihenfolge + Abhaengigkeits-Bewertung, startet nichts
- *   --yolo             --dangerously-skip-permissions statt auto mode (Warnung!)
  *   --no-checks-ok     Start ohne Pruefung der Paketstufe erlauben
  *   --label <name>     verarbeitet nur Ready-Issues mit diesem Label (Default
  *                      kit:nightrun); --label none schaltet den Filter ab (altes
@@ -188,7 +187,7 @@ import { homedir } from "node:os";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.1.0";
+const KIT_VERSION = "6.2.0";
 
 // ============================================================
 // Texte an den Menschen (Issue #1484, Plan #1420 E13/E14)
@@ -267,7 +266,6 @@ Flags:
                      overall limit of the implementation run in minutes
                      (otherwise night.implementationNightMin, otherwise none)
   --dry-run          shows order + dependency assessment, starts nothing
-  --yolo             --dangerously-skip-permissions instead of auto mode (warning!)
   --no-checks-ok     allow a start without checks at package level
   --label <name>     process only Ready issues with this label
                      (default kit:nightrun); --label none switches the
@@ -342,8 +340,7 @@ export const TEXTE = Object.freeze({
     configFehlt: "Keine .claude/workflow.config.json — bitte im Projekt-Root starten.",
     maxOhneDeckel: "max ohne Deckel",
     maxSessions: "max {max} Sessions",
-    start: "Runner startet (Modus {modus}, {max}, Modell {modell} ({herkunft}), Label {label}{dryRun}{yolo})",
-    yoloWarnung: "WARNUNG: --yolo umgeht ALLE Permission-Checks der Sessions des Laufs. Die Stop-Punkte haengen dann allein am Skill-Prompt.",
+    start: "Runner startet (Modus {modus}, {max}, Modell {modell} ({herkunft}), Label {label}{dryRun})",
     keinGate: "buildChecks in workflow.config.json traegt keine Pruefung, die beim Abschluss eines Arbeitspakets laeuft — damit hat die unbeaufsichtigte Umsetzung kein Gate. Gezaehlt wird die Paketstufe ohne 'nichtBeimAbschluss' und ohne 'guete'-Block: Eintraege mit stufe 'push' oder 'merge' laufen erst beim Veroeffentlichen, Eintraege mit 'nichtBeimAbschluss' ebenso, und eine Guetemessung braucht die vollstaendige Testmenge. Override: --no-checks-ok",
     vorflugNichtAuswertbar: "Vorflug-Session nicht auswertbar: {grund}",
     reviewerVerfuegbar: "verfuegbar",
@@ -430,8 +427,7 @@ export const TEXTE = Object.freeze({
     configFehlt: "No .claude/workflow.config.json — please start in the project root.",
     maxOhneDeckel: "max without cap",
     maxSessions: "max {max} sessions",
-    start: "Runner starting (mode {modus}, {max}, model {modell} ({herkunft}), label {label}{dryRun}{yolo})",
-    yoloWarnung: "WARNING: --yolo bypasses ALL permission checks of the sessions of the run. The stop points then depend on the skill prompt alone.",
+    start: "Runner starting (mode {modus}, {max}, model {modell} ({herkunft}), label {label}{dryRun})",
     keinGate: "buildChecks in workflow.config.json has no check that runs when a work package is completed — so the unattended implementation has no gate. Counted is the package level without 'nichtBeimAbschluss' and without a 'guete' block: entries with stufe 'push' or 'merge' run only on publishing, entries with 'nichtBeimAbschluss' as well, and a quality measurement needs the complete test set. Override: --no-checks-ok",
     vorflugNichtAuswertbar: "Preflight session not evaluable: {grund}",
     reviewerVerfuegbar: "available",
@@ -1218,7 +1214,6 @@ export function vorbereiten(args) {
   const modus = t(ART_MODUS[art]);
   const aktivesLabel = ART_LABEL[art](args);
   const dryRunAngabe = args.dryRun ? ", DRY-RUN" : "";
-  const yoloAngabe = args.yolo ? ", YOLO" : "";
 
   ergebnisstandAnlegen(args, aktivesLabel, jetzt);
   // Meldet den Lauf sofort mit leerer Paketliste (Issue #743): Ein Stopp im Vorflug oder
@@ -1236,14 +1231,11 @@ export function vorbereiten(args) {
   // offen, ob die Zahl fehlt oder keine gilt.
   const maxAngabe = args.max === null ? t("maxOhneDeckel") : t("maxSessions", { max: args.max });
   log(t("start", { modus, max: maxAngabe, modell: args.model, herkunft: args.modellHerkunft, label: aktivesLabel,
-    dryRun: dryRunAngabe, yolo: yoloAngabe }));
+    dryRun: dryRunAngabe }));
   if (gleichzeitigUebergangen) log(gleichzeitigUebergangen);
   // Der feste Kit-Stand (Issue #1102, A7): eine Zeile, mit der der Leser des Protokolls den Lauf vom Stand
   // in seiner Arbeitskopie unterscheidet.
   kitStandMelden();
-  if (args.yolo && !args.dryRun) {
-    log(t("yoloWarnung"));
-  }
   // Die Protokollfrist (Issue #1696): vor den Vorfluegen, damit sie fuer Implementierung,
   // Kette und Prueflauf gleichermassen gilt. Ein gescheitertes Loeschen haelt nicht an.
   protokolleAufraeumenMelden(args);

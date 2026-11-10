@@ -126,7 +126,7 @@
  * `nichtBeimAbschluss` noch `guete` traegt) am Schalter statt an jedem Aufruf.
  *
  * Aufruf im Projekt-Root:  node .claude/kit/checks.mjs plan [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--hotfix] [--part <i>/<n>] [--in <pfad>]
- *                          node .claude/kit/checks.mjs run  [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <pfad>] [--in <pfad>]
+ *                          node .claude/kit/checks.mjs run  [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <pfad>] [--coverage-dir <pfad>] [--in <pfad>]
  *                          node .claude/kit/checks.mjs areas
  *
  * `bereiche` (Issue #1004, Plan #1001) rechnet keine Auswahl, sondern den Zuschnitt: je
@@ -143,8 +143,8 @@
  * traegt die Datei auch ihre eigene Minimal-Glob-Fassung statt eines Pakets.
  */
 
-import { lstatSync, statSync, existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, realpathSync, unlinkSync } from "node:fs";
-import { join, dirname, posix, resolve } from "node:path";
+import { lstatSync, statSync, existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { join, dirname, basename, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -177,7 +177,7 @@ const spracheJetzt = () => (namen ? namen.prozessSprache() : "de");
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.1.0";
+const KIT_VERSION = "6.2.0";
 
 // Die Variablen, die der Runner seinen Sessions setzt (Issue #1282), aus dem Blatt-Modul
 // neben session.mjs. Fehlt der Nachbar, bleibt die Umgebung, wie sie ist.
@@ -546,6 +546,8 @@ export const TEXTE = Object.freeze({
     dauerTabelleTeil: ", Teil {teil}",
     dauerTabelleSpalten: "| Pruefung | Ergebnis | Dauer |",
     dauerTabelleSumme: "Summe",
+    abdeckungOhneWert: "--coverage-dir ohne Pfad: Erwartet wird das Verzeichnis fuer die lcov-Dateien.",
+    abdeckungNurRun: "--coverage-dir gilt nur fuer 'run': 'plan' faehrt keine Pruefung und misst keine Abdeckung.",
     teillauf: "Teillauf: nur die zuletzt roten Pruefungen",
     teilLeer: "Teil {teil}: leer, keine Pruefung in diesem Teil",
     mutationInTeil: "Mutationstest: {cmd} → in Teil {teil}",
@@ -757,6 +759,8 @@ export const TEXTE = Object.freeze({
     dauerTabelleTeil: ", part {teil}",
     dauerTabelleSpalten: "| Check | Result | Duration |",
     dauerTabelleSumme: "Total",
+    abdeckungOhneWert: "--coverage-dir without a path: expected is the directory for the lcov files.",
+    abdeckungNurRun: "--coverage-dir applies only to 'run': 'plan' runs no check and measures no coverage.",
     teillauf: "Partial run: only the checks red last time",
     teilLeer: "Part {teil}: empty, no check in this part",
     mutationInTeil: "Mutation test: {cmd} → in part {teil}",
@@ -877,7 +881,7 @@ const AUSLOESER_HILFE = "bereiche | ohne-bereich | ohne-zuordnung | veroeffentli
 const HILFE = `checks.mjs (claude-workflow-kit v{version}) — due checks
 
   node checks.mjs plan [--since <ref>] [--stage <stage>] [--area <name>] [--finish [n]] [--hotfix] [--part <i>/<n>] [--in <path>]
-  node checks.mjs run  [--since <ref>] [--stage <stage>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <path>] [--in <path>]
+  node checks.mjs run  [--since <ref>] [--stage <stage>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <path>] [--coverage-dir <path>] [--in <path>]
   node checks.mjs run  --release-only --release-stage <minor|major> --since <base> [--in <path>]
   node checks.mjs run  --integration [--in <path>]
   node checks.mjs integration [--pushed <commit>] [--in <path>]
@@ -1158,6 +1162,20 @@ release-only
                   The durations read like those of the 'ran:' lines. An empty
                   value or a file that cannot be written gives one warning
                   line; exit code and result of the run stay unchanged.
+  --coverage-dir <path>
+                  Only for 'run': test coverage from the checks. Every selected
+                  check whose command starts with 'node --test ' gets
+                  '--experimental-test-coverage --test-reporter=lcov
+                  --test-reporter-destination=<path>/<n>.lcov --test-reporter=spec
+                  --test-reporter-destination=stdout' right after 'node --test',
+                  <n> its index in 'buildChecks'; other commands stay unchanged.
+                  The directory is created before the first start, the run
+                  adopts no earlier result (as with --fresh). After the run,
+                  also when red or at the upper limit, <path>/{vollstaendig}
+                  names every selected 'node --test' check with index, command,
+                  result ({abdeckungErgebnisse}), file and
+                  whether it is usable: at least one 'SF:' block closed by
+                  'end_of_record'. A missing or empty value aborts.
   --release-only  Only for 'run', with --release-stage <minor|major> and
                   --since <base>: the local proof before the release commit.
                   It runs release.publishCommands of the config at <base> in a
@@ -1232,6 +1250,8 @@ function hilfe() {
     ohnePlaetze: OHNE_PLAETZE.art,
     integrationDatei: INTEGRATION_DATEI,
     integrationObergrenze: `${INTEGRATION_OBERGRENZE_MS / 60_000} minutes`,
+    vollstaendig: VOLLSTAENDIG_DATEI,
+    abdeckungErgebnisse: ABDECKUNG_ERGEBNISSE.join(", "),
   };
   return HILFE.replaceAll(/\{([A-Za-z_]\w*)\}/g, (_, name) => String(werte[name]));
 }
@@ -4046,14 +4066,16 @@ function haengenFristMs(env = umgebungsVariablen()) {
 }
 
 /**
- * Die Zeilen des Ausfuehrungsprotokolls als `{ cmd, ergebnis, dauerMs, anlass, teil }` (Issue
- * #1077, #1982, #2216); eine aeltere Zeile ohne die Spalte hat den leeren Anlass, eine ohne die
- * dreizehnte Spalte keinen `teil` (undefined, nicht leer: leer heisst „voller Lauf").
+ * Die Zeilen des Ausfuehrungsprotokolls als `{ zeitMs, cmd, ergebnis, dauerMs, anlass, karte, teil }`
+ * (Issue #1077, #1982, #2216, #2323); eine aeltere Zeile ohne die Spalte hat den leeren Anlass und
+ * die leere Karte, eine ohne die dreizehnte Spalte keinen `teil` (undefined, nicht leer: leer
+ * heisst „voller Lauf").
  * Kommando und Teilzeile werden entmaskiert — die Umkehrung von `kommandoMaskieren`, wie
  * `kommandoLesen` in kit/effectiveness.mjs. Fehlt die Datei oder ist sie unlesbar, gibt es
- * keine Historie: Dann gilt die Vorgabe, und `run` laeuft weiter.
+ * keine Historie: Dann gilt die Vorgabe, und `run` laeuft weiter. Exportiert fuer den Bericht
+ * des Runners (Issue #2323), der den Ort so nicht nachrechnet.
  */
-function ausfuehrungenLesen() {
+export function ausfuehrungenLesen() {
   let text;
   try {
     text = readFileSync(join(wurzel(), ...AUSFUEHRUNGEN_DATEI.split("/")), "utf-8");
@@ -4069,12 +4091,14 @@ export function ausfuehrungenParsen(text) {
   const entmaskieren = (wert) => wert.replaceAll(/\\([\\tnr])/g, (_, z) => zurueck[z]);
   return text.split(/\r?\n/).filter(Boolean).map((zeile) => {
     const spalten = zeile.split("\t");
-    const [, cmd = "", ergebnis = "", dauer = "", anlass = ""] = spalten;
+    const [zeit = "", cmd = "", ergebnis = "", dauer = "", anlass = "", , karte = ""] = spalten;
     return {
+      zeitMs: Date.parse(zeit),
       cmd: entmaskieren(cmd),
       ergebnis,
       dauerMs: Number(dauer),
       anlass,
+      karte,
       teil: spalten.length > 12 ? entmaskieren(spalten[12]) : undefined,
     };
   });
@@ -5319,7 +5343,7 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       // Der Beleg der Release-Ableitung ist kein Shell-Kommando (Issue #2249).
       const { gruen, ausgabe, haengend, code } = eintrag.beleg
         ? await belegFahren(eintrag, auswahl.basis, env)
-        : await kommandoAusfuehren(befehlszeile(eintrag), env, { grenzeMs: haengeMs, fristMs: haengenFristMs(env) });
+        : await kommandoAusfuehren(startzeile(eintrag, args.abdeckung), env, { grenzeMs: haengeMs, fristMs: haengenFristMs(env) });
       // Abgebrochen an der Restzeit des Integrationslaufs und nicht an der eigenen Grenze.
       if (haengend && restMs < eigeneMs) stand.obergrenze = true;
       const dauerMs = Math.round(Number(process.hrtime.bigint() - start) / 1e6);
@@ -5675,12 +5699,138 @@ function dauerTabelleAnhaengen(pfad, basis, args) {
 function runAufrufen(rest) {
   const aufruf = wurzel();
   const { dauerTabelle: tabellenPfad, ...args } = parseArgs(rest);
+  const abdeckung = abdeckungVorbereiten(args, aufruf);
   const code = ausfuehren(arbeitsverzeichnisSetzen(args));
-  if (tabellenPfad === undefined) return code;
+  if (tabellenPfad === undefined && abdeckung === null) return code;
   return Promise.resolve(code).then((c) => {
-    dauerTabelleAnhaengen(tabellenPfad, aufruf, args);
+    if (abdeckung !== null) vollstaendigSchreiben(abdeckung);
+    if (tabellenPfad !== undefined) dauerTabelleAnhaengen(tabellenPfad, aufruf, args);
     return c;
   });
+}
+
+// --- --coverage-dir (Issue #2263, Plan #2257, E4, E5) ------------------------------------------
+
+/** Das Praefix, an dem eine Pruefung als `node --test`-Lauf zaehlt. */
+const NODE_TEST_PRAEFIX = "node --test ";
+
+/** Die Datei, die nach einem Lauf mit `--coverage-dir` die Pruefungen und ihre lcov-Dateien nennt. */
+const VOLLSTAENDIG_DATEI = "vollstaendig.json";
+
+/**
+ * Die Kommandozeile mit Abdeckungsmessung und lcov-Ausgabe nach `ziel`, direkt hinter
+ * `node --test` — neben der lcov-Datei bleibt die spec-Ausgabe auf stdout. Ein Kommando, das
+ * nicht mit `node --test ` beginnt, bleibt unveraendert. Ueber die Kommandozeile und nicht ueber
+ * `NODE_OPTIONS`: So bekommt allein der Testlauf die Flags, nicht jeder Node-Prozess darunter.
+ */
+export function mitAbdeckung(cmd, ziel) {
+  if (!cmd.startsWith(NODE_TEST_PRAEFIX)) return cmd;
+  const flags = [
+    "--experimental-test-coverage", "--test-reporter=lcov", shellPfad(`--test-reporter-destination=${ziel}`),
+    "--test-reporter=spec", "--test-reporter-destination=stdout",
+  ];
+  return `${NODE_TEST_PRAEFIX}${flags.join(" ")} ${cmd.slice(NODE_TEST_PRAEFIX.length)}`;
+}
+
+/**
+ * Ob `text` eine verwertbare lcov-Datei ist: mindestens ein `SF:`-Block, und jeder schliesst mit
+ * `end_of_record`. Eine abgeschnittene Datei — der Lauf brach beim Schreiben ab — zaehlt nicht.
+ * Exportiert fuer `tools/abdeckung.mjs`, damit es genau eine Fassung der Regel gibt.
+ */
+export function lcovVerwertbar(text) {
+  if (typeof text !== "string") return false;
+  let bloecke = 0;
+  let offen = false;
+  for (const zeile of text.split(/\r?\n/)) {
+    const z = zeile.trim();
+    if (z.startsWith("SF:")) {
+      if (offen) return false;
+      offen = true;
+      bloecke += 1;
+    } else if (z === "end_of_record") {
+      if (!offen) return false;
+      offen = false;
+    }
+  }
+  return bloecke > 0 && !offen;
+}
+
+/**
+ * Bereitet `--coverage-dir` vor: Das Verzeichnis entsteht vor dem ersten Start — der Reporter von
+ * Node legt es nicht an —, aufgeloest gegen das Verzeichnis des Aufrufs wie `--summary-file`.
+ * Der Lauf uebernimmt kein frueheres Ergebnis (wie `--fresh`): Ein uebernommener Lauf faehrt
+ * nichts und hinterliesse keine lcov-Datei. Rueckgabe: `{ verzeichnis }` oder ohne Option `null`.
+ */
+function abdeckungVorbereiten(args, aufruf) {
+  if (args.abdeckung === undefined) return null;
+  const verzeichnis = resolve(aufruf, args.abdeckung);
+  mkdirSync(verzeichnis, { recursive: true });
+  args.abdeckung = verzeichnis;
+  args.frisch = true;
+  return { verzeichnis };
+}
+
+/** Der Index von `cmd` in `buildChecks`, oder `null`, wenn es dort nicht steht. */
+function indexInBuildChecks(cmd) {
+  const index = (ladeConfig().buildChecks ?? []).findIndex((c) => normalisiere(c).cmd === cmd);
+  return index === -1 ? null : index;
+}
+
+/** Die lcov-Datei einer Pruefung unter `verzeichnis`, oder `null`, wenn sie keine bekommt. */
+function abdeckungsDatei(eintrag, verzeichnis) {
+  if (eintrag.beleg || !befehlszeile(eintrag).startsWith(NODE_TEST_PRAEFIX)) return null;
+  const index = indexInBuildChecks(eintrag.cmd);
+  return index === null ? null : join(verzeichnis, `${index}.lcov`);
+}
+
+/**
+ * Die Zeile, die fuer `eintrag` startet: mit `--coverage-dir` samt Abdeckung. Eine liegengebliebene
+ * lcov-Datei eines frueheren Laufs wird vorher entfernt — sonst saehe ein Lauf, dessen Reporter
+ * nichts schrieb, verwertbar aus.
+ */
+function startzeile(eintrag, verzeichnis) {
+  const zeile = befehlszeile(eintrag);
+  const datei = verzeichnis === undefined ? null : abdeckungsDatei(eintrag, verzeichnis);
+  if (datei === null) return zeile;
+  rmSync(datei, { force: true });
+  return mitAbdeckung(zeile, datei);
+}
+
+/** Die Werte von `ergebnis` in `vollstaendig.json`, fest wie in `laufen[]` und ohne Uebersetzung. */
+const ABDECKUNG_ERGEBNISSE = Object.freeze(["gruen", "rot", "nicht gestartet", "abgebrochen"]);
+
+/** Das Ergebnis eines Eintrags fuer `vollstaendig.json`: ein Haenger ist `abgebrochen`. */
+function abdeckungsErgebnis(e) {
+  if (e.haengend) return ABDECKUNG_ERGEBNISSE[3];
+  return e.ergebnis;
+}
+
+/**
+ * Schreibt `<verzeichnis>/vollstaendig.json` aus der Zusammenfassung dieses Laufs: je ausgewaehlter
+ * `node --test`-Pruefung, auch einer nicht gestarteten, Index, Kommando, Ergebnis, Datei und ob sie
+ * verwertbar ist. Eine nicht gestartete hat keine Datei. Auch nach einem roten Lauf und an der
+ * Obergrenze — gerade dann sagt die Datei, welche Abdeckung fehlt.
+ */
+function vollstaendigSchreiben({ verzeichnis }) {
+  let laufen = [];
+  try {
+    laufen = JSON.parse(readFileSync(join(wurzel(), SUMMARY_DATEI), "utf-8")).laufen ?? [];
+  } catch { /* ohne Zusammenfassung: keine Pruefung */ }
+  const pruefungen = [];
+  for (const e of laufen) {
+    const pfad = abdeckungsDatei(e, verzeichnis);
+    if (pfad === null) continue;
+    const ergebnis = abdeckungsErgebnis(e);
+    let text = null;
+    if (ergebnis !== "nicht gestartet") {
+      try {
+        text = readFileSync(pfad, "utf-8");
+      } catch { /* keine Datei entstanden */ }
+    }
+    const datei = text === null ? null : basename(pfad);
+    pruefungen.push({ index: indexInBuildChecks(e.cmd), kommando: e.cmd, ergebnis, datei, verwertbar: lcovVerwertbar(text) });
+  }
+  writeFileSync(join(verzeichnis, VOLLSTAENDIG_DATEI), `${JSON.stringify({ pruefungen }, null, 2)}\n`, "utf-8");
 }
 
 /** Der Teil als `i/n` (Issue #2188), ohne Teil `null`. */
@@ -5885,6 +6035,10 @@ function kartennummer(wert) {
  *     welche der beiden Verkuerzungen eine Pruefung weggelassen hat.
  */
 function pruefeKombinationen(args) {
+  // Ein Wert, der selbst eine Option ist, fehlt: `--coverage-dir --fresh` meint kein Verzeichnis.
+  if (args.abdeckung !== undefined && (args.abdeckung === "" || args.abdeckung.startsWith("--"))) {
+    fail(t("abdeckungOhneWert"));
+  }
   pruefeIntegration(args);
   pruefeHotfix(args);
   pruefeNachholen(args);
@@ -6010,6 +6164,26 @@ function teilLesen(wert) {
   return { nummer, von };
 }
 
+/**
+ * Die Optionen mit einem Wert, der unveraendert uebernommen wird; ein fehlender zaehlt wie ein
+ * leerer. Geprueft wird jeder dort, wo er wirkt:
+ *   - `--summary-file`: die Tabelle der Dauern (Issue #2189, Plan #2176, E6). Ein leerer Wert
+ *     ist kein Abbruch, er zaehlt nach dem Lauf wie ein Schreibfehler.
+ *   - `--coverage-dir`: die Abdeckung aus den Pruefungen (Issue #2263, Plan #2257, E4). Ein
+ *     fehlender Wert bricht in `pruefeKombinationen` ab: Ohne Ziel entstuende keine lcov-Datei,
+ *     und die Abdeckung fehlte still.
+ *   - `--release-stage`: die Stufe des lokalen Belegs (Issue #2249, Plan #2242 E4), geprueft im
+ *     Beleg selbst.
+ *   - `--in`: das Arbeitsverzeichnis des Laufs (Issue #1372). Ein fehlender oder ungueltiger
+ *     Wert bricht ab: Der Lauf maesse sonst still den falschen Baum.
+ */
+const WERT_OPTIONEN = Object.freeze({
+  "--summary-file": "dauerTabelle",
+  "--coverage-dir": "abdeckung",
+  "--release-stage": "releaseStufe",
+  "--in": "in",
+});
+
 function parseArgs(rest) {
   const args = {};
   let i = 0;
@@ -6052,19 +6226,8 @@ function parseArgs(rest) {
       i += 1;
     } else if (Object.hasOwn(WERTLOSE_SCHALTER, option)) {
       args[WERTLOSE_SCHALTER[option]] = true;
-    } else if (option === "--summary-file") {
-      // Die Tabelle der Dauern (Issue #2189, Plan #2176, E6). Ein leerer Wert ist kein Abbruch:
-      // Er zaehlt nach dem Lauf wie ein Schreibfehler.
-      args.dauerTabelle = rest[i + 1] ?? "";
-      i += 1;
-    } else if (option === "--release-stage") {
-      // Die Stufe des lokalen Belegs (Issue #2249, Plan #2242 E4); geprueft im Beleg selbst.
-      args.releaseStufe = rest[i + 1] ?? "";
-      i += 1;
-    } else if (option === "--in") {
-      // Das Arbeitsverzeichnis des Laufs (Issue #1372). Ein fehlender oder ungueltiger
-      // Wert bricht ab: Der Lauf maesse sonst still den falschen Baum.
-      args.in = rest[i + 1] ?? "";
+    } else if (Object.hasOwn(WERT_OPTIONEN, option)) {
+      args[WERT_OPTIONEN[option]] = rest[i + 1] ?? "";
       i += 1;
     } else {
       fail(t("unbekanntesArgument", { arg: rest[i] }));
@@ -6072,6 +6235,13 @@ function parseArgs(rest) {
     i += 1;
   }
   pruefeKombinationen(args);
+  return args;
+}
+
+/** Die Argumente von `plan`: `--coverage-dir` gilt nur fuer `run` (Issue #2263). */
+function planArgs(rest) {
+  const args = parseArgs(rest);
+  if (args.abdeckung !== undefined) fail(t("abdeckungNurRun"));
   return args;
 }
 
@@ -6364,7 +6534,7 @@ function main(argv = process.argv.slice(2)) {  // NOSONAR S3800: Zahl oder Promi
   altnameAbweisen(ALTE_BEFEHLE, command);
   if (command === "plan") {
     // `--retry` wirkt nur bei `run` (Issue #1396, E3): Die Auswahl von `plan` bleibt dieselbe.
-    const { wiederholen, ...args } = parseArgs(rest);
+    const { wiederholen, ...args } = planArgs(rest);
     const ausgeben = (auswahl) => {
       aufStdout(JSON.stringify(auswahl, null, 2) + "\n");
       return 0;

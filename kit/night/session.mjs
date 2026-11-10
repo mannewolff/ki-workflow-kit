@@ -42,6 +42,7 @@ export { LAUF_VARIABLEN } from "./laufvariablen.mjs";
 // Die Texte an den Menschen liegen unter kit/texte/night-session.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-session.mjs";
 import { paketstufenChecks, ausdruckEinsetzen } from "../checks.mjs";
+import { integrationObergrenzeMs } from "./integration.mjs";
 
 export { TEXTE };
 
@@ -742,6 +743,16 @@ export function leseKennzahlen(stdout) {
 }
 
 /**
+ * Ist die Session an der abgelaufenen Anmeldung gescheitert (Issue #2373)? `is_error` zusammen
+ * mit dem Ergebnistext, nicht `terminal_reason: api_error` allein: Den tragen auch vorübergehende
+ * Fehler der Schnittstelle, und die sollen den Lauf nicht beenden.
+ */
+export function anmeldungGescheitert(stdout) {
+  return leseKennzahlen(stdout)?.isError === true
+    && (leseErgebnisText(stdout) ?? "").startsWith("Failed to authenticate");
+}
+
+/**
  * Die Felder der Kennzahlen, die nicht summiert werden: Ueber einen `stop_reason` und
  * ein `is_error` ist keine Summe definiert. Sie tragen den Wert der letzten Session.
  */
@@ -1046,7 +1057,7 @@ function wortHinter(body, sache) {
  *
  * **Die Liste ist die einzige Pruefung** (Plan #663, E3), und sie ist der
  * Sicherheitskern dieses Wegs: Ohne sie wanderte ein Wert aus einem Issue-Body unbesehen
- * in `argv`. Ein Paket mit `Empfohlenes Modell: --dangerously-skip-permissions` waere ein
+ * in `argv`. Ein Paket, das dort ein Flag statt eines Modellnamens eintraegt, waere ein
  * Angriff ueber eine Karte — deshalb gilt ein Wert mit fuehrendem Bindestrich nicht
  * einmal als Kandidat, und deshalb wird gegen eine Liste verglichen statt gegen ein
  * Muster. Ein Muster liesse sich erweitern, eine Liste nicht.
@@ -1688,15 +1699,11 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
  * everything else"): aus einem stillen Haenger wird eine klare Ablehnung, die der Mensch
  * im Protokoll sieht.
  *
- * Der Yolo-Zweig bleibt unberuehrt und setzt KEINEN Modus: `--dangerously-skip-permissions`
- * schaltet alle Checks ab, ein Modus daneben waere eine zweite Aussage ueber dieselbe Sache.
- *
  * Eine Funktion fuer beide Aufrufstellen — Session-Start und Vorflug. Zwei Orte fuer dieselbe
  * Entscheidung driften auseinander; genau diese Doppelung machte die Umstellung erst zu einer
  * Aenderung an zwei Stellen.
  */
-export function permissionArgs(yolo) {
-  if (yolo) return ["--dangerously-skip-permissions"];
+export function permissionArgs() {
   return ["--permission-mode", "auto", "--permission-prompts", "none"];
 }
 
@@ -1773,7 +1780,7 @@ export function sessionStart({ testCmd, kommando, prompt, modell, args, opts }) 
     return { cmd: "sh", cmdArgs };
   }
 
-  const permArgs = permissionArgs(args.yolo);
+  const permArgs = permissionArgs();
   const streamArgs = (args.verbose || opts.stream) ? ["--output-format", "stream-json", "--verbose"] : [];
   // Die Werkzeugsperre (Issue #668). `Monitor` ist das Werkzeug, mit dem eine Session
   // auf einen eigenen Hintergrundlauf wartet — und genau damit beendet sie ihren Zug,
@@ -2270,6 +2277,9 @@ export function runBuildChecksSync(cfg) {
 // beim Board (BOARD_MAX_BUFFER) und aus demselben Grund.
 const CHECKS_MAX_BUFFER = 256 * 1024 * 1024;
 
+/** Die Frist der Salvage-Vorpruefung (Issue #2322): derselbe Wert wie die Obergrenze des Integrationslaufs. */
+export const vorpruefungFristMs = () => integrationObergrenzeMs();
+
 /**
  * Die Pflicht-Pruefungen ueber `checks.mjs run` des Zielprojekts (Issue #919).
  *
@@ -2293,8 +2303,14 @@ const CHECKS_MAX_BUFFER = 256 * 1024 * 1024;
  *
  * Das rote Kommando kommt aus dem Nachweis und nicht aus der Ausgabe: Die Datei sagt
  * es als Feld, ein Textmuster ueber der Ausgabe waere ein zweiter Rechenweg.
+ *
+ * Die Frist (Issue #2322) beendet den Lauf in zwei Schritten: `spawnSync` schickt SIGTERM an
+ * `checks.mjs`, und erst sein Handler beendet die Gruppen der Pruefkommandos — mit SIGKILL
+ * blieben sie stehen. Danach raeumt das Signal an die eigene Gruppe ab, was `checks.mjs` ohne
+ * eigene Gruppe gestartet hat. Am Ablauf ist der Nachweis nicht von diesem Lauf: Das rote
+ * Kommando bleibt leer, statt ein altes zu nennen.
  */
-function runChecksCliSync(karte, abfragen) {
+function runChecksCliSync(karte, abfragen, killen) {
   if (!existsSync(CHECKS_PATH)) {
     return { ok: false, output: `${t("checksFehltPfad", { pfad: CHECKS_PATH })}\n`, rotesKommando: null };
   }
@@ -2303,9 +2319,18 @@ function runChecksCliSync(karte, abfragen) {
   pulsSchreiben();
   const res = abfragen(process.execPath, cliArgs, {
     cwd: process.cwd(), encoding: "utf-8", env: checkEnv(), maxBuffer: CHECKS_MAX_BUFFER,
+    timeout: vorpruefungFristMs(), killSignal: "SIGTERM", detached: true,
   });
   pulsSchreiben();
   const output = `$ node ${cliArgs.join(" ")}\n${res.stdout || ""}${res.stderr || ""}`;
+  if (res.error?.code === "ETIMEDOUT") {
+    try {
+      killen(-res.pid, "SIGKILL");
+    } catch {
+      /* Prozessgruppe bereits weg */
+    }
+    return { ok: false, output, rotesKommando: null, fristAbgelaufen: true };
+  }
   if (res.status === 0) return { ok: true, output, rotesKommando: null };
   const nachweis = lesePruefung(karte);
   return { ok: false, output, rotesKommando: nachweis.rotesKommando ?? null };
@@ -2324,10 +2349,13 @@ function runChecksCliSync(karte, abfragen) {
 // das Feld `formatFix` der Zusammenfassung, und damit nennt der Salvage-Prompt ihn.
 //
 // `abh.spawnSync` startet den Aufruf (Issue #1229, Plan #1199, E6); ohne Angabe der echte.
+// Dasselbe gilt fuer `abh.killen` am Fristablauf (Issue #2322).
 export function verifyChecksForSalvage(_cfg, karte, abh = {}) {
-  const { spawnSync: abfragen } = { ...SESSION_ABHAENGIGKEITEN, ...abh };
-  const lauf = runChecksCliSync(karte, abfragen);
-  if (!lauf.ok) return { ok: false, output: lauf.output, formatFixCmd: null, rotesKommando: lauf.rotesKommando };
+  const { spawnSync: abfragen, killen } = { ...SESSION_ABHAENGIGKEITEN, ...abh };
+  const lauf = runChecksCliSync(karte, abfragen, killen);
+  if (!lauf.ok) {
+    return { ok: false, output: lauf.output, formatFixCmd: null, rotesKommando: lauf.rotesKommando, fristAbgelaufen: lauf.fristAbgelaufen === true };
+  }
   const formatFixCmd = formatFixAusNachweis();
   if (formatFixCmd !== null) log(t("formatFixGruen"));
   return { ok: true, output: lauf.output, formatFixCmd, rotesKommando: null };
@@ -2929,7 +2957,7 @@ async function runVorflugSession(args, prompt, abh = {}) {
     cmd = "sh";
     cmdArgs = ["-c", testCmd];
   } else {
-    const permArgs = permissionArgs(args.yolo);
+    const permArgs = permissionArgs();
     cmd = "claude";
     // stream-json seit Issue #669: Nur so meldet die Vorflug-Session ihren Verbrauch, und
     // sie ist die Session ohne Karte, deren Mengen den Rest des Laufs ausmachen. Der

@@ -12,6 +12,8 @@
  *     neuen Fund als Kommentar. Die Pakete wandern nicht zurueck. Die Plaene der angelegten und
  *     kommentierten Karten kommen als `gesperrtePlaene` zurueck: Der Lauf setzt kein weiteres
  *     Paket davon um.
+ *   - Eigene Karten (Issue #2321): Umgesetzt wird nur, was der Runner selbst angelegt hat und was
+ *     seitdem niemand geaendert hat; die lokale Liste und ihre Regeln stehen in kit/board/reparatur.mjs.
  *   - ohne Urteil: `offen` (E9), mit `offenInFolge` in `.claude/integration.json`. Der naechste
  *     Lauf holt ihn vor seinem ersten Paket nach (`nachholenNoetig`); beim zweiten `offen` in
  *     Folge entsteht statt eines dritten Laufs die `[Human]`-Karte.
@@ -39,7 +41,10 @@ import { pathToFileURL } from "node:url";
 import { CHECKS_PATH, NACHBAR_CHECKS, ZUSTAND, board, boardRoh, log } from "./grundlagen.mjs";
 import { erkenneMarker, labelName, markerName, markerWerte, prozessSprache, text } from "../board/namen.mjs";
 import { ausgabe } from "../board/ausgabe.mjs";
-import { reparaturKarten as kartenAusZusammenfassung, summeAusBuildDienst } from "../board/reparatur.mjs";
+import { meldungBauen } from "../board/meldung.mjs";
+import {
+  bodyHash, geaenderteKarteAnhalten, herkunftDerKarte, reparaturKarten as kartenAusZusammenfassung, reparaturlisteLesen, reparaturlisteSchreiben, summeAusBuildDienst,
+} from "../board/reparatur.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-integration.mjs.
 import { TEXTE } from "../texte/night-integration.mjs";
@@ -127,6 +132,8 @@ const VORGABEN = Object.freeze({
   lesen: (root) => checks?.integrationLesen(root) ?? null,
   schreiben: (daten, root) => checks?.integrationSchreiben(daten, root),
   zusammenfassung: zusammenfassungVorgabe,
+  listeLesen: reparaturlisteLesen,
+  listeSchreiben: reparaturlisteSchreiben,
   jetzt: () => Date.now(),
   ausgabe: (root) => ausgabe({ wurzel: root }),
 });
@@ -200,6 +207,19 @@ function karteAnlegen(titel, body, art, { plan = null, reparatur = null, modell:
 }
 
 /**
+ * Die lokale Liste der eigenen Reparaturkarten unter `root` (Issue #2321). Jeder Zugriff liest
+ * neu: Runner und Pruefprozess schreiben sie unabhaengig, und ein verlorener Eintrag kostet nur
+ * eine doppelte Karte. `eintragen` ersetzt den Eintrag derselben Karte; darueber zoege auch eine
+ * eigene Aenderung am Body den Hash nach.
+ */
+function eigeneListe(root) {
+  return {
+    eintrag: (id, art) => abh.listeLesen(root).find((e) => e.karte === String(id) && e.art === art) ?? null,
+    eintragen: (neu) => abh.listeSchreiben([...abh.listeLesen(root).filter((e) => e.karte !== neu.karte), neu], root),
+  };
+}
+
+/**
  * Legt die Reparaturkarten aus der Zusammenfassung `summe` ueber kit/board/reparatur.mjs an (Issue
  * #2095, E5): keine zweite Kopie der Kartenanlage. `reparatur` sagt, ob sie aus einer Vorbereitung
  * stammen; dann tragen neue Karten in Pro `kit:repair` (Issue #2135, Plan #2131, E4). Rueckgabe
@@ -210,7 +230,7 @@ async function kartenAnlegen(summe, { root, reparatur = false }) {
   const aufruf = boardStreng(root);
   let erg;
   try {
-    erg = await kartenAusZusammenfassung(summe, { board: aufruf, autor: ZUSTAND.LAUF?.modell ?? null });
+    erg = await kartenAusZusammenfassung(summe, { board: aufruf, autor: ZUSTAND.LAUF?.modell ?? null, selbst: reparatur, liste: eigeneListe(root) });
   } catch (e) {
     log(t("reparaturGescheitert", { fehler: e.message }));
     return { karten: [], gesperrtePlaene: [], handgriffe: [] };
@@ -220,7 +240,9 @@ async function kartenAnlegen(summe, { root, reparatur = false }) {
   }
   const karten = [...erg.angelegt, ...erg.kommentiert]
     .map((k) => ({ id: k.id, art: k.plan ? "reparatur" : "ohnePlan", plan: k.plan ?? null, pakete: [] }));
-  const gesperrtePlaene = [...new Set(karten.map((k) => k.plan).filter((p) => p !== null))];
+  for (const k of erg.angehalten) log(t("karteGeaendert", { karte: k.id, ursache: k.cmd }));
+  // Eine angehaltene Karte wird nicht umgesetzt, ihr Fund sperrt den Plan aber weiter.
+  const gesperrtePlaene = [...new Set([...karten, ...erg.angehalten].map((k) => k.plan).filter((p) => p !== null))];
   return { karten, gesperrtePlaene, handgriffe: erg.handgriffe };
 }
 
@@ -284,9 +306,18 @@ function anlassVon(karten, text) {
   return /^Issue #(\d+)$/.exec(eintraege[0])?.[1] ?? null;
 }
 
-/** Die offene `kit:repair`-Karte mit der Zeile `Ursache: <ursache>`, sonst `null`. */
-function offeneKarteDerUrsache(offen, ursache) {
-  return offen.find((k) => markerWerte(String(k?.body ?? ""), "ursache").some((w) => w.trim() === ursache)) ?? null;
+/**
+ * Die offene eigene `kit:repair`-Karte dieser Ursache, sonst `null` (Issue #2321). Die Ursache kommt
+ * aus der Liste, nicht aus dem Body: Eine fremde Karte mit passender Zeile `Ursache:` zaehlt nicht,
+ * und eine eigene bleibt die Karte ihrer Ursache, auch wenn jemand diese Zeile geaendert hat.
+ */
+function offeneKarteDerUrsache(offen, ursache, liste) {
+  return offen.find((k) => liste.eintrag(k?.id, "ursache")?.ursache === ursache) ?? null;
+}
+
+/** Der Abschnitt `## Kontext` einer Karte: oben der Teil fuer den PO, darunter die Einzelheiten (Issue #2296, Plan #2238 A5). */
+function kontextAbschnitt({ was, handlungen = [], einzelheiten }) {
+  return meldungBauen({ kopf: markerName("kontext", prozessSprache()), was, handlungen, einzelheiten: einzelheiten.join("\n"), ziel: "board" });
 }
 
 /** Die Zeilen, die Karte und Folgekommentar gemeinsam tragen: Anlass, Buendel, Plaene, Fundstelle, Adresse. */
@@ -303,11 +334,13 @@ function ursacheZeilen({ anlass, karten, plaene, text, adresse }) {
  * Legt je Ursache eine Reparaturkarte an oder schreibt das neue Ergebnis an die offene Karte
  * derselben Ursache (E9). `ursachen` ist `[{ cmd, text }]` mit dem Text der Zeile `Verursacher`
  * (oder `null`), `karten` das Buendel der Pruefung. Rueckgabe je Ursache `{ ursache, karte, neu,
- * anlass }`. Wirft mit dem Grund, wenn das Board scheitert.
+ * anlass }`, bei einer fremd geaenderten eigenen Karte dazu `halt: true`: Sie wird nicht umgesetzt,
+ * und fuer die Ursache entsteht keine weitere (Issue #2321). Wirft mit dem Grund, wenn das Board scheitert.
  */
 export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adresse = null, modell = null, root = process.cwd() }) {
   const aufruf = boardStreng(root);
   const repair = labelName("repair");
+  const eigene = eigeneListe(root);
   const liste = aufruf("issue", "list");
   const offen = (Array.isArray(liste) ? liste : []).filter((k) => (k?.labels ?? []).includes(repair) && k?.status !== "done");
   const plaene = [...new Set(karten.map((id) => planDesPakets(id, root)).filter((p) => p !== null))];
@@ -316,21 +349,45 @@ export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adress
   for (const { cmd, text } of ursachen) {
     const anlass = anlassVon(karten, text);
     const zeilen = ursacheZeilen({ anlass, karten, plaene, text, adresse });
-    const vorhanden = offeneKarteDerUrsache(offen, cmd);
+    const vorhanden = offeneKarteDerUrsache(offen, cmd, eigene);
+    if (vorhanden && herkunftDerKarte(vorhanden, eigene.eintrag(vorhanden.id, "ursache")) === "geaendert") {
+      geaenderteKarteAnhalten(aufruf, vorhanden, cmd);
+      ergebnis.push({ ursache: cmd, karte: String(vorhanden.id), neu: false, anlass, halt: true });
+      continue;
+    }
     if (vorhanden) {
-      aufruf("issue", "comment", String(vorhanden.id), "--text", [t("ursacheErneut", { commit: kurz }), "", ...zeilen].join("\n"));
+      const einzelheiten = [t("ursacheErneut", { commit: kurz }), "", ...zeilen].join("\n");
+      aufruf("issue", "comment", String(vorhanden.id), "--text", meldungBauen({ was: t("poUrsacheErneutWas"), einzelheiten, ziel: "board" }));
       ergebnis.push({ ursache: cmd, karte: String(vorhanden.id), neu: false, anlass });
       continue;
     }
-    const body = [
-      t("ursacheKontext", { commit: kurz }), "", `${markerName("ursache", prozessSprache())} ${cmd}`, "", ...zeilen, "",
-      t("ursacheAufgabe", { ursache: cmd }), "", t("ursacheAk"), "", t("abhaengigkeitenKeine"),
-    ].join("\n");
+    const kontext = kontextAbschnitt({
+      was: t("poUrsacheWas"),
+      einzelheiten: [t("ursacheKontext", { commit: kurz }), "", `${markerName("ursache", prozessSprache())} ${cmd}`, "", ...zeilen],
+    });
+    const body = [kontext, "", t("ursacheAufgabe", { ursache: cmd }), "", t("ursacheAk"), "", t("abhaengigkeitenKeine")].join("\n");
     const id = karteAnlegen(t("ursacheTitel", { ursache: cmd }), body, "task", { reparatur: { root }, modell, aufruf });
-    offen.push({ id, body, labels: [repair] });
+    // Gehasht wird der Stand am Board: `issue create` ergaenzt den Body um die Zeile des Autor-Modells.
+    const amBoard = aufruf("issue", "get", id);
+    eigene.eintragen({ karte: id, art: "ursache", ursache: cmd, plan: null, hash: bodyHash(amBoard?.body) });
+    offen.push({ id, body: amBoard?.body, labels: [repair] });
     ergebnis.push({ ursache: cmd, karte: id, neu: true, anlass });
   }
   return ergebnis;
+}
+
+/**
+ * Die Pruefung unmittelbar vor einem Reparaturversuch (Issue #2321): `eigen` (umsetzen), `geaendert`
+ * (die Karte haelt an) oder `unbekannt` (kein Eintrag, die Karte bleibt unberuehrt). Zwischen dem
+ * Anlegen und einem spaeteren Versuch liegt eine ganze Sitzung; darum zaehlt der Stand von jetzt.
+ */
+export function reparaturkartePruefen({ karte, root = process.cwd() }) {
+  const aufruf = boardStreng(root);
+  const amBoard = aufruf("issue", "get", String(karte));
+  const eintrag = eigeneListe(root).eintrag(karte, "ursache");
+  const herkunft = herkunftDerKarte(amBoard, eintrag);
+  if (herkunft === "geaendert") geaenderteKarteAnhalten(aufruf, { ...amBoard, id: karte }, eintrag.ursache);
+  return herkunft;
 }
 
 /**
@@ -341,14 +398,16 @@ export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adress
  */
 export function menschKarte(grenzeMs, { funde = null, runden = 0 } = {}) {
   if (funde) {
-    const zeilen = [t("reparaturMenschKontext", { runden }), "", t("reparaturMenschFunde"), ...funde.pruefungen.map((cmd) => `- \`${cmd}\``)];
-    if (funde.hinweis) zeilen.push("", t("reparaturMenschHinweis", { hinweis: funde.hinweis }));
-    if (funde.karten.length > 0) zeilen.push("", t("reparaturMenschKarten"), ...funde.karten.map((id) => `- Issue #${id}`));
-    zeilen.push("", t("reparaturMenschAufgabe"), "", t("reparaturMenschAk"), "", t("abhaengigkeitenKeine"));
-    return { id: karteAnlegen(t("reparaturMenschTitel", { runden }), zeilen.join("\n"), "human"), art: "mensch", plan: null, pakete: [] };
+    const einzelheiten = [t("reparaturMenschKontext", { runden }), "", t("reparaturMenschFunde"), ...funde.pruefungen.map((cmd) => `- \`${cmd}\``)];
+    if (funde.hinweis) einzelheiten.push("", t("reparaturMenschHinweis", { hinweis: funde.hinweis }));
+    if (funde.karten.length > 0) einzelheiten.push("", t("reparaturMenschKarten"), ...funde.karten.map((id) => `- Issue #${id}`));
+    const kontext = kontextAbschnitt({ was: t("poReparaturMenschWas", { runden }), handlungen: [t("poReparaturMenschHandlung")], einzelheiten });
+    const body = [kontext, "", t("reparaturMenschAufgabe"), "", t("reparaturMenschAk"), "", t("abhaengigkeitenKeine")].join("\n");
+    return { id: karteAnlegen(t("reparaturMenschTitel", { runden }), body, "human"), art: "mensch", plan: null, pakete: [] };
   }
   const grenze = Math.round(grenzeMs / 60_000);
-  const body = [t("menschKontext", { grenze }), "", t("menschAufgabe"), "", t("menschAk"), "", t("abhaengigkeitenKeine")].join("\n");
+  const kontext = kontextAbschnitt({ was: t("poAbbruchWas"), handlungen: [t("poAbbruchHandlung")], einzelheiten: [t("menschKontext", { grenze })] });
+  const body = [kontext, "", t("menschAufgabe"), "", t("menschAk"), "", t("abhaengigkeitenKeine")].join("\n");
   return { id: karteAnlegen(t("menschTitel"), body, "human"), art: "mensch", plan: null, pakete: [] };
 }
 

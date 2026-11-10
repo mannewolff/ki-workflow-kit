@@ -24,7 +24,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } f
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { abschnittsTitel } from "./dokumente.mjs";
+import { abschnittsTitel, fenceLauf } from "./dokumente.mjs";
 import { prozessSprache, text, ueberschriftName, ueberschriftZeile, vertragWort } from "./namen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-vertraege.mjs.
@@ -119,6 +119,39 @@ export function vertraegeLesen(abschnitte, sprache = prozessSprache()) {
   return eintraege;
 }
 
+/** Ob ein gelesener Eintrag offen ist: `weicht ab`, `fehlt` oder `nicht prüfbar` ohne `Entschieden:`. */
+export function istVertragOffen(eintrag, sprache = prozessSprache()) {
+  return eintrag.entschieden === null && OFFEN.has(abgleichSache(eintrag.abgleich ?? "", sprache));
+}
+
+/**
+ * Die Zeilen des Abschnitts `## Architektonische Entscheidungen`, in denen jeder offene Eintrag
+ * unter `### Verträge` hinter seiner letzten Zeile `Entschieden: <wert>` traegt (Plan #2310 E6).
+ * Dieselbe Auslegung wie `vertraegeLesen`; Codebloecke zaehlen nicht.
+ */
+export function vertraegeEntscheiden(zeilen, wert, sprache = prozessSprache()) {
+  const imFence = fenceLauf();
+  const eintraege = [];
+  let drin = false;
+  let aktuell = null;
+  zeilen.forEach((zeile, i) => {
+    if (imFence(zeile)) return;
+    if (UNTERKOPF.test(zeile)) { drin = VERTRAEGE_KOPF.test(zeile); aktuell = null; return; }
+    if (!drin) return;
+    if (EINTRAG.test(zeile)) { aktuell = { ende: i, abgleich: null, entschieden: null }; eintraege.push(aktuell); return; }
+    if (LISTENPUNKT.test(zeile)) { aktuell = null; return; }
+    if (aktuell === null || zeile.trim() === "") return;
+    aktuell.ende = i;
+    const feld = zeileLesen(zeile, sprache);
+    if (feld && feld.feld in aktuell) aktuell[feld.feld] ??= feld.wert;
+  });
+  const neu = [...zeilen];
+  for (const e of eintraege.filter((x) => istVertragOffen(x, sprache)).reverse()) {
+    neu.splice(e.ende + 1, 0, `  ${vertragWort("entschieden", sprache)} ${wert}`);
+  }
+  return neu;
+}
+
 /** Die Namen der Partnerrepos aus `vertragsRepos`: Eintraege `{ name }`, auch blosse Namen. */
 export function repoNamen(vertragsRepos) {
   if (!Array.isArray(vertragsRepos)) return [];
@@ -161,7 +194,7 @@ function eintragVerstoesse(e, repos, sprache) {
  * `- Keine.` ist. Die Meldung nennt alle offenen V-Nummern.
  */
 function offenVerstoss(eintraege, abschnitte, sprache) {
-  const offen = eintraege.filter((e) => e.entschieden === null && OFFEN.has(abgleichSache(e.abgleich ?? "", sprache)));
+  const offen = eintraege.filter((e) => istVertragOffen(e, sprache));
   if (offen.length === 0) return null;
   const fragen = (abschnitte.find((a) => a.titel === OFFENE_FRAGEN)?.zeilen ?? []).map((z) => z.trim()).filter((z) => z !== "");
   const keine = fragen.length === 0 || fragen[0].startsWith("- Keine.");

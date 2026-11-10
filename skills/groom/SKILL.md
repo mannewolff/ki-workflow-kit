@@ -54,11 +54,13 @@ Für jede offene Frage, in ihrer Reihenfolge, bereitet der Skill vor:
 - die Änderung an Ziel, fachlichen Akzeptanzkriterien oder Nicht-Zielen, die aus der Empfehlung folgt;
 - erzwingt die Empfehlung eine Folgefrage, steht sie mit Begründung, warum sie nötig ist, und mit eigener Empfehlung in derselben Vorlage — als neue Frage am Ende der Liste. Steht der Vermerk „Keine“ schon im Abschnitt, nimmt dieselbe Änderung ihn heraus.
 
-Beim Umsetzungsplan liest den Block `kit-vorlage` (Schritt 6) jemand aus dem Fachbereich: Frage, Empfehlung und Grund formuliert der Skill dort in Alltagssprache, ohne Begriffe aus der Softwareentwicklung — Maßstab ist die Liste `test/fixtures/entwicklerbegriffe.json`. Die Antwortzeile im Body darf beim Plan die Begriffe des Plans tragen; sie gibt dieselbe Entscheidung wieder.
+Beim Umsetzungsplan liest den Block `kit-vorlage` (Schritt 6) jemand aus dem Fachbereich: Frage, Empfehlung und Grund formuliert der Skill dort in Alltagssprache, ohne Begriffe aus der Softwareentwicklung — Maßstab ist das Feld `begriffe` aus `node .claude/kit/board.mjs names`. Die Antwortzeile im Body darf beim Plan die Begriffe des Plans tragen; sie gibt dieselbe Entscheidung wieder. Für Aufbau und Wortwahl jeder Frage an den PO gilt `CLAUDE-workflow.md`, Abschnitt „Meldungen an den PO“.
 
 Lässt sich ein Punkt nicht als Frage mit Empfehlung fassen, steht er in der Vorlage als „im Gespräch zu klären“, ohne Empfehlung; der Skill klärt ihn nach dem Ja im freien Gespräch und legt das Ergebnis als Antwort zur Zustimmung vor.
 
 Eigene Prüffunde bringt der Skill nicht ein: Jede Änderung am Body stammt aus einer Antwort des Menschen oder, bei den Szenarien aus Schritt 3, aus seiner Zustimmung.
+
+**Empfehlungen gegen Bestand und gegeneinander prüfen.** Bevor die Vorlage entsteht, sucht der Skill die Vorgeschichte, außer `history` ist `false`, mit Begriffen aus Titel und Fragen: `node .claude/kit/board.mjs issue history --terms <begriff> --without <N>`, je Begriff ein `--terms` (Regel in `CLAUDE-workflow.md`, Abschnitt „Vorgeschichte“). Er liest die Treffer und prüft jede Empfehlung daran und am Code: Widerspricht sie einer früheren PO-Antwort, einem Nicht-Ziel oder dem heutigen Verhalten, steht beim Punkt, was dort entschieden ist und warum die Empfehlung gilt oder angepasst ist. Danach gleicht er die Empfehlungen untereinander ab. Hängt ein Punkt an einem anderen oder widersprechen sich zwei, steht das beim Punkt. Beides steht in der Begründung der Frage und im Feld `grund` des Blocks `kit-vorlage`; ohne Fund steht dort nichts dazu. Das ist kein eigener Prüffund im Sinn des Absatzes davor: Es begründet eine Empfehlung und ändert allein nichts am Body. Die Form bleibt: eine Vorlage, ein Ja, Widerspruch nur, wo nötig. Ein Fund wird keine Einzelfrage und hält nichts an.
 
 ### 6. Vorlage zeigen, nach dem Ja in einem Zug schreiben
 

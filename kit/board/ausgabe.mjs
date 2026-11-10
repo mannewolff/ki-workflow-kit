@@ -106,10 +106,11 @@ export const PRO_TEILE = Object.freeze({
   }),
   // Die Achse `card-check`: die Pruefung je fertiger Karte (Issue #2149, Plan #2145 E2 bis E5), geladen
   // ueber `proLaden` wie `build-verdict`. Dazu der Beleg der Release-Ableitung (Issue #2248, Plan #2242
-  // E3), der `releaseCommit` der Pruefung je Karte mitbenutzt.
+  // E3), der `releaseCommit` der Pruefung je Karte mitbenutzt, und die Ableitung des Pruefstands (Issue #2315).
   "card-check": Object.freeze({
     dateien: Object.freeze([
       "kit/night/kartenpruefung.mjs", "kit/texte/night-kartenpruefung.mjs", "kit/checks/release.mjs", "kit/texte/checks-release.mjs",
+      "kit/night/pruefanzeige.mjs", "kit/texte/night-pruefanzeige.mjs",
     ]),
     muster: Object.freeze([]),
   }),
@@ -154,7 +155,7 @@ export function proMeldung(funktion, { sprache = "de" } = {}) {
   if (!PRO_FUNKTIONEN.includes(funktion)) {
     throw new Error(`ausgabe: keine Pro-Funktion "${funktion}" (bekannt: ${PRO_FUNKTIONEN.join(", ")})`);
   }
-  return { schluessel: "proMeldung", funktion: `funktion_${funktion}`, url: proSeite(sprache) };
+  return { schluessel: "poProMeldung", funktion: `funktion_${funktion}`, url: proSeite(sprache) };
 }
 
 const istObjekt = (wert) => typeof wert === "object" && wert !== null && !Array.isArray(wert);

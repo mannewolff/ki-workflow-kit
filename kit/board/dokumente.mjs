@@ -34,7 +34,7 @@ import { GitHubIssueTracker, resolveCodeHost, LabelFehltError } from "./adapter.
 // Zyklus mit Absicht: ursprung.mjs liest Karten und Herkunftszeilen von hier. Beide Seiten
 // rufen sich erst zur Laufzeit, keine liest beim Laden einen Wert der anderen.
 import { ursprungLesen, ursprungNachziehen } from "./ursprung.mjs";
-import { SPRACHEN, PRAEFIXE, LABELS, EINGABEWERTE, internerWert, prozessSprache, praefix, labelName, erkennePraefix, erkenneLabel, erkenneMarker, leseMarker, markerWerte,
+import { SPRACHEN, PRAEFIXE, LABELS, EINGABEWERTE, internerWert, prozessSprache, praefix, labelName, erkennePraefix, erkenneLabel, erkenneMarker, leseMarker, markerWerte, markerName, meldungWort,
   kanonischeUeberschrift, ueberschriftName, ueberschriftZeile, text } from "./namen.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
 
@@ -1091,19 +1091,23 @@ function traegtLaufZeile(body, laufZeile) {
 const vergleichbar = (text) => String(text ?? "").replaceAll("\r\n", "\n").trimEnd();
 
 // Abschnitt `### Ursprungsdokumente` im Abschlussbericht (Issue #1286, Plan #1283 A9, E6).
-// Er steht unmittelbar vor dem Schwanz aus `Kit-Stand:` und `Bericht-Lauf:`; `issue report`
+// Er steht unmittelbar vor dem Schwanz, den das Kit anhaengt (SCHWANZ_MARKER); `issue report`
 // schreibt ihn nach dem Zug, und `berichtAblegen` fuehrt ihn bei einer Wiederholung mit.
 // Geschrieben in der Projektsprache wie der Bericht, den er ergaenzt (Issue #1479).
 // Zurueckgelesen unter beiden Namen (Issue #1460): `### Ursprungsdokumente` oder `### Origin documents`.
 const URSPRUNG_KOPF = ueberschriftZeile("ursprungsdokumente", 3);
 
-// Index der ersten Zeile des Schwanzes: die letzten Zeilen, die mit `Kit-Stand:` oder
-// `Bericht-Lauf:` beginnen oder leer sind, ohne fuehrende Leerzeilen.
+// Der Schwanz des Berichts: `Commit:`, `Prüflauf:`, `Umgesetzt von:` (Issue #1835), `Kit-Stand:`,
+// `Bericht-Lauf:`.
+const SCHWANZ_MARKER = new Set(["commit", "prueflauf", "umgesetztVon", "kitStand", "berichtLauf"]);
+
+// Index der ersten Zeile des Schwanzes: die letzten Zeilen, die mit einem seiner Marker
+// beginnen oder leer sind, ohne fuehrende Leerzeilen.
 function schwanzBeginn(zeilen) {
   let beginn = zeilen.length;
   for (let i = zeilen.length - 1; i >= 0; i--) {
     const z = zeilen[i];
-    if (z.trim() !== "" && !["kitStand", "berichtLauf"].includes(erkenneMarker(z))) break;
+    if (z.trim() !== "" && !SCHWANZ_MARKER.has(erkenneMarker(z))) break;
     if (z.trim() !== "") beginn = i;
   }
   return beginn;
@@ -1122,7 +1126,7 @@ function ursprungAbtrennen(body) {
   };
 }
 
-/** Haengt den Abschnitt vor den Schwanz aus `Kit-Stand:`/`Bericht-Lauf:`. */
+/** Haengt den Abschnitt vor den Schwanz. */
 function ursprungEinhaengen(body, abschnitt) {
   const zeilen = String(body).replaceAll("\r\n", "\n").split("\n");
   const ende = schwanzBeginn(zeilen);
@@ -1147,11 +1151,12 @@ async function meldenStueck(id, args, hatText) {
  * Legt den Bericht eines Laufs ab und liefert, was geschah (Plan #1015, E10). Jeder
  * Fehler endet mit Exit 1 — die Karte ist bis hierhin nicht bewegt.
  */
-async function berichtAblegen(tracker, id, text, laufZeile) {
+async function berichtAblegen(tracker, id, text, laufZeile, belege = []) {
   // Die Kit-Stand-Zeile unmittelbar vor `Bericht-Lauf:` (Issue #1103): Diese bleibt die
-  // letzte Zeile, an ihr findet eine Wiederholung ihren Bericht.
+  // letzte Zeile, an ihr findet eine Wiederholung ihren Bericht. Davor die Belege der
+  // Umsetzung (Issue #1835).
   const kitZeile = kitStandZeileFuer(text);
-  const neu = kitZeile ? `${text.trimEnd()}\n\n${kitZeile}\n${laufZeile}` : `${text.trimEnd()}\n\n${laufZeile}`;
+  const neu = `${text.trimEnd()}\n\n${[...belege, ...(kitZeile ? [kitZeile] : []), laufZeile].join("\n")}`;
   let kommentare;
   try {
     kommentare = await tracker.kommentareStreng(id);
@@ -1203,6 +1208,10 @@ async function berichtAblegen(tracker, id, text, laufZeile) {
  * Bericht wird abgelegt, die Karte nicht gezogen; Laufzeile und Commit-Suche beziehen sich
  * auf den Start der Arbeitskopie aus `KIT_PACKAGE_BASE`. Ohne Zug wandern auch die
  * Ursprungsdokumente nicht.
+ *
+ * `--author-model <m>` (Issue #1835, Plan #1831 E2) nennt das Modell der Umsetzung, Vorgabe
+ * `KIT_AGENT_MODEL`. Mit Commit traegt der Schwanz des Berichts `Commit:`, `Prüflauf:` und
+ * `Umgesetzt von:` (`belegZeilen`).
  */
 export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   const id = args._[0];
@@ -1229,7 +1238,8 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   const zuMelden = commit === "ohne"
     ? `${text.trimEnd()}\n\n${t("meldenOhneCommitZeile", { grund: einzeilig(args["without-commit"]) })}`
     : text;
-  const bericht = await berichtAblegen(tracker, id, zuMelden, `${BERICHT_LAUF} ${stempel}`);
+  const belege = commit === "ohne" || commit === "mensch" ? [] : await belegZeilen(id, commit, args, spawn);
+  const bericht = await berichtAblegen(tracker, id, zuMelden, `${BERICHT_LAUF} ${stempel}`, belege);
 
   if (ohneZug) {
     stueckeRaeumen(stuecke);
@@ -1332,6 +1342,62 @@ async function meldenCommit(tracker, id, args, stempel, spawn, basis = false) {
   }
   if (istMensch(karte?.title ?? "")) return "mensch";
   fail(t(basis ? "meldenKeinCommitBasis" : "meldenKeinCommit", { id, nummer: kartenSchluessel(id), seit: stempel }));
+}
+
+/**
+ * Die Zeilen `Commit:`, `Prüflauf:` und `Umgesetzt von:` zum Commit eines Laufs (Issue #1835,
+ * Plan #1831 A2, E2). Wortlaut und Werte aus MARKER und MELDUNG_WERTE; was sich nicht belegen
+ * laesst, steht als `nicht erfasst` da, nie ausgelassen.
+ */
+async function belegZeilen(id, kurz, args, spawn, baum = process.cwd()) {
+  const sprache = prozessSprache();
+  const nichtErfasst = meldungWort("nichtErfasst", sprache);
+  const res = spawn("git", ["rev-parse", "--verify", "-q", `${kurz}^{commit}`], { cwd: baum, encoding: "utf-8" });
+  const voll = res.error || res.status !== 0 ? null : String(res.stdout ?? "").trim() || null;
+  const zeitpunkt = voll === null ? null : await deckenderLauf(voll, id, spawn, baum);
+  const prueflauf = zeitpunkt ? `${meldungWort("gruen", sprache)}, ${zeitpunkt}` : nichtErfasst;
+  const modell = [args["author-model"], process.env.KIT_AGENT_MODEL].find((m) => typeof m === "string" && m.trim() !== "");
+  return [
+    `${markerName("commit", sprache)} ${voll ?? nichtErfasst}`,
+    `${markerName("prueflauf", sprache)} ${prueflauf}`,
+    `${markerName("umgesetztVon", sprache)} ${modell ? einzeilig(modell) : nichtErfasst}`,
+  ];
+}
+
+/**
+ * Der `zeitpunkt` des Pruefungslaufs, der den Commit deckt, sonst null (Plan #1831 E1): Jede
+ * Datei des Commits steht in `hashes` mit ihrem Blob aus dem Commit, eine geloeschte mit
+ * `null`, und der Lauf ist gruen. Dieselbe Richtung wie `.githooks/gate.mjs`, darum auch
+ * dessen `-z` und `--no-renames` und dessen Absage an einen Bereichslauf; Dateien, die nur in
+ * `hashes` stehen, zaehlen nicht. Ein Commit ohne Datei belegt keine Deckung.
+ */
+async function deckenderLauf(commit, id, spawn, baum) {
+  let daten;
+  try {
+    daten = JSON.parse(readFileSync(join(baum, ".claude", "checks-summary.json"), "utf-8"));
+  } catch {
+    return null;
+  }
+  const { hashes, zeitpunkt, bereichWahl } = daten ?? {};
+  if (hashes === null || typeof hashes !== "object" || typeof zeitpunkt !== "string" || typeof bereichWahl === "string") return null;
+  const { zusammenfassungBezeugt } = await import("../checks.mjs");
+  if (zusammenfassungBezeugt(baum, [kartenSchluessel(id)]).ergebnis !== "gruen") return null;
+
+  const git = (...a) => spawn("git", a, { cwd: baum, encoding: "utf-8", maxBuffer: GIT_LOG_MAX_BUFFER });
+  const res = git("diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--no-renames", "--root", commit);
+  if (res.error || res.status !== 0) return null;
+  const felder = String(res.stdout ?? "").split("\0");
+  if (felder.length < 3) return null;
+  for (let i = 0; i + 1 < felder.length; i += 2) {
+    const pfad = felder[i + 1];
+    if (felder[i].startsWith("D")) {
+      if (hashes[pfad] !== null) return null;
+      continue;
+    }
+    const blob = git("rev-parse", `${commit}:${pfad}`);
+    if (blob.error || blob.status !== 0 || hashes[pfad] !== String(blob.stdout ?? "").trim()) return null;
+  }
+  return zeitpunkt;
 }
 
 // Ein Grund kann mehrzeilig sein (Adapter-Meldungen); im Listenpunkt steht er auf einer Zeile.
