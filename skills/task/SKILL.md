@@ -7,6 +7,11 @@ user-invocable: true
 
 # Task
 
+Kapitel interaktiv: documents
+Kapitel unbeaufsichtigt: documents
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents`.
+
 Bahn 3: oberhalb der Kleinigkeit, aber ohne Abwaegungsbedarf. Dieser Skill **ersetzt die Schritte 2 und 3** und traegt deshalb keine Prozessnummer: Ein `[Task]` ist genau ein Arbeitspaket ohne Fachkonzept, ohne Plan und ohne Zerlegung. Was danach kommt — GO, Implementierung, Review, Push — ist der normale Weg.
 
 **Feste Zeilen.** Überschriften, Marker, Review- und Einarbeitungs-Köpfe und Fundblock-Zeilen, die dieser Skill in Dokumente, Kommentare oder Markerzeilen schreibt, stehen hier deutsch. Vor dem ersten Schreiben `node .claude/kit/board.mjs names` aufrufen: Das Feld `lines` nennt je deutscher Zeile die Fassung der Projektsprache, und der Skill schreibt die ausgegebene Fassung. Eine Zeile mit veränderlichem Rest (`## Einarbeitung, Runde 2`) steht dort mit ihrem festen Anfang, eine Überschrift mit `## ` davor gilt auf jeder Ebene, und was `names` nicht nennt, bleibt, wie es hier steht.
@@ -30,7 +35,7 @@ Betroffene Dateien und vorhandene Muster lesen, wiederverwendbare Funktionen suc
 
 ### Entscheiden statt fragen
 
-Jede Unklarheit, die beim Schreiben des Pakets auftaucht und nicht in der Stopp-Klasse aus `CLAUDE-workflow.md` (Abschnitt „Entscheiden statt fragen") steht, entscheidet der Skill selbst und haelt sie in `## Kontext` fest, je Eintrag eine Zeile:
+Jede Unklarheit, die beim Schreiben des Pakets auftaucht und nicht in der Stopp-Klasse (Regel `R-stop-class`) steht, entscheidet der Skill selbst und haelt sie in `## Kontext` fest, je Eintrag eine Zeile:
 
 ```
 Entscheidung: <Frage>. Gewählt: <Weg>. Verworfen: <Alternative>. Grund: <ein Satz>. Rückbau: <trivial | eine Datei | Migration>.
@@ -70,7 +75,7 @@ Keine. (oder: Issue #N muss vorher fertig sein)
 
 ### 4. Anlegen
 
-Nach der Transportregel aus `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board": Der Body entsteht stueckweise per Shell ausserhalb des Projektverzeichnisses, jedes Stueck hoechstens 6.000 Zeichen und ein **eigener** Werkzeugaufruf mit woertlichem Pfad, dann geht er in einem Aufruf ans Board. Bleibt `printenv TMPDIR` leer (Linux und WSL2 ohne Sandbox), gilt `/tmp`:
+Nach der Transportregel (Regel `R-board-text-via-file`): Der Body entsteht stueckweise per Shell ausserhalb des Projektverzeichnisses, jedes Stueck hoechstens 6.000 Zeichen und ein **eigener** Werkzeugaufruf mit woertlichem Pfad, dann geht er in einem Aufruf ans Board. Bleibt `printenv TMPDIR` leer (Linux und WSL2 ohne Sandbox), gilt `/tmp`:
 
 ```bash
 printenv TMPDIR

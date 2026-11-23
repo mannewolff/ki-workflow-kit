@@ -6,6 +6,12 @@ user-invocable: true
 <!-- SPDX-License-Identifier: MIT -->
 
 # Fachplan
+
+Kapitel interaktiv: documents, reviews
+Kapitel unbeaufsichtigt: documents, reviews
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`.
+
 Werkzeug neben dem Prozess, vor Schritt 2 (`/techplan`): Eine rohe Anforderung (diktiert, aus einer Mail, aus dem Chat) wird in ein **fachliches Issue** überführt — die Diskussionsgrundlage für den Product Owner. Fachliche Issues beschreiben das Was und Warum, nie das Wie. Sie werden gegroomt, nie implementiert. Die PO-Schleife ist **opt-in**: Wer keinen PO hat, überspringt diesen Skill und ruft direkt `/techplan` auf.
 
 ## Eingang `/requirement #T`: eine Quellkarte statt des Chats
@@ -23,7 +29,7 @@ Zwei Karten sind ein zulässiger Eingang, und die Nummer kommt als Argument: `/r
 Extrahiere aus der Anforderung die fachliche Substanz. Frage nach, wenn Ziel oder Nutzen unklar sind — aber kläre nur Fachliches, keine Technik.
 
 ### 2. Genau ein fachliches Issue anlegen
-Titel: `<Titel>` ohne Präfix — `--art requirement` an `issue check-form` und `issue create` stellt das Präfix `[Requirement]` voran; an ihm erkennen alle anderen Skills und der Runner fachliche Issues. Body im Story-Format mit fünf Abschnitten; außer `history` ist `false`, steht dazu `## Vorgeschichte` zwischen `## Nicht-Ziele` und `## Offene Fragen an den PO`, gesucht und geschrieben nach `CLAUDE-workflow.md`, Abschnitt „Vorgeschichte“:
+Titel: `<Titel>` ohne Präfix — `--art requirement` an `issue check-form` und `issue create` stellt das Präfix `[Requirement]` voran; an ihm erkennen alle anderen Skills und der Runner fachliche Issues. Body im Story-Format mit fünf Abschnitten; außer `history` ist `false`, steht dazu `## Vorgeschichte` zwischen `## Nicht-Ziele` und `## Offene Fragen an den PO`, gesucht und geschrieben nach Regel `R-history`:
 ```markdown
 ## Ziel
 Wer braucht was, und warum? (Nutzerwirkung in PO-Sprache)
@@ -56,7 +62,7 @@ Der Grund ist nicht die Leitplanke, sondern das, wofür es sie gibt: Ohne die Au
 
 **Vorlage-Konvention.** Bringt der Mensch eine Vorlage mit — einen Gestaltungsentwurf, ein Mockup, eine Skizze —, trägt jedes Dokument der Kette die Zeile `Vorlage: <Pfad> — verbindlich | Anregung`: `/requirement` im Abschnitt `## Ziel`, `/techplan` im Kopf des Plans, `/issues` im `## Kontext` jedes Pakets, das Aussehen oder Aufbau einer Ansicht berührt. Bei „verbindlich“ entscheidet `/techplan` keine offene Gestaltungsfrage gegen die Vorlage — ein Widerspruch ist eine Stopp-Frage, unbeaufsichtigt `kit:clarify` —, und jedes solche Paket nennt die Stelle der Vorlage und trägt als Akzeptanzkriterium die Abnahme per Bildschirmfoto neben der Vorlage; `issue check-form` weist ein Paket mit verbindlicher Vorlage ohne Bildschirmfoto im Akzeptanzkriterium ab (I5). Bei „verbindlich“ fragt `/requirement`, ob die Designquelle des Projekts (etwa `CLAUDE-design.md`) zuerst auf die Vorlage umgestellt werden soll; die Antwort steht im Body, und bei Ja ist das Umstellen das erste Paket.
 
-Der Body entsteht nach der Transportregel aus `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board": stückweise per Shell in eine Datei außerhalb des Projektverzeichnisses, jedes Stück höchstens 6.000 Zeichen und ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Kommandozeilen-Argument; bleibt `printenv TMPDIR` leer (Linux und WSL2 ohne Sandbox), gilt `/tmp`:
+Der Body entsteht nach der Transportregel (Regel `R-board-text-via-file`): stückweise per Shell in eine Datei außerhalb des Projektverzeichnisses, jedes Stück höchstens 6.000 Zeichen und ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Kommandozeilen-Argument; bleibt `printenv TMPDIR` leer (Linux und WSL2 ohne Sandbox), gilt `/tmp`:
 ```bash
 printenv TMPDIR
 ```

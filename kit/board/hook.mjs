@@ -180,6 +180,23 @@ function ohneZuweisungen(teil) {
 }
 
 /**
+ * Der Befehlsteil mit dem ersten Pfad unter `<wurzel>/` als projektrelativem Pfad (Issue #2436),
+ * oder null, wenn der Teil keinen solchen Pfad am Anfang eines Worts traegt. Ein gleichnamiges
+ * Skript unter einer fremden Wurzel bleibt so unberuehrt.
+ */
+function ohneWurzel(teil, wurzel) {
+  if (typeof wurzel !== "string" || !wurzel.trim()) return null;
+  let basis = wurzel.trim();
+  while (basis.endsWith("/")) basis = basis.slice(0, -1);
+  if (!basis) return null;
+  const praefix = `${basis}/`;
+  for (let i = teil.indexOf(praefix); i >= 0; i = teil.indexOf(praefix, i + 1)) {
+    if (i === 0 || /\s/.test(teil[i - 1])) return teil.slice(0, i) + teil.slice(i + praefix.length);
+  }
+  return null;
+}
+
+/**
  * Weist eine Bash-Zeile ab, wenn ein Teil davon zu einem Muster aus
  * `sandbox.excludedCommands` passt, die Zeile die Ausnahme aber wieder aufhebt:
  * durch eine Umleitung in oder aus einer Datei, oder durch eine Pipe bzw. einen
@@ -199,16 +216,28 @@ function ohneZuweisungen(teil) {
  * derselben Claude-Code-Fassung. Darum bleibt ein reines Umlenken auf einen anderen
  * Deskriptor (`2>&1`, `>&2`) erlaubt.
  *
+ * Mit `wurzel` weist sie auch einen absoluten Pfad unter der Projektwurzel ab, der erst
+ * ohne `<wurzel>/` zu einem Muster passt (Issue #2436): Die Ausnahme greift nur auf den
+ * Wortlaut. Diese Meldung hat Vorrang vor Pipe und Zuweisung, weil sie die richtige Form nennt.
+ *
  * @param {string} zeile  die Bash-Zeile aus `tool_input.command`
  * @param {string[]} muster  die Eintraege aus `excludedCommands`
+ * @param {string} [wurzel]  die Projektwurzel; ohne sie bleibt ein absoluter Pfad unbeachtet
  * @returns {{ abweisen: boolean, grund: string|null }}
  */
-export function pruefeBashZeile(zeile, muster) {
+export function pruefeBashZeile(zeile, muster, wurzel) {
   const erlaubt = { abweisen: false, grund: null };
   if (typeof zeile !== "string" || !Array.isArray(muster) || muster.length === 0) return erlaubt;
   const regexe = muster.filter((m) => typeof m === "string" && m.trim()).map((m) => [m, bashMusterRegex(m.trim())]);
   const { teile, umleitung } = new BashZerleger(zeile).zerlege();
   const passend = (teil) => regexe.find(([, re]) => re.test(teil))?.[0];
+
+  for (const teil of teile.map(ohneZuweisungen)) {
+    if (passend(teil)) continue;
+    const form = ohneWurzel(teil, wurzel);
+    const getroffen = form && passend(form);
+    if (getroffen) return { abweisen: true, grund: t("absAbgewiesen", { muster: getroffen, form }) };
+  }
 
   const treffer = teile.map(passend);
   const erstes = treffer.find(Boolean);
@@ -282,7 +311,7 @@ export function hookBashPruefen({ eingabeLesen = () => readFileSync(0, "utf-8"),
       return durchlassen(t("dateiUnlesbar", { pfad, grund: e.message }));
     }
   }
-  const ergebnis = pruefeBashZeile(eingabe.tool_input.command, [...new Set(muster)]);
+  const ergebnis = pruefeBashZeile(eingabe.tool_input.command, [...new Set(muster)], wurzel);
   return ergebnis.abweisen ? { exitCode: 2, stderr: ergebnis.grund + "\n" } : ohneBefund;
 }
 
@@ -387,33 +416,46 @@ function strengeAbgesenkt(eingabe, datei) {
 // Unter dem `timeout` von 20 s des Hook-Eintrags: Der Abruf darf 10 s dauern, und ein Ueberschreiten
 // endet hier mit Exit 0 statt im Abbruch durch Claude Code.
 const SITZUNGSBEGINN_FRIST_MS = 15_000;
+// Die Zeile des Taktgebers liest nur eine Datei; beide Fristen zusammen bleiben unter den 20 s.
+const TAKTGEBER_FRIST_MS = 4_000;
 
 const gesetzt = (wert) => typeof wert === "string" && wert.trim() !== "";
 
 /**
  * `hook session-start` — SessionStart-Hook von Claude Code: die Zeile aus
  * `worktree.mjs card-check-state --fetch` als `systemMessage` fuer den Menschen und als
- * `additionalContext` fuer die Sitzung. Der Runner (`KIT_AGENT_MODEL`) und die Desktop-App
+ * `additionalContext` fuer die Sitzung, darunter die Zeile aus `worktree.mjs pacer-state` (Issue #2444).
+ * Der Runner (`KIT_AGENT_MODEL`) und die Desktop-App
  * (`KIT_APP_SESSION`, die App zeigt den Pruefstand selbst) bekommen nichts, auch keinen Abruf.
  * Exit immer 0: Ein Fehler hier darf keine Sitzung aufhalten, er steht nur auf stderr.
  */
 export function hookSitzungsbeginn({ spawn = spawnSync, env = process.env, cwd = process.cwd() } = {}) {
   const ohneAusgabe = { exitCode: 0, stdout: "", stderr: "" };
   if (gesetzt(env.KIT_AGENT_MODEL) || gesetzt(env.KIT_APP_SESSION)) return ohneAusgabe;
-  const gescheitert = (grund) => ({ ...ohneAusgabe, stderr: `${t("sitzungsbeginnFehler", { grund })}\n` });
 
   const skript = fileURLToPath(new URL("../worktree.mjs", import.meta.url));
-  const res = spawn(process.execPath, [skript, "card-check-state", "--fetch"], { cwd: env.CLAUDE_PROJECT_DIR || cwd, encoding: "utf-8", env, timeout: SITZUNGSBEGINN_FRIST_MS });
-  let antwort;
-  try {
-    antwort = JSON.parse(String(res.stdout ?? "").trim().split(/\r?\n/).at(-1));
-  } catch {
-    return gescheitert(res.error?.message || String(res.stderr ?? "").trim() || `Exit ${res.status}`);
+  const zeilen = [];
+  let stderr = "";
+  // Der Pruefstand und die Zeile des Taktgebers (Issue #2444, Plan #2427, E9), je ein Abruf; ein
+  // Fehler beim einen laesst den anderen stehen.
+  for (const [args, fehlerText, timeout] of [
+    [["card-check-state", "--fetch"], "sitzungsbeginnFehler", SITZUNGSBEGINN_FRIST_MS],
+    [["pacer-state"], "taktgeberFehler", TAKTGEBER_FRIST_MS],
+  ]) {
+    const res = spawn(process.execPath, [skript, ...args], { cwd: env.CLAUDE_PROJECT_DIR || cwd, encoding: "utf-8", env, timeout });
+    let antwort;
+    try {
+      antwort = JSON.parse(String(res.stdout ?? "").trim().split(/\r?\n/).at(-1));
+    } catch {
+      antwort = { ok: false, fehler: res.error?.message || String(res.stderr ?? "").trim() || `Exit ${res.status}` };
+    }
+    if (antwort?.ok === false) stderr += `${t(fehlerText, { grund: antwort.fehler })}\n`;
+    else if (antwort?.zeile) zeilen.push(antwort.zeile);
   }
-  if (antwort?.ok === false) return gescheitert(antwort.fehler);
-  if (!antwort?.zeile) return ohneAusgabe;
-  const ausgabe = { systemMessage: antwort.zeile, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: antwort.zeile } };
-  return { ...ohneAusgabe, stdout: `${JSON.stringify(ausgabe)}\n` };
+  if (zeilen.length === 0) return { ...ohneAusgabe, stderr };
+  const zeile = zeilen.join("\n");
+  const ausgabe = { systemMessage: zeile, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: zeile } };
+  return { ...ohneAusgabe, stdout: `${JSON.stringify(ausgabe)}\n`, stderr };
 }
 
 export async function dispatchHook(command, hilfe) {

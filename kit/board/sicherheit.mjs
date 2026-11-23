@@ -19,6 +19,13 @@
  * Liegt die Karte noch offen, bekommt sie einen Kommentar statt einer zweiten. Keine Karte
  * geht nach Ready, und gebucht wird nichts (E10): Die Karte ist die Spur.
  *
+ * Dieselben Funktionen legen mit der Rolle als Parameter die Karten des selbsttaetigen
+ * Code-Reviews an (Issue #2539, Plan #2533 E5 bis E7): `review-result --cards` je Kennung
+ * `<Art> in <Datei>` eines Funds WICHTIG eine Karte `Code-Review: <Kennung>` mit dem Label
+ * `kit:review-finding`, ohne Label, wenn eine Karte mit diesem Label den Fund verursacht hat.
+ * Hat der Mensch eine Karte derselben Kennung mit `Abgewiesen:` nach Done gezogen, entsteht
+ * keine Karte, und der Fund gilt als abgewiesen.
+ *
  * Das Board erreicht dieses Modul allein ueber die Kommandozeile von board.mjs
  * (`issue list | check-form | create | comment`) — dieselben Gates wie fuer jede Karte, und
  * ein Test setzt die Board-Attrappe ein. Community: `push main` ruft es (E9).
@@ -35,7 +42,7 @@ import { fileURLToPath } from "node:url";
 
 import { BoardError } from "./grundlagen.mjs";
 import { meldungBauen } from "./meldung.mjs";
-import { markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
+import { erkenneLabel, erkenneMarker, labelName, markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
 import { kartenGruppen as kartenGruppenAusGit } from "../checks.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-sicherheit.mjs.
@@ -73,7 +80,7 @@ const feldMuster = (felder) => new RegExp(String.raw`^\s*(?:[-*]\s+)?(${Object.k
 const FELD = feldMuster(FELDER);
 
 // Die Fundblock-Zeilen der Rolle `code-review`. SYNC: kit/rollen/code-review.md
-const REVIEW_FELDER = Object.freeze({ Gegenprobe: "gegenprobe", Art: "art" });
+const REVIEW_FELDER = Object.freeze({ Fundstelle: "fundstelleRoh", Gegenprobe: "gegenprobe", Art: "art" });
 const REVIEW_FELD = feldMuster(REVIEW_FELDER);
 // Ein Abschnitt der Antwort beendet den Block davor.
 const ABSCHNITT = /^\s{0,3}#{1,6}\s/;
@@ -108,15 +115,19 @@ function pfadAusZiel(ziel, wurzeln) {
   return null;
 }
 
+/** Datei und Fundstelle aus der Zeile `Fundstelle:` eines Befunds, beide `null` ohne lesbare Stelle. */
+function fundstelleLesen(roh, wurzeln) {
+  const link = FUNDSTELLE_LINK.exec(roh ?? "");
+  const stelle = link ?? FUNDSTELLE.exec(roh ?? "");
+  if (!stelle) return { datei: null, fundstelle: null };
+  const datei = (link && pfadAusZiel(link[3], wurzeln)) ?? stelle[1];
+  return { datei, fundstelle: `${datei}${stelle[2] ?? ""}` };
+}
+
 /** Ein gelesener Block als Befund: Felder, Fundstelle, und die Herabstufung ohne Beleg. */
 function befundAus(block, wurzeln) {
   const befund = { ...blockBefund(block, FELDER, FELD), herabgestuft: false };
-  const roh = befund.fundstelleRoh ?? "";
-  const link = FUNDSTELLE_LINK.exec(roh);
-  const stelle = link ?? FUNDSTELLE.exec(roh);
-  const datei = (link && pfadAusZiel(link[3], wurzeln)) ?? stelle?.[1];
-  befund.datei = stelle ? datei : null;
-  befund.fundstelle = stelle ? `${datei}${stelle[2] ?? ""}` : null;
+  Object.assign(befund, fundstelleLesen(befund.fundstelleRoh, wurzeln));
   befund.angriffsklasse = befund.angriffsklasse?.replaceAll("`", "").trim() || null;
   const unbelegt = BELEG.some((feld) => !befund[feld]);
   if (befund.schweregrad !== "HINWEIS" && unbelegt) {
@@ -172,16 +183,30 @@ export function sicherheitAuswerten(antwort, { wurzeln = [] } = {}) {
 }
 
 /**
+ * Ein Block der Rolle `code-review` als Befund (Issue #2538, Plan #2533 E5): `datei` aus der Zeile
+ * `Fundstelle:`, ohne sie `?`, und die Kennung `<Art> in <Datei>`. Die Kennung erkennt einen Fund
+ * wieder, auch wenn der Pruefer ihn im naechsten Lauf anders betitelt.
+ */
+function reviewBefundAus(block, wurzeln) {
+  const befund = blockBefund(block, REVIEW_FELDER, REVIEW_FELD);
+  const { datei, fundstelle } = fundstelleLesen(befund.fundstelleRoh, wurzeln);
+  befund.datei = datei ?? "?";
+  befund.fundstelle = fundstelle;
+  befund.kennung = `${befund.art?.replaceAll("`", "").trim() || "?"} in ${befund.datei}`;
+  return befund;
+}
+
+/**
  * Urteil und Befunde einer Antwort der Rolle `code-review` (Issue #2055, Plan #2038 E3): das
  * nachgeholte Review nach einem Hotfix. `kritisch`, wenn ein Fund KRITISCH ist; `ausfall` bei
  * leerer Antwort; sonst `ok` mit allen Befunden. Die Rolle kennt weder Angreifer noch Grenze
- * noch Folge, darum stuft hier nichts herab.
+ * noch Folge, darum stuft hier nichts herab. `wurzeln` wie bei `sicherheitAuswerten`.
  */
-export function reviewAuswerten(antwort) {
+export function reviewAuswerten(antwort, { wurzeln = [] } = {}) {
   if (typeof antwort !== "string" || antwort.trim() === "") {
     return { ergebnis: "ausfall", grund: t("reviewAntwortLeer"), befunde: [] };
   }
-  const befunde = bloeckeLesen(antwort).map((block) => blockBefund(block, REVIEW_FELDER, REVIEW_FELD));
+  const befunde = bloeckeLesen(antwort).map((block) => reviewBefundAus(block, wurzeln));
   const ergebnis = befunde.some((b) => b.schweregrad === "KRITISCH") ? "kritisch" : "ok";
   return { ergebnis, befunde };
 }
@@ -191,12 +216,17 @@ export function befundTitel(befund) {
   return `Sicherheit: ${befund.angriffsklasse ?? "?"} in ${befund.datei ?? "?"}`;
 }
 
-/** Befunde KRITISCH und WICHTIG, je Titel eine Gruppe, in der Reihenfolge der Antwort. */
-function befundGruppen(befunde) {
+/** Der Kartentitel eines Funds des Code-Reviews ohne Praefix — die Kennung mit festem Anfang (E5). */
+export function reviewTitel(befund) {
+  return `Code-Review: ${befund.kennung}`;
+}
+
+/** Die Befunde der Stufen einer Rolle, je Titel eine Gruppe, in der Reihenfolge der Antwort. */
+function befundGruppen(befunde, rolle = ROLLEN.sicherheit) {
   const gruppen = new Map();
   for (const befund of befunde) {
-    if (befund.schweregrad === "HINWEIS") continue;
-    const titel = befundTitel(befund);
+    if (!rolle.stufen.includes(befund.schweregrad)) continue;
+    const titel = rolle.titel(befund);
     if (!gruppen.has(titel)) gruppen.set(titel, { titel, befunde: [] });
     gruppen.get(titel).befunde.push(befund);
   }
@@ -222,10 +252,10 @@ function autorModell(config, env) {
  * die Aufgabenstufe `schwer` mit Grund, sonst `Empfohlenes Modell:` nach der Regel aus
  * `/issues` — der erste Eintrag von `night.models` fuer Sicherheitslogik, ohne Liste keine Zeile.
  */
-function steuerZeilen(config, sprache) {
-  const zeilen = [`${markerName("sitzungsumfang", sprache)} ${t("sitzungsumfang")}`];
+function steuerZeilen(config, sprache, rolle) {
+  const zeilen = [`${markerName("sitzungsumfang", sprache)} ${rolle.text("sitzungsumfang")}`];
   if (stufenAktiv(config)) {
-    zeilen.push(`${markerName("aufgabenstufe", sprache)} schwer`, `Stufengrund: ${t("stufengrund")}`);
+    zeilen.push(`${markerName("aufgabenstufe", sprache)} schwer`, `Stufengrund: ${rolle.text("stufengrund")}`);
     return zeilen;
   }
   const modelle = config?.night?.modelle;
@@ -234,36 +264,43 @@ function steuerZeilen(config, sprache) {
   return zeilen;
 }
 
-/** `Verursacher:` — die Karten, deren Commits seit dem Anker die Datei beruehrt haben. */
-function verursacherZeile(datei, basis, ermittelt) {
-  if (ermittelt.fehler !== undefined) return `Verursacher: ${t("verursacherUnbekannt", { fehler: ermittelt.fehler })}`;
-  const karten = [...new Set(ermittelt.gruppen
+/** Die Karten, deren Commits seit dem Anker die Datei beruehrt haben. */
+function verursacherKarten(datei, ermittelt) {
+  if (ermittelt.fehler !== undefined) return [];
+  return [...new Set(ermittelt.gruppen
     .filter((g) => g.karte !== null && g.dateien.has(datei))
-    .map((g) => g.karte))];
+    .map((g) => String(g.karte)))];
+}
+
+/** `Verursacher:` — die Karten aus `verursacherKarten`; ohne Fundstelle (`?`) ungeklaert (E5). */
+function verursacherZeile(datei, basis, ermittelt) {
+  if (datei === "?") return `Verursacher: ${t("verursacherUngeklaert")}`;
+  if (ermittelt.fehler !== undefined) return `Verursacher: ${t("verursacherUnbekannt", { fehler: ermittelt.fehler })}`;
+  const karten = verursacherKarten(datei, ermittelt);
   if (karten.length === 0) return `Verursacher: ${t("verursacherKeine", { basis })}`;
   const liste = karten.map((k) => "Issue #" + k).join(", ");
   return `Verursacher: ${liste}`;
 }
 
 /** Der Body der Karte in den vier Abschnitten eines Arbeitspakets. */
-function kartenBody(gruppe, { verursacher, config, env, sprache }) {
+function kartenBody(gruppe, { verursacher, config, env, sprache, rolle, pruefer }) {
   const h = (sache) => `## ${ueberschriftName(sache, sprache)}`;
   const stellen = gruppe.befunde.map((b) => `- \`${b.fundstelle ?? b.datei ?? "?"}\` — ${b.titel}`);
-  const kriterien = gruppe.befunde.map((b) => `- ${t("akzeptanz", { angreifer: b.angreifer, grenze: b.grenze, folge: b.folge })}`);
+  const kriterien = gruppe.befunde.map((b) => `- ${rolle.kriterium(b)}`);
   return [
     h("kontext"),
-    t("kontextEinleitung"),
+    rolle.text("kontextEinleitung"),
     "",
     ...gruppe.befunde.flatMap((b) => [b.wortlaut, ""]),
     verursacher,
     // Ein Fund KRITISCH haelt das Veroeffentlichen an und zaehlt darum als Reparatur (Issue #2093, A6).
-    ...(gruppe.befunde.some((b) => b.schweregrad === "KRITISCH") ? [`${markerName("reparatur", sprache)} sicherheit`] : []),
-    `${markerName("autorModell", sprache)} ${autorModell(config, env)}`,
-    ...steuerZeilen(config, sprache),
+    ...(rolle.reparatur && gruppe.befunde.some((b) => b.schweregrad === "KRITISCH") ? [`${markerName("reparatur", sprache)} ${rolle.reparatur}`] : []),
+    `${markerName("autorModell", sprache)} ${pruefer ?? autorModell(config, env)}`,
+    ...steuerZeilen(config, sprache, rolle),
     "",
     h("aufgabe"),
-    t("aufgabeTest"),
-    t("aufgabeEinleitung"),
+    rolle.text("aufgabeTest"),
+    rolle.text("aufgabeEinleitung"),
     ...stellen,
     "",
     h("akzeptanzkriterium"),
@@ -276,18 +313,51 @@ function kartenBody(gruppe, { verursacher, config, env, sprache }) {
 }
 
 /** Der Kommentar an die offene Karte desselben Befunds: Teil fuer den PO, darunter der Fundblock im Wortlaut (Issue #2296). */
-function kommentarText(gruppe, basis, verursacher) {
+function kommentarText(gruppe, basis, verursacher, rolle) {
   const einzelheiten = [
-    t("kommentarEinleitung", { basis }),
+    rolle.text("kommentarEinleitung", { basis }),
     "",
     ...gruppe.befunde.flatMap((b) => [b.wortlaut, ""]),
     verursacher,
   ].join("\n");
-  return meldungBauen({ kopf: t("kommentarKopf"), was: t("poErneutWas"), handlungen: [t("poErneutHandlung")], einzelheiten, ziel: "board" });
+  return meldungBauen({ kopf: rolle.text("kommentarKopf"), was: rolle.text("poErneutWas"), handlungen: [rolle.text("poErneutHandlung")], einzelheiten, ziel: "board" });
 }
 
 /** Ein Titel ohne Praefix der Art (`[Task] …`), zum Vergleich mit der Kennung. */
 const ohnePraefix = (titel) => String(titel ?? "").replace(/^\[[^\]]+\]\s*/, "");
+
+/** Ob eine Karte das Label der Sache traegt, gleich in welcher Sprache. */
+const traegtLabel = (karte, sache) => (karte?.labels ?? []).some((l) => erkenneLabel(typeof l === "string" ? l : l?.name) === sache);
+
+/**
+ * Die Rollen, aus deren Funden Karten entstehen. Je Rolle die Stufen, die eine Karte werden,
+ * der Titel, die Texte, das Kriterium, die Zeile `Reparatur:`, das Label und ob der Mensch einen
+ * Fund abweisen kann. Die Sicherheitspruefung bleibt, wie sie war (Issue #2539).
+ */
+const ROLLEN = Object.freeze({
+  sicherheit: Object.freeze({
+    stufen: ["KRITISCH", "WICHTIG"],
+    titel: befundTitel,
+    text: t,
+    kriterium: (b) => t("akzeptanz", { angreifer: b.angreifer, grenze: b.grenze, folge: b.folge }),
+    reparatur: "sicherheit",
+    label: () => null,
+    abweisbar: false,
+  }),
+  // KRITISCH legt der Reparatur-Kreislauf der Pruefung je Karte an, mit derselben Kennung (E5).
+  "code-review": Object.freeze({
+    stufen: ["WICHTIG"],
+    titel: reviewTitel,
+    text: (schluessel, werte) => t(`review_${schluessel}`, werte),
+    kriterium: (b) => t("review_akzeptanz", { titel: b.titel, fundstelle: b.fundstelle ?? b.datei ?? "?" }),
+    reparatur: null,
+    // E7: Ein Folgefund aus einer Karte mit kit:review-finding wartet ohne Label auf das GO.
+    label: (verursacher, alle) => (verursacher.some((id) => traegtLabel(alle.find((k) => String(k.id) === id), "reviewFinding"))
+      ? null
+      : labelName("reviewFinding")),
+    abweisbar: true,
+  }),
+});
 
 /**
  * Legt je Befund KRITISCH oder WICHTIG eine Karte an oder kommentiert die offene Karte mit
@@ -296,29 +366,55 @@ const ohnePraefix = (titel) => String(titel ?? "").replace(/^\[[^\]]+\]\s*/, "")
  * angelegt und steht als `{ aktion: "nicht angelegt", titel, grund }` da; die naechste Gruppe
  * laeuft weiter (Issue #2213). Scheitert schon das Lesen des Boards, wirft der Aufruf.
  */
-export function sicherheitKarten(befunde, {
+export function sicherheitKarten(befunde, abhaengigkeiten = {}) {
+  return rollenKarten("sicherheit", befunde, abhaengigkeiten);
+}
+
+/**
+ * Die Karten des selbsttaetigen Code-Reviews (Issue #2539, Plan #2533 E5 bis E7): je Kennung
+ * eines Funds WICHTIG `angelegt` (mit `label`, `null` fuer einen Folgefund), `kommentiert` an
+ * der offenen Karte derselben Kennung oder `abgewiesen` mit der Karte in Done, die der Mensch
+ * abgewiesen hat; jeder Eintrag traegt `kennung`. `pruefer` ist das Autor-Modell der Karte,
+ * ohne ihn das aus `reviewModel`, `reviewCommand` oder `KIT_AGENT_MODEL`.
+ */
+export function reviewKarten(befunde, abhaengigkeiten = {}) {
+  return rollenKarten("code-review", befunde, abhaengigkeiten);
+}
+
+/** Die Karten einer Rolle aus `ROLLEN`, nach den Regeln von `sicherheitKarten`. */
+function rollenKarten(name, befunde, {
   basis,
   board = boardAufruf,
   kartenGruppen = kartenGruppenAusGit,
   config = {},
   env = process.env,
   cwd = process.cwd(),
+  pruefer,
 } = {}) {
-  const gruppen = befundGruppen(befunde);
+  const rolle = ROLLEN[name];
+  const gruppen = befundGruppen(befunde, rolle);
   if (gruppen.length === 0) return [];
   const sprache = projektSprache(config);
   const ermittelt = kartenGruppen(basis, { cwd });
-  const offen = board("issue", "list").filter((k) => OFFEN.has(k.status));
+  const alle = board("issue", "list");
+  const offen = alle.filter((k) => OFFEN.has(k.status));
+  // Entscheidung im Paket: Abweisungen nur unter Karten in Done mit kit:repair oder
+  // kit:review-finding; die Kommentare liefert erst `issue get`.
+  const erledigt = rolle.abweisbar
+    ? board("issue", "list", "--status", "done").filter((k) => traegtLabel(k, "repair") || traegtLabel(k, "reviewFinding"))
+    : [];
+  const umgebung = { basis, board, ermittelt, alle, offen, erledigt, config, env, sprache, rolle, pruefer };
   const ergebnis = [];
   const dir = mkdtempSync(join(tmpdir(), "sicherheit-karte-"));
   try {
     for (const gruppe of gruppen) {
       const datei = join(dir, `karte-${ergebnis.length + 1}.md`);
+      const kennung = rolle.abweisbar ? { kennung: gruppe.befunde[0].kennung } : {};
       try {
-        ergebnis.push(gruppeBuchen(gruppe, { basis, board, ermittelt, offen, config, env, sprache, datei }));
+        ergebnis.push({ ...gruppeBuchen(gruppe, { ...umgebung, datei }), ...kennung });
       } catch (err) {
         if (!(err instanceof BoardError)) throw err;
-        ergebnis.push({ aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message });
+        ergebnis.push({ aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message, ...kennung });
       }
     }
   } finally {
@@ -327,22 +423,43 @@ export function sicherheitKarten(befunde, {
   return ergebnis;
 }
 
-/** Eine Gruppe am Board: Kommentar an die offene Karte oder eine neue Karte nach check-form. */
-function gruppeBuchen(gruppe, { basis, board, ermittelt, offen, config, env, sprache, datei }) {
+/** Die Karte in Done mit demselben Titel, an der ein Kommentar mit `Abgewiesen:` beginnt (E6). */
+function abweisung(titel, { board, erledigt }) {
+  for (const karte of erledigt.filter((k) => ohnePraefix(k.title) === titel)) {
+    const voll = board("issue", "get", String(karte.id));
+    if ((voll?.comments ?? []).some((c) => erkenneMarker(c?.body) === "abgewiesen")) return karte;
+  }
+  return null;
+}
+
+/** Eine Gruppe am Board: abgewiesen, Kommentar an die offene Karte oder eine neue Karte nach check-form. */
+function gruppeBuchen(gruppe, { basis, board, ermittelt, alle, offen, erledigt, config, env, sprache, rolle, pruefer, datei }) {
+  const abgewiesen = rolle.abweisbar ? abweisung(gruppe.titel, { board, erledigt }) : null;
+  if (abgewiesen) return { aktion: "abgewiesen", id: String(abgewiesen.id), titel: gruppe.titel };
   const verursacher = verursacherZeile(gruppe.befunde[0].datei, basis, ermittelt);
   const vorhanden = offen.find((k) => ohnePraefix(k.title) === gruppe.titel);
   if (vorhanden) {
-    board("issue", "comment", String(vorhanden.id), "--text", kommentarText(gruppe, basis, verursacher));
+    board("issue", "comment", String(vorhanden.id), "--text", kommentarText(gruppe, basis, verursacher, rolle));
     return { aktion: "kommentiert", id: String(vorhanden.id), titel: gruppe.titel };
   }
-  writeFileSync(datei, kartenBody(gruppe, { verursacher, config, env, sprache }));
+  writeFileSync(datei, kartenBody(gruppe, { verursacher, config, env, sprache, rolle, pruefer }));
   const form = board("issue", "check-form", "--body-file", datei, "--title", gruppe.titel, "--art", "task");
   if (!form?.ok) {
     const verstoesse = (form?.verstoesse ?? []).map((v) => (typeof v === "string" ? v : `${v.gate ?? ""} ${v.meldung ?? v.text ?? ""}`.trim())).join("; ");
     throw new BoardError(t("formVerstoss", { titel: gruppe.titel, verstoesse: verstoesse || form?.fehler || "?" }));
   }
   const neu = board("issue", "create", "--title", gruppe.titel, "--art", "task", "--body-file", datei);
-  return { aktion: "angelegt", id: String(neu.id), titel: gruppe.titel };
+  const id = String(neu.id);
+  if (!rolle.abweisbar) return { aktion: "angelegt", id, titel: gruppe.titel };
+  const label = rolle.label(verursacherKarten(gruppe.befunde[0].datei, ermittelt), alle);
+  if (label === null) return { aktion: "angelegt", id, titel: gruppe.titel, label };
+  try {
+    board("issue", "label", "add", id, label);
+    return { aktion: "angelegt", id, titel: gruppe.titel, label };
+  } catch (err) {
+    if (!(err instanceof BoardError)) throw err;
+    return { aktion: "angelegt", id, titel: gruppe.titel, label: null, labelFehler: err.message };
+  }
 }
 
 /**
@@ -411,16 +528,34 @@ export function securityResult(args, abhaengigkeiten = {}) {
 }
 
 /**
- * `issue-review review-result --file <antwort>`: Ergebnis und Befunde des nachgeholten Reviews
- * als Objekt. Ein Aufruffehler wirft; eine leere oder unlesbare Antwort ist `ausfall`.
+ * `issue-review review-result --file <antwort> [--base <anker> --cards] [--reviewer <modell>]`:
+ * Ergebnis und Befunde der Rolle `code-review` als Objekt. Mit `--cards` dazu `karten` und
+ * `nichtAngelegt` aus `reviewKarten`, nur fuer WICHTIG (Issue #2539); `--reviewer` nennt das
+ * Autor-Modell der Karten. Ein Aufruffehler wirft; eine leere oder unlesbare Antwort ist
+ * `ausfall` und legt keine Karte an.
  */
-export function reviewResult(args) {
+export function reviewResult(args, abhaengigkeiten = {}) {
   if (typeof args.file !== "string" || args.file === "") throw new BoardError(t("reviewFileFehlt"));
+  const mitKarten = args.cards === true;
+  if (mitKarten && (typeof args.base !== "string" || args.base === "")) throw new BoardError(t("reviewBaseFehlt"));
   let antwort;
   try {
     antwort = readFileSync(args.file, "utf-8");
   } catch (e) {
     return { ergebnis: "ausfall", grund: t("antwortUnlesbar", { datei: args.file, grund: e.code || e.message }), befunde: [] };
   }
-  return reviewAuswerten(antwort);
+  const wurzeln = abhaengigkeiten.wurzeln ?? repoWurzeln(abhaengigkeiten.cwd ?? process.cwd());
+  const auswertung = reviewAuswerten(antwort, { wurzeln });
+  if (!mitKarten || auswertung.ergebnis === "ausfall") return auswertung;
+  const pruefer = typeof args.reviewer === "string" && args.reviewer.trim() !== "" ? args.reviewer.trim() : undefined;
+  let gebucht;
+  try {
+    gebucht = reviewKarten(auswertung.befunde, { basis: args.base, pruefer, ...abhaengigkeiten });
+  } catch (err) {
+    if (!(err instanceof BoardError)) throw err;
+    gebucht = befundGruppen(auswertung.befunde, ROLLEN["code-review"])
+      .map(({ titel, befunde }) => ({ aktion: "nicht angelegt", titel, grund: err.message, kennung: befunde[0].kennung }));
+  }
+  const nichtAngelegt = gebucht.filter((k) => k.aktion === "nicht angelegt").map(({ titel, grund }) => ({ titel, grund }));
+  return { ...auswertung, karten: gebucht.filter((k) => k.aktion !== "nicht angelegt"), nichtAngelegt };
 }

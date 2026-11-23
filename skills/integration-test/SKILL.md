@@ -7,11 +7,16 @@ user-invocable: true
 
 # Integration Test
 
+Kapitel interaktiv: implementation
+Kapitel unbeaufsichtigt: implementation
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, implementation`.
+
 Interaktiv löst der Mensch den Integrationslauf selbst aus. Der Abschluss eines Pakets fährt nur, was dieses Paket fertig macht; den vollen Umfang holt der Integrationslauf nach, wenn die Pakete eines Vorhabens durch sind (Plan #1969, E6, E11). `/implement-next`, `/implement-ready` und `/implement-done` rufen diesen Skill nie. Eine Ausnahme gibt es (Plan #2087, A11): Hat eine Sitzung von `/implement-next` oder `/implement-ready` die letzte offene Reparaturkarte nach In review gebracht, startet sie `checks.mjs run --integration` selbst als Nachprüfung der Reparaturen.
 
 Der Skill ist **kein Prozessschritt** und trägt keine Nummer; er löst nur aus. Unbeaufsichtigt fährt der Runner den Integrationslauf selbst, am Ende eines Laufs über Ready oder einer Kette (Pro), außer in Pro mit Build-Dienst. Dort prüft die Prüfung je Karte jeden fertigen Stand im vollen Umfang im Build-Dienst, und der Integrationslauf ist keine Pflicht mehr; der Mensch kann ihn mit diesem Skill weiter auslösen (Plan #2145, E15). `push main` prüft den vollen Umfang ohnehin oder veröffentlicht nur einen grün geprüften Stand; ein grüner Integrationslauf ist dafür keine Voraussetzung.
 
-Ans Board schreibt der Skill nur nach einem roten Lauf, und nur über `issue repair`: Der Befehl legt die Reparaturkarten im Backlog an oder kommentiert eine schon offene (Plan #2087, A4). Sonst bewegt der Skill keine Karte, und er committet nicht und pusht nicht. Nach dem Lauf startet er nichts weiter, auch keine Vorbereitung der Veröffentlichung: In Pro tritt an ihre Stelle die Prüfung je Karte, die jeder Commit selbst auslöst (Plan #2145, E14).
+Ans Board schreibt der Skill nur nach einem roten Lauf, und nur über `issue repair`: Der Befehl legt die Reparaturkarten im Backlog an oder kommentiert eine schon offene (Plan #2087, A4). Sonst bewegt der Skill keine Karte, und er committet nicht und pusht nicht. Nach dem Lauf startet er nichts weiter, auch keine Vorbereitung der Veröffentlichung: In Pro tritt an ihre Stelle die Prüfung je Karte, die jede fertig committete Karte selbst auslöst; ein Commit ohne Karte wird mit der nächsten mitgeprüft (Plan #2145, E14; Plan #2503, E1).
 
 ## Ablauf
 

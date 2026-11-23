@@ -69,6 +69,14 @@ export const TEXTE = Object.freeze({
     ursacheErneut: "Erneut rot: Kartenprüfung auf Commit {commit}.",
     ursacheAufgabe: "## Aufgabe\nDie rote Prüfung `{ursache}` wieder grün machen, ohne die Karten des Bündels zurückzunehmen.",
     ursacheAk: "## Akzeptanzkriterium\n- Die Kartenprüfung des Stands mit dieser Karte endet grün (`node .claude/kit/night.mjs --card-check --again`).",
+    // Die Reparaturkarte je Fund KRITISCH des Code-Reviews (Issue #2540, Plan #2533 E4, E5).
+    poReviewUrsacheWas: "Das Code-Review hat einen kritischen Mangel gefunden. Das Kit versucht, ihn mit dieser Karte selbst zu beheben.",
+    reviewKontext: "Das selbsttätige Code-Review der Kartenprüfung auf Commit {commit} hat einen Fund der Stufe KRITISCH gemeldet. Die Karten des Bündels bleiben in ihrer Spalte; diese Karte behebt den Fund.",
+    reviewFundstelle: "Fundstelle: {fundstelle}",
+    reviewGrund: "Grund:",
+    reviewVerursacher: "Verursacher laut Commits seit dem letzten grünen Code-Review: {text}",
+    reviewAufgabe: "## Aufgabe\nDen Fund `{ursache}` des Code-Reviews beheben, wie unter Grund beschrieben, ohne die Karten des Bündels zurückzunehmen.",
+    reviewAk: "## Akzeptanzkriterium\n- Das Code-Review der Kartenprüfung meldet `{ursache}` nicht mehr als KRITISCH, und die Kartenprüfung endet grün (`node .claude/kit/night.mjs --card-check --again`).",
     boardGescheitert: "board.mjs {aufruf}: {fehler}",
   }),
   en: Object.freeze({
@@ -130,6 +138,14 @@ export const TEXTE = Object.freeze({
     ursacheErneut: "Red again: card check on commit {commit}.",
     ursacheAufgabe: "## Task\nMake the red check `{ursache}` green again without taking back the cards of the bundle.",
     ursacheAk: "## Acceptance criteria\n- The card check of the state with this card ends green (`node .claude/kit/night.mjs --card-check --again`).",
+    // The repair card per CRITICAL finding of the code review (Issue #2540, Plan #2533 E4, E5).
+    poReviewUrsacheWas: "The code review found a critical flaw. The kit is trying to fix it on its own with this card.",
+    reviewKontext: "The automatic code review of the card check on commit {commit} reported a finding of level CRITICAL. The cards of the bundle stay in their column; this card fixes the finding.",
+    reviewFundstelle: "Location: {fundstelle}",
+    reviewGrund: "Reason:",
+    reviewVerursacher: "Causers per commits since the last green code review: {text}",
+    reviewAufgabe: "## Task\nFix the finding `{ursache}` of the code review as described under reason, without taking back the cards of the bundle.",
+    reviewAk: "## Acceptance criteria\n- The code review of the card check no longer reports `{ursache}` as CRITICAL, and the card check ends green (`node .claude/kit/night.mjs --card-check --again`).",
     boardGescheitert: "board.mjs {aufruf}: {fehler}",
   }),
 });

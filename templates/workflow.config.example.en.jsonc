@@ -31,7 +31,7 @@
   // `buildChecks[].deferOnHotfix` — A hotfix defers the check to the next regular path. Default: `false`.
   // `buildChecks[].weight` — The weight of the check when `checks.mjs` distributes it across parts with `--part`. Values: from 1. Default: for `node --test` the number of its test files, otherwise 1.
   // `buildChecks[].description` — One sentence on what the check secures, at most 200 characters; repair card and app show it instead of the command. Default: none, the check is named after its command.
-  // `buildChecks[].kind` — With `hinweis` the check only reports and never stops. Valid: `hinweis`. Default: an ordinary check whose red result stops the run.
+  // `buildChecks[].kind` — With `hinweis` the check only reports and never stops, with `mutation` it is aborted only after silence. Valid: `hinweis`, `mutation`. Default: an ordinary check whose red result stops the run.
   "buildChecks": [
     "mvn verify",
     {
@@ -63,6 +63,8 @@
     // "quality": "",
     // When the security check runs: "before-push" before every publishing, "before-delivery" only before delivery. Valid: `vor-push`, `vor-auslieferung`. No default.
     // "security": "",
+    // Automatic code review in Pro. Valid: `aus`, `an`. No default.
+    // "codeReview": "",
     // Number of reviewers for requirement and plan, independent of the strictness. No default.
     // "reviewers": {
       // Number of reviewers for a requirement. Values: from 1. No default.
@@ -116,6 +118,7 @@
     // `issueReview.reviewers[].model` — Only for kind 'claude': model identifier. No default.
     // `issueReview.reviewers[].command` — Only for kind 'command': command line, e.g. 'codex exec --model gpt-5'. No default.
     // `issueReview.reviewers[].readLimit` — Only for kind 'command': the read-only switch of the third-party tool. No default.
+    // `issueReview.reviewers[].family` — Model family of the reviewer. Default: from `model`, otherwise `name`.
     "reviewers": [
       {
         "name": "opus",
@@ -214,6 +217,9 @@
   // A third-party CLI as code reviewer, counterpart of reviewModel. Default: not set, `reviewModel` reviews. Lets a third-party CLI review; set it when a model from another provider is to review.
   // "reviewCommand": "",
 
+  // Model family of the reviewer from reviewCommand. Default: derived from `reviewCommand`. Set it when the family is not recognised.
+  // "reviewFamily": "",
+
   // Staffing and perspective of the three review levels: the functional concern, the plan to get there, the single work package. Default: per tier the roles of the role catalogue, one reviewer per role, only if the whole block is missing; an incomplete block aborts the config check. Decides the reviewers per stage; set it when a stage is to review more thoroughly or more sparingly.
   // "reviewStages": {
     // Review of the functional concern ([Requirement] issue) before a plan is made from it. No default.
@@ -245,6 +251,34 @@
       //   "pruefbarkeit"
       // ]
     // }
+  // },
+
+  // The pacer, which sends functional requirements into the next step by itself. Default: the values of the fields below. Sends unreviewed requirements to review by itself, one after another; set it when nobody should have to start every card by hand any more.
+  // "pacer": {
+    // Switches the pacer on for this project. Default: `false`.
+    // "enabled": false,
+    // The consent to stage 2: from a reviewed and clarified requirement the pacer starts plan, review of the plan and work packages. Default: `false`.
+    // "stage2": false,
+    // How much the pacer may spend at most per day, in US dollars. Default: `20`.
+    // "dailyCostUsd": 20,
+    // Fixed interval in minutes at which the pacer takes its turn in addition to the end of every run. Values: from 1. Default: `60`.
+    // "intervalMinutes": 60,
+    // Interval in minutes at which the pacer looks for new ideas, answers and conversation turns in remote operation. Values: from 1. Default: `2`.
+    // "dialogMinutes": 2,
+    // The computer the pacer runs on, the same for all computers of the project. Default: none — without it no computer paces.
+    // "machine": ""
+  // },
+
+  // Remote operation: the kit works at the provider, and the customer works with the control center and the app alone. Default: none — without the block there is no remote operation. Runs all work of the AI at the provider, questions and approvals go through the board; set it when the customer works with the control center and the app alone.
+  // "hosting": {
+    // Switches remote operation on: clarification, review, planning, implementation and publishing run in the provider's data center, questions and approvals go through the board. Valid: `provider`. Default: none — without it there is no remote operation.
+    // "mode": ""
+  // },
+
+  // Automatic backup to this computer's backup branch. Default: the values of the fields below. Brings the state to the server unchecked after every package of the unattended run and after every push main; set it when your own computer should not be the only place of the state.
+  // "backup": {
+    // Back up automatically: the unattended run backs up after every commit of a package, and 'push main' brings this computer's backup up to the pushed state. Default: `false`.
+    // "automatic": false
   // },
 
   // Earlier requirements on the same subject. Default: `true`. Lets requirement and plan name them; switch it off with `false` only when the board's history does not matter.
@@ -316,6 +350,9 @@
   // Target time of a hotfix in minutes. Values: from 1. Default: `20`.
   // "hotfixMinutes": 20,
 
+  // Size target for the changed lines of a work package, 800 out of the box. Values: from 1. Default: `800`.
+  // "packageSizeLines": 800,
+
   // The read-only switch of the third-party CLI from reviewCommand. Default: the built-in switch for codex.
   // "reviewReadLimit": "",
 
@@ -331,7 +368,9 @@
     // Phrase for the hotfix. Default: `hotfix production`.
     // "hotfix": "hotfix production",
     // Phrase for the rollback. Default: `rollback production`.
-    // "rollback": "rollback production"
+    // "rollback": "rollback production",
+    // Phrase for the backup; in an English project the default is `push backup`. Default: `push sicherung`.
+    // "backup": "push sicherung"
   // },
 
   // The names of the columns and labels, when the board calls them differently from the kit.
@@ -462,6 +501,17 @@
     // "checkMin": 25,
     // Cost budget per run in US dollars, checked after every session. Default: `25`.
     // "costUsd": 25
+  // },
+
+  // The limits after which a hanging check is aborted.
+  // The time limits for hanging checks. Default: the values of the fields below.
+  // "checkLimits": {
+    // Upper limit in minutes for check runs during work and at completion, 10 out of the box. Values: from 1. Default: `10`.
+    // "workMin": 10,
+    // Upper limit in minutes for check runs before publishing and the integration run, 20 out of the box. Values: from 1. Default: `20`.
+    // "publishMin": 20,
+    // Minutes without output after which a mutation check is aborted, 5 out of the box. Values: from 1. Default: `5`.
+    // "silenceMin": 5
   // },
 
   // The thresholds from which the workload evaluation reports a finding.

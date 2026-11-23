@@ -31,7 +31,7 @@
   // `buildChecks[].deferOnHotfix` — Ein Hotfix verschiebt die Prüfung auf den nächsten regulären Weg. Vorgabe: `false`.
   // `buildChecks[].weight` — Das Gewicht der Prüfung, wenn `checks.mjs` sie mit `--part` auf Teile verteilt. Werte: ab 1. Vorgabe: bei `node --test` die Zahl seiner Testdateien, sonst 1.
   // `buildChecks[].description` — Ein Satz, was die Prüfung sichert, höchstens 200 Zeichen; Reparaturkarte und App nennen ihn statt des Kommandos. Vorgabe: keine, die Prüfung heißt nach ihrem Kommando.
-  // `buildChecks[].kind` — Mit `hinweis` meldet die Prüfung nur und hält nie an. Gültig: `hinweis`. Vorgabe: eine gewöhnliche Prüfung, deren Rot den Lauf anhält.
+  // `buildChecks[].kind` — Mit `hinweis` meldet die Prüfung nur und hält nie an, mit `mutation` bricht sie erst nach Stille ab. Gültig: `hinweis`, `mutation`. Vorgabe: eine gewöhnliche Prüfung, deren Rot den Lauf anhält.
   "buildChecks": [
     "mvn verify",
     {
@@ -63,6 +63,8 @@
     // "quality": "",
     // Wann die Sicherheitsprüfung läuft: "before-push" vor jedem Veröffentlichen, "before-delivery" erst vor der Auslieferung. Gültig: `vor-push`, `vor-auslieferung`. Keine Vorgabe.
     // "security": "",
+    // Selbsttätiges Code-Review in Pro. Gültig: `aus`, `an`. Keine Vorgabe.
+    // "codeReview": "",
     // Zahl der Prüfer für Anforderung und Plan, unabhängig von der Strenge. Keine Vorgabe.
     // "reviewers": {
       // Zahl der Prüfer für eine Anforderung. Werte: ab 1. Keine Vorgabe.
@@ -116,6 +118,7 @@
     // `issueReview.reviewers[].model` — Nur bei kind 'claude': Modell-Identifier. Keine Vorgabe.
     // `issueReview.reviewers[].command` — Nur bei kind 'command': Kommandozeile, z.B. 'codex exec --model gpt-5'. Keine Vorgabe.
     // `issueReview.reviewers[].readLimit` — Nur bei kind 'command': der Nur-Lese-Schalter des fremden Werkzeugs. Keine Vorgabe.
+    // `issueReview.reviewers[].family` — Modellfamilie des Prüfers. Vorgabe: aus `model`, sonst `name`.
     "reviewers": [
       {
         "name": "opus",
@@ -214,6 +217,9 @@
   // Eine fremde CLI als Code-Reviewer, Gegenstück zu reviewModel. Vorgabe: nicht gesetzt, es prüft `reviewModel`. Lässt eine fremde CLI prüfen; setzen, wenn ein Modell eines anderen Anbieters prüfen soll.
   // "reviewCommand": "",
 
+  // Modellfamilie des Prüfers aus reviewCommand. Vorgabe: aus `reviewCommand` abgeleitet. Setzen, wenn die Familie unerkannt bleibt.
+  // "reviewFamily": "",
+
   // Besetzung und Blickwinkel der drei Prüfstufen: das fachliche Anliegen, der Plan dorthin, das einzelne Arbeitspaket. Vorgabe: je Stufe die Rollen des Rollenkatalogs, ein Reviewer je Rolle, nur, wenn der ganze Block fehlt; ein unvollständiger Block bricht die Prüfung der Config ab. Bestimmt die Reviewer je Stufe; setzen, wenn eine Stufe gründlicher oder sparsamer prüfen soll.
   // "reviewStages": {
     // Prüfung des fachlichen Anliegens ([Requirement]-Issue), bevor daraus ein Plan wird. Keine Vorgabe.
@@ -245,6 +251,34 @@
       //   "pruefbarkeit"
       // ]
     // }
+  // },
+
+  // Der Taktgeber, der fachliche Anforderungen von selbst in den nächsten Schritt schickt. Vorgabe: die Werte der Felder darunter. Schickt ungeprüfte Anforderungen von selbst zur Prüfung, eine nach der anderen; setzen, wenn niemand mehr jede Karte selbst anstoßen soll.
+  // "pacer": {
+    // Schaltet den Taktgeber für dieses Projekt ein. Vorgabe: `false`.
+    // "enabled": false,
+    // Die Zustimmung zu Ausbaustufe 2: Aus einer geprüften und geklärten Anforderung stößt der Taktgeber Plan, Prüfung des Plans und Arbeitspakete an. Vorgabe: `false`.
+    // "stage2": false,
+    // Wie viel der Taktgeber je Tag höchstens ausgeben darf, in US-Dollar. Vorgabe: `20`.
+    // "dailyCostUsd": 20,
+    // Fester Abstand in Minuten, in dem der Taktgeber zusätzlich zum Ende jedes Laufs an der Reihe ist. Werte: ab 1. Vorgabe: `60`.
+    // "intervalMinutes": 60,
+    // Abstand in Minuten, in dem der Taktgeber im Fernbetrieb nach neuen Ideen, Antworten und Gesprächszügen sieht. Werte: ab 1. Vorgabe: `2`.
+    // "dialogMinutes": 2,
+    // Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe. Vorgabe: keiner — ohne ihn taktet kein Rechner.
+    // "machine": ""
+  // },
+
+  // Der Fernbetrieb: Das Kit arbeitet beim Anbieter, und der Kunde arbeitet allein mit Leitstand und App. Vorgabe: keine — ohne den Block gilt kein Fernbetrieb. Lässt die ganze Arbeit der KI beim Anbieter laufen, Fragen und Freigaben gehen über das Board; setzen, wenn der Kunde allein mit Leitstand und App arbeitet.
+  // "hosting": {
+    // Schaltet den Fernbetrieb ein: Klärung, Prüfung, Planung, Umsetzung und Veröffentlichen laufen im Rechenzentrum des Anbieters, Fragen und Freigaben gehen über das Board. Gültig: `provider`. Vorgabe: keine — ohne sie gilt kein Fernbetrieb.
+    // "mode": ""
+  // },
+
+  // Das automatische Sichern auf den Sicherungszweig dieses Rechners. Vorgabe: die Werte der Felder darunter. Bringt den Stand nach jedem Paket des unbeaufsichtigten Laufs und nach jedem push main ungeprüft auf den Server; setzen, wenn der eigene Rechner nicht der einzige Ort des Stands sein soll.
+  // "backup": {
+    // Automatisch sichern: Der unbeaufsichtigte Lauf sichert nach jedem Commit eines Pakets, und 'push main' zieht die Sicherung dieses Rechners auf den gepushten Stand nach. Vorgabe: `false`.
+    // "automatic": false
   // },
 
   // Frühere Fachpläne zum selben Gegenstand. Vorgabe: `true`. Lässt Fachplan und Plan sie nennen; nur mit `false` ausschalten, wenn die Vorgeschichte des Boards nicht zählt.
@@ -316,6 +350,9 @@
   // Zielmarke eines Hotfix in Minuten. Werte: ab 1. Vorgabe: `20`.
   // "hotfixMinutes": 20,
 
+  // Größenmarke für die geänderten Zeilen eines Arbeitspakets, ab Werk 800. Werte: ab 1. Vorgabe: `800`.
+  // "packageSizeLines": 800,
+
   // Der Nur-Lese-Schalter der fremden CLI aus reviewCommand. Vorgabe: für codex der eingebaute Schalter.
   // "reviewReadLimit": "",
 
@@ -331,7 +368,9 @@
     // Phrase für den Hotfix. Vorgabe: `hotfix production`.
     // "hotfix": "hotfix production",
     // Phrase für das Zurückkehren. Vorgabe: `rollback production`.
-    // "rollback": "rollback production"
+    // "rollback": "rollback production",
+    // Phrase für das Sichern; im englischen Projekt ist die Vorgabe `push backup`. Vorgabe: `push sicherung`.
+    // "backup": "push sicherung"
   // },
 
   // Die Namen der Spalten und Labels, wenn das Board sie anders nennt als das Kit.
@@ -462,6 +501,17 @@
     // "checkMin": 25,
     // Kostenbudget je Lauf in US-Dollar, geprüft nach jeder Session. Vorgabe: `25`.
     // "costUsd": 25
+  // },
+
+  // Die Grenzen, nach denen eine hängende Prüfung abgebrochen wird.
+  // Die Zeitgrenzen für hängende Prüfungen. Vorgabe: die Werte der Felder darunter.
+  // "checkLimits": {
+    // Obergrenze in Minuten für Prüfläufe während der Arbeit und beim Abschluss, ab Werk 10. Werte: ab 1. Vorgabe: `10`.
+    // "workMin": 10,
+    // Obergrenze in Minuten für Prüfläufe vor dem Veröffentlichen und den Integrationslauf, ab Werk 20. Werte: ab 1. Vorgabe: `20`.
+    // "publishMin": 20,
+    // Minuten ohne Ausgabe, nach denen eine Mutationsprüfung abbricht, ab Werk 5. Werte: ab 1. Vorgabe: `5`.
+    // "silenceMin": 5
   // },
 
   // Die Schwellen, ab denen die Aufwandsauswertung einen Befund meldet.

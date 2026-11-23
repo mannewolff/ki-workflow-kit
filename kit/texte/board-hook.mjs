@@ -27,6 +27,10 @@ export const TEXTE = Object.freeze({
       + "und scheitert oft erst Minuten spaeter statt sofort wie bei einer Pipe. Richtige Form: das Kommando ohne "
       + "Zuweisung aufrufen; eine dauerhaft noetige Variable gehoert ins Feld env der Settings, ein einzelner Lauf "
       + "mit Variable laeuft im Terminal des Menschen.",
+    absAbgewiesen: "Abgewiesen: \"{muster}\" steht in sandbox.excludedCommands, aber der absolute Pfad passt "
+      + "nicht zu dieser Ausnahme, die nur auf den Wortlaut greift — der Aufruf liefe in der Sandbox, ohne Netz "
+      + "und ohne Schreibrecht ausserhalb des Projekts. Richtige Form, relativ zum Projekt und ohne Pipe und "
+      + "Zuweisung (2>&1 ist erlaubt): {form}",
     hintergrundAbgewiesen: "Abgewiesen: run_in_background ist ohne Aufsicht gesperrt (KIT_AGENT_MODEL gesetzt). Eine "
       + "unbeaufsichtigte Session hat keinen Folge-Zug — beendet sie ihren Zug, waehrend der Befehl "
       + "noch laeuft, ist die Sitzung zu Ende und sein Ergebnis verloren. Richtige Form: denselben "
@@ -37,6 +41,7 @@ export const TEXTE = Object.freeze({
     dateiUnlesbar: "{pfad} nicht lesbar ({grund})",
     hookUnbekannt: "Unbekannter hook-Befehl: '{befehl}'",
     sitzungsbeginnFehler: "board.mjs hook session-start: Pruefstand nicht gelesen ({grund})",
+    taktgeberFehler: "board.mjs hook session-start: Zeile des Taktgebers nicht gelesen ({grund})",
     schreibenAbgewiesen: "Abgewiesen: {werkzeug} auf {pfad} — der Pfad trifft die Schreibsperre \"{sperre}\" aus "
       + "permissions.deny. Diese Datei schreibt nur ein Mensch; der Schutz wird nicht umgangen, auch nicht ueber "
       + "die Shell. Das Paket haelt an, wie es die implement-Skills beschreiben: eigene Aenderungen namentlich "
@@ -61,6 +66,10 @@ export const TEXTE = Object.freeze({
       + "without network, and often fails minutes later instead of at once as with a pipe. Correct form: call the "
       + "command without the assignment; a variable needed permanently belongs in the env field of the settings, a "
       + "single run with a variable goes in the human's terminal.",
+    absAbgewiesen: "Rejected: \"{muster}\" is listed in sandbox.excludedCommands, but the absolute path does not "
+      + "match this exception, which only applies to the literal wording — the call would run inside the sandbox, "
+      + "without network and without write access outside the project. Correct form, relative to the project and "
+      + "without pipe and assignment (2>&1 is allowed): {form}",
     hintergrundAbgewiesen: "Rejected: run_in_background is blocked without supervision (KIT_AGENT_MODEL set). An "
       + "unsupervised session has no follow-up turn — if it ends its turn while the command is "
       + "still running, the session is over and its result is lost. Correct form: call the same "
@@ -71,6 +80,7 @@ export const TEXTE = Object.freeze({
     dateiUnlesbar: "{pfad} not readable ({grund})",
     hookUnbekannt: "Unknown hook command: '{befehl}'",
     sitzungsbeginnFehler: "board.mjs hook session-start: check state not read ({grund})",
+    taktgeberFehler: "board.mjs hook session-start: pacer line not read ({grund})",
     schreibenAbgewiesen: "Rejected: {werkzeug} on {pfad} — the path matches the write lock \"{sperre}\" from "
       + "permissions.deny. Only a human writes this file; the protection is not bypassed, not via the shell "
       + "either. The package stops as the implement skills describe: revert your own changes by name, move the "

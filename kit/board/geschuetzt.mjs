@@ -72,7 +72,8 @@ export const GESCHUETZTE_PFADE = Object.freeze([...EINSTELLUNGS_DATEIEN, ".claud
 // Die installierte Kopie des Kits (E7): Sie wird nie von Hand geaendert, gemeint ist im Kit
 // die Quelle, in einem installierten Projekt ein Kit-Update. Dieselbe Trefferregel (E16);
 // das Gate dazu (I9) liest sie, nicht die Erkennung geschuetzter Pfade.
-export const KOPIE_PFADE = Object.freeze([".claude/kit/", ".claude/skills/", ".claude/CLAUDE-*.md"]);
+// Das Kapitelverzeichnis des Regeltexts gehoert seit Issue #2411 dazu (Plan #2409 E15).
+export const KOPIE_PFADE = Object.freeze([".claude/kit/", ".claude/skills/", ".claude/workflow/", ".claude/CLAUDE-*.md"]);
 
 // `Edit(…)`/`Write(…)` aus `permissions.deny` — andere Werkzeuge sperren kein Schreiben.
 const SCHREIB_REGEL = /^(?:Edit|Write)\(([^()]+)\)$/;
@@ -636,7 +637,40 @@ function pruefeGuetemessung(akzeptanz, kontext, config) {
   return verstoesse;
 }
 
-export function pruefeIssue(abschnitte, config, title, wurzel) {
+// Die Groessenmarke, solange das Projekt keine eigene eintraegt (Plan #2386, E2).
+const PAKET_GROESSE_VORGABE = 800;
+
+// Der Wert hinter `Umfang:`: eine ganze Zahl, die Einheit darf fehlen. Eine Schreibweise wie
+// `1.400 Zeilen` faellt durch, statt als 1 zu gelten.
+export const UMFANG_WERT = /^(\d+)(?:\s+(?:zeilen|lines))?$/i;
+
+/** Die Groessenmarke des Projekts, ohne brauchbaren Eintrag die Vorgabe. */
+export function paketGroesseMarke(config) {
+  const eingetragen = config?.paketGroesseZeilen;
+  return Number.isFinite(eingetragen) && eingetragen > 0 ? eingetragen : PAKET_GROESSE_VORGABE;
+}
+
+/** Die Werte aller Zeilen mit dem Marker `sache`, ohne umgebenden Leerraum. */
+function markerWerteIn(zeilen, sache) {
+  return zeilen.map((z) => leseMarker(z.trim())).filter((m) => m?.sache === sache).map((m) => m.rest.trim());
+}
+
+/**
+ * I10 (Issue #2391, Plan #2386, E11, E12): Das Paket traegt im Kontext seine Schaetzung, und
+ * ueber der Marke des Projekts nennt es den Grund, warum es nicht geteilt ist. Die Zaehlweise
+ * steht im Skill `/issues`; hier ist nur ablesbar, ob Zahl und Grund dastehen.
+ */
+function pruefeUmfang(kontext, config) {
+  const zeilen = kontext?.zeilen ?? [];
+  const treffer = UMFANG_WERT.exec(markerWerteIn(zeilen, "umfang")[0] ?? "");
+  if (treffer === null) return [{ gate: "I10", meldung: t("i10OhneUmfang") }];
+  const umfang = Number(treffer[1]);
+  const marke = paketGroesseMarke(config);
+  if (umfang <= marke || markerWerteIn(zeilen, "nichtGeteilt").some((grund) => grund !== "")) return [];
+  return [{ gate: "I10", meldung: t("i10UeberMarke", { umfang, marke }) }];
+}
+
+export function pruefeIssue(abschnitte, config, title, wurzel, { umfang = false } = {}) {
   const finde = (name) => abschnitte.find((a) => a.titel === name);
   const verstoesse = [...pruefeReihenfolge(abschnitte, CHECK_FORM_ABSCHNITTE.issue), ...pruefeI1Lage(abschnitte)]
     .map((meldung) => ({ gate: "I1", meldung }));
@@ -648,6 +682,7 @@ export function pruefeIssue(abschnitte, config, title, wurzel) {
     ...pruefeVorlage(kontext, finde("akzeptanzkriterium")),
     ...pruefeGuetemessung(finde("akzeptanzkriterium"), kontext, config),
     ...pruefeGeschuetzt(abschnitte, title, wurzel),
+    ...(umfang ? pruefeUmfang(kontext, config) : []),
   );
   const abh = finde("abhaengigkeiten");
   return abh ? [...verstoesse, ...pruefeAbhaengigkeiten(abh.zeilen)] : verstoesse;

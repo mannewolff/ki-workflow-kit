@@ -24,6 +24,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, rmSync, readdirSync, cpSync, realpathSync } from "node:fs";
 import { join, dirname, basename, resolve, relative, isAbsolute } from "node:path";
 import { tmpdir, hostname } from "node:os";
@@ -145,6 +146,11 @@ export function kitstandAbhaengigkeiten(neu) {
 /** Die Vorgabe fuer `melden`: eine Zeile auf stdout. */
 function zeileAusgeben(zeile) {
   process.stdout.write(`${zeile}\n`);
+}
+
+/** Dieselbe Zeile auf stderr: `kit/worktree.mjs` gibt auf stdout JSON aus, das sie zerbraeche. */
+function zeileAufStderr(zeile) {
+  process.stderr.write(`${zeile}\n`);
 }
 
 // --- Die Prozess-Id einer Lock-Datei (Plan #691, E10; Issue #696) ---
@@ -314,10 +320,12 @@ export function volleKennung(repoRoot, commit) {
  * `sync-blobs` an. Ebenso die Statusdatei der Pruefung je Karte `kartenpruefung.json` (Issue #2149):
  * Sperre und Nachlauf gehoeren dem Prozess der Hauptkopie. Auch die Liste der eigenen Reparaturkarten
  * `reparaturkarten.json` (Issue #2321): Gelesen und geschrieben wird sie nur in der Hauptkopie, eine
- * Kopie im Worktree waere ein veralteter zweiter Stand.
+ * Kopie im Worktree waere ein veralteter zweiter Stand. Auch die abgelegten Ausgaben `checks-protokolle`
+ * (Issue #2389): Der Worktree traegt nur seine eigenen, und nur die holt `ausgabenZurueck`.
  */
 function bleibtInHauptkopie(name) {
-  return name.startsWith("night-run-")
+  return name === "checks-protokolle"
+    || name.startsWith("night-run-")
     || name.startsWith("aufwand.")
     || name.startsWith("wirksamkeit.")
     || name.startsWith("befunde.")
@@ -344,6 +352,55 @@ function claudeSpiegeln(repoRoot, pfad) {
   for (const eintrag of readdirSync(quelle, { withFileTypes: true })) {
     if (bleibtInHauptkopie(eintrag.name)) continue;
     cpSync(join(quelle, eintrag.name), join(ziel, eintrag.name), { recursive: true, force: true });
+  }
+  spiegelMerken(pfad);
+}
+
+/**
+ * Die Merkdatei des Spiegels im Worktree (Issue #2504). Sie entsteht nur dort, nie in der
+ * Hauptkopie, und liegt unter `.claude/`, ist also nicht versioniert.
+ */
+export const SPIEGEL_DATEI = ".claude/spiegel.json";
+
+const inhaltsHash = (datei) => createHash("sha256").update(readFileSync(datei)).digest("hex");
+
+/**
+ * Haelt nach dem Spiegeln fest, welche versionierten Dateien unter `.claude/` der Spiegel
+ * veraendert hat, mit dem SHA-256 ihres Inhalts (Issue #2504). Traegt die Hauptkopie eine
+ * uncommittete Aenderung an `workflow.config.json`, `launch.json` oder `settings.json`, steht
+ * sie sonst im Worktree als geaenderte Datei, und `gitReste()` hielte den Runner nach der
+ * Runde hart an, obwohl die Sitzung sie nie angefasst hat. Gespiegelt bleibt sie bewusst
+ * (Plan #2268, E13); `assume-unchanged` verbarg auch eine echte Aenderung der Sitzung.
+ */
+function spiegelMerken(pfad) {
+  const res = gitIm(pfad, ["status", "--porcelain", "-z", "--untracked-files=no", "--", ".claude"]);
+  if (res.status !== 0) return;
+  const merk = {};
+  for (const eintrag of res.stdout.split("\0")) {
+    const datei = eintrag.slice(3);
+    if (eintrag.length < 4 || !existsSync(join(pfad, datei))) continue;
+    merk[datei] = inhaltsHash(join(pfad, datei));
+  }
+  if (Object.keys(merk).length > 0) writeFileSync(join(pfad, SPIEGEL_DATEI), JSON.stringify(merk, null, 2) + "\n", "utf-8");
+}
+
+/**
+ * Ob `zeile` aus `git status --porcelain` eine gespiegelte Datei nennt, deren Inhalt noch dem
+ * gemerkten Hash entspricht (Issue #2504). Ein Pfad in Anfuehrungszeichen oder mit Umbenennung
+ * passt nie und bleibt damit ein Rest.
+ */
+function nochGespiegelt(cwd, merk, zeile) {
+  const datei = zeile.slice(3);
+  if (!Object.hasOwn(merk, datei) || !existsSync(join(cwd, datei))) return false;
+  return inhaltsHash(join(cwd, datei)) === merk[datei];
+}
+
+function spiegelLesen(cwd) {
+  try {
+    const merk = JSON.parse(readFileSync(join(cwd, SPIEGEL_DATEI), "utf-8"));
+    return merk && typeof merk === "object" && !Array.isArray(merk) ? merk : {};
+  } catch {
+    return {};
   }
 }
 
@@ -422,6 +479,25 @@ function cwdLiegtIn(pfad) {
 }
 
 /**
+ * Kopiert die Laufordner der abgelegten Ausgaben aus dem Worktree in die Hauptkopie (Issue
+ * #2389, Plan #2386, A3, A4): Der Bericht nennt ihren Pfad, und nach dem Abbau gaebe es ihn
+ * sonst nicht mehr. Eine Datei der Hauptkopie wird nicht ueberschrieben. Scheitert das
+ * Kopieren, bleibt es bei einer Zeile: Die Ablage ist eine Auskunft, der Abbau geht weiter.
+ */
+function ausgabenZurueck(pfad, repoRoot, melden) {
+  const quelle = join(pfad, ".claude", "checks-protokolle");
+  const ziel = join(repoRoot, ".claude", "checks-protokolle");
+  if (!existsSync(quelle)) return;
+  try {
+    for (const eintrag of readdirSync(quelle, { withFileTypes: true })) {
+      if (eintrag.isDirectory()) cpSync(join(quelle, eintrag.name), join(ziel, eintrag.name), { recursive: true, force: false });
+    }
+  } catch (e) {
+    melden(t("ausgabenNichtZurueck", { ziel, fehler: e.message }));
+  }
+}
+
+/**
  * Entfernt den Worktree — ueber git, und den Ordner, falls er danach noch liegt.
  *
  * Steht das Arbeitsverzeichnis des Prozesses IM Worktree, wechselt die Funktion zuerst
@@ -430,8 +506,12 @@ function cwdLiegtIn(pfad) {
  * Dateisystem, das das Loeschen dann sperrt (EBUSY), liesse den Abbau scheitern.
  * `repoRoot` ist immer vorhanden und der Ort, an dem der Worktree-Eintrag gefuehrt wird.
  * Der Wechsel geschieht NUR in diesem Fall: Wer von aussen aufraeumt, soll sein cwd nicht wechseln sehen.
+ *
+ * Davor holt sie die abgelegten Ausgaben zurueck (`ausgabenZurueck`), an jeder Abbaustelle, auch
+ * in Release- und Kit-Stand-Arbeitskopien. `melden` nimmt die Zeile, wenn das scheitert.
  */
-export function worktreeEntfernen(pfad, repoRoot) {
+export function worktreeEntfernen(pfad, repoRoot, melden = zeileAufStderr) {
+  ausgabenZurueck(pfad, repoRoot, melden);
   if (cwdLiegtIn(pfad)) process.chdir(repoRoot);
   gitIm(repoRoot, ["worktree", "remove", "--force", pfad]);
   rmSync(pfad, { recursive: true, force: true });
@@ -656,6 +736,11 @@ export function gitResteAusnahmen(cfg) {
     // Projekt ohne den `.claude/*`-Block den ersten Lauf an.
     // SYNC: derselbe Pfad steckt als RECHNER_DATEI in kit/night/laufstand.mjs, das ihn schreibt.
     ".claude/rechner.json",
+    // Zustand und Protokoll des Taktgebers (Issue #2440, Plan #2427, A5, A9): je Rechner, kein
+    // Code-Zustand. Ein Durchgang laesst die Arbeitskopie des Menschen unveraendert (Kriterium 12).
+    // SYNC: dieselben Pfade stecken als ZUSTAND_DATEI und PROTOKOLL_DATEI in kit/night/taktgeber.mjs.
+    ".claude/taktgeber.json",
+    ".claude/taktgeber.log",
     // Die Wegmarken (Issue #733) entstehen bei JEDEM Zug nach In progress oder In review —
     // der Runner schreibt zwei je Runde, die Session weitere. Buchhaltung, kein
     // Code-Zustand, und aus demselben Grund hier ausgeschlossen wie das Protokoll darueber:
@@ -730,6 +815,9 @@ export function gitResteAusnahmen(cfg) {
     // Die Protokolle je Schritt (Issue #1090, E16) aus demselben Grund: Der Runner legt sie
     // waehrend jeder Runde selbst an.
     ".claude/protokolle/",
+    // Die Merkdatei des Spiegels (Issue #2504) legt der Runner selbst im Worktree an:
+    // Laufzeit-Zustand, kein Code-Zustand.
+    SPIEGEL_DATEI,
   ];
 }
 
@@ -752,5 +840,8 @@ export function gitRestePathspec(ausnahmen = gitResteAusnahmen()) {
 export function gitReste(cwd = process.cwd(), cfg = null, { spawn = spawnSync } = {}) {
   const res = spawn("git", ["status", "--porcelain", ...gitRestePathspec(gitResteAusnahmen(cfg))], { encoding: "utf-8", cwd });
   if (res.status !== 0) throw new Error(t("gitStatusFehler"));
-  return res.stdout.split(/\r?\n/).filter((zeile) => zeile.trim() !== "");
+  // Im Worktree laesst die Merkdatei des Spiegels die gespiegelten Einstellungen weg, solange
+  // ihr Inhalt unveraendert ist (Issue #2504); in der Hauptkopie gibt es sie nicht.
+  const merk = spiegelLesen(cwd);
+  return res.stdout.split(/\r?\n/).filter((zeile) => zeile.trim() !== "" && !nochGespiegelt(cwd, merk, zeile));
 }

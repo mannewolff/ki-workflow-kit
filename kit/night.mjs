@@ -6,7 +6,8 @@
  * Arbeitet die Ready-Spalte unbeaufsichtigt ab: pro Issue eine FRISCHE
  * Headless-Session (`claude -p "/implement-next #N"`), sequenziell, bis Ready
  * leer oder --max erreicht ist. Das Board ist einziges Koordinations- und
- * Erfolgssignal (Issue in In review = Erfolg). Der Runner pusht nie.
+ * Erfolgssignal (Issue in In review = Erfolg). Der Runner pusht nie auf Haupt- oder
+ * Veröffentlichungszweig; er sichert bei `backup.automatic` auf `sicherung/<rechner>`.
  *
  * Die Issue-Wahl liegt ausschliesslich hier (Issue #191): Label-Filter,
  * Abhaengigkeits-Pruefung und Board-Reihenfolge entscheiden, welches Issue dran
@@ -28,9 +29,9 @@
  *                      Hauptkopie und nimmt dafuer denselben Lock wie der
  *                      Umsetzungslauf (.claude/night-umsetzung.lock, Issue #696) —
  *                      wer ihn gehalten vorfindet, laesst die Umsetzung aus.
- *   --card <N>         nur mit --chain: genau diese Karte statt aller vorgemerkten, mit
- *                      denselben Pruefungen; erfuellt sie sie nicht, startet nichts
- *                      (Issue #1942)
+ *   --card <N>         nur mit --chain oder --check: genau diese Karte statt aller
+ *                      vorgemerkten, mit denselben Pruefungen; erfuellt sie sie nicht,
+ *                      startet nichts (Issue #1942, #2438)
  *   --prepare          nur die Vorbereitung der Veroeffentlichung mit der Reparaturschleife, ohne
  *                      Umsetzung aus Ready; Budget aus --timeout-min, sonst night.kette.vorbereitungMin.
  *                      Ab dem Start meldet check-preparation "laeuft" (Issue #2139)
@@ -42,9 +43,29 @@
  *                      release.commands den Release-Commit oben auf; laeuft schon eine Pruefung,
  *                      vermerkt der Start nur den Nachlauf. In Community wirkungslos
  *   --again            nur mit --card-check: prueft den juengsten Stand auch ohne neuen Commit
+ *   --from-hook        nur mit --card-check, der Start aus den Git-Hooks: prueft nur, wenn seit dem
+ *                      zuletzt geprueften Stand ein Commit eine Karte fertig gemacht hat (Issue #2509)
+ *   --abort            nur mit --card-check: bricht die laufende Pruefung je Karte im Vordergrund ab,
+ *                      samt ihrer Teile und des Laufs im Build-Dienst; nur der Mensch (Issue #2517)
+ *   --pacer            ein Durchgang des Taktgebers (Pro, Issue #2440): waehlt hoechstens eine
+ *                      Anforderung und startet fuer sie losgeloest --check oder --chain mit
+ *                      --card <N>; nur auf dem Rechner aus pacer.machine und mit pacer.enabled.
+ *                      Im Fernbetrieb zuerst veroeffentlichen, dann umsetzen (Issue #2531).
+ *                      In Community endet er mit der Pro-Meldung und Exit 3
+ *   --retry <N>        nur mit --pacer: loescht den Fehlschlag der Karte N im Zustand des
+ *                      Taktgebers; der naechste Durchgang nimmt sie wieder auf (Issue #2441)
+ *   --dialog           mit --pacer ein Dialog-Durchgang (Pro, Issue #2529): nur mit hosting.mode
+ *                      "provider", auch neben einem lebenden Lauf; startet fuer hoechstens eine
+ *                      Karte losgeloest --dialog --card <N> --part <1|2|gespraech>. Ohne --pacer genau diese
+ *                      Dialog-Sitzung: /triage #N bzw. /groom #N mit KIT_DIALOG=board
+ *   --part <1|2|gespraech|veroeffentlichen> nur mit --dialog: der Teil der Dialog-Sitzung, gespraech ist der Gespraechszug,
+ *                      veroeffentlichen /push-main und /merge-production nach der Freigabe am Board (Issue #2531)
  *   --repair <N>       setzt genau die Reparaturkarte N um, gestartet vom Reparatur-Kreislauf der
  *                      Pruefung je Karte in seinem Worktree (Pro, Issue #2153); Laufart reparatur
  *   --max <N>          maximale Session-Starts pro Lauf (Default 10)
+ *   --max-tasks <N>    hoechstens N Aufgaben aus Ready, die Zahl eines Starts aus der App; nicht
+ *                      mit --max, --chain, --check, --card-check, --prepare und --repair. Steht
+ *                      als aufgabenGrenze am Ergebnisstand (Issue #2395, Plan #2393)
  *   --model <id>       Modell der Sessions des Laufs (sonst night.modell, sonst claude-opus-5)
  *   --timeout-min <N>  Zeitlimit pro Runde in Minuten (Default 60)
  *   --concurrent <N>   gleichzeitige Pakete (sonst night.concurrentPackages, sonst 1 = aus)
@@ -187,7 +208,7 @@ import { homedir } from "node:os";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.2.0";
+const KIT_VERSION = "6.3.0";
 
 // ============================================================
 // Texte an den Menschen (Issue #1484, Plan #1420 E13/E14)
@@ -206,7 +227,8 @@ const KIT_VERSION = "6.2.0";
 // geladen ist; test/night-grundlagen-argumente.test.mjs haelt beide Stellen gleich.
 const HILFE = `Runner: works through the Ready column unattended —
 one fresh headless session per issue (/implement-next #N), one after another.
-Success is measured on the board (issue in In review). It never pushes.
+Success is measured on the board (issue in In review). It never pushes to the
+main or release branch; with backup.automatic it backs up to backup/<computer>.
 
 Usage (in the project root):
   node .claude/kit/night.mjs [flags]
@@ -230,9 +252,9 @@ Flags:
                      verdict and records it there (Pro).
                      --max counts chains (default 3); --label does not apply here, the
                      label comes from the config. Budgets in night.kette.
-  --card <N>         with --chain only: exactly this card instead of all marked ones,
-                     with the same checks; if it does not meet them, nothing starts
-                     and the log names the reason
+  --card <N>         with --chain or --check only: exactly this card instead of all
+                     marked ones, with the same checks; if it does not meet them,
+                     nothing starts and the log names the reason
   --check            Check run instead of implementation: for each
                      [Requirement] or [Plan] issue with the label from pruefLauf.label
                      (default kit:check) one /issue-review session in a worktree per run,
@@ -256,9 +278,29 @@ Flags:
                      notes a follow-up. No effect in Community. Combinable with --detach
   --again            with --card-check only: checks the latest state even without a
                      new commit
+  --from-hook        with --card-check only, the start from the git hooks: checks only
+                     if a commit has finished a card since the last checked state
+  --abort            with --card-check only: cancels the running card check in the
+                     foreground, with all its parts and the run in the build service;
+                     for humans only, never the runner or the pacer
+  --pacer            one pass of the pacer (Pro): picks at most one requirement and
+                     starts --check or --chain with --card <N> for it, detached; only on
+                     the computer named in pacer.machine and with pacer.enabled. In
+                     remote operation publishing first, then implementing. In
+                     Community it ends with the Pro message and exit 3
+  --retry <N>        with --pacer only: clears the failure of card N in the pacer's
+                     state; the next pass takes it up again
+  --dialog           with --pacer one dialogue pass (Pro): only with hosting.mode
+                     "provider", also next to a living run; starts --dialog --card <N>
+                     --part <1|2|gespraech> detached for at most one card. Without --pacer exactly
+                     this dialogue session: /triage #N or /groom #N with KIT_DIALOG=board
+  --part <1|2|gespraech|veroeffentlichen> with --dialog only: the part of the dialogue session, gespraech is the conversation turn,
+                     veroeffentlichen runs /push-main and /merge-production after the approval on the board
   --repair <N>       implements exactly the repair card N, started by the repair cycle
                      of the card check in its worktree (Pro)
   --max <N>          maximum session starts per run (default 10)
+  --max-tasks <N>    at most N tasks from Ready, the number of a start from the app;
+                     not with --max, --chain, --check, --card-check, --prepare or --repair
   --model <id>       model of the sessions of the run (otherwise night.modell, otherwise claude-opus-5)
   --timeout-min <N>  time limit per round in minutes (default 60)
   --concurrent <N>   simultaneous packages (otherwise night.concurrentPackages, otherwise 1 = off)
@@ -340,6 +382,7 @@ export const TEXTE = Object.freeze({
     configFehlt: "Keine .claude/workflow.config.json — bitte im Projekt-Root starten.",
     maxOhneDeckel: "max ohne Deckel",
     maxSessions: "max {max} Sessions",
+    maxAufgaben: "max {max} Aufgaben",
     start: "Runner startet (Modus {modus}, {max}, Modell {modell} ({herkunft}), Label {label}{dryRun})",
     keinGate: "buildChecks in workflow.config.json traegt keine Pruefung, die beim Abschluss eines Arbeitspakets laeuft — damit hat die unbeaufsichtigte Umsetzung kein Gate. Gezaehlt wird die Paketstufe ohne 'nichtBeimAbschluss' und ohne 'guete'-Block: Eintraege mit stufe 'push' oder 'merge' laufen erst beim Veroeffentlichen, Eintraege mit 'nichtBeimAbschluss' ebenso, und eine Guetemessung braucht die vollstaendige Testmenge. Override: --no-checks-ok",
     vorflugNichtAuswertbar: "Vorflug-Session nicht auswertbar: {grund}",
@@ -427,6 +470,7 @@ export const TEXTE = Object.freeze({
     configFehlt: "No .claude/workflow.config.json — please start in the project root.",
     maxOhneDeckel: "max without cap",
     maxSessions: "max {max} sessions",
+    maxAufgaben: "max {max} tasks",
     start: "Runner starting (mode {modus}, {max}, model {modell} ({herkunft}), label {label}{dryRun})",
     keinGate: "buildChecks in workflow.config.json has no check that runs when a work package is completed — so the unattended implementation has no gate. Counted is the package level without 'nichtBeimAbschluss' and without a 'guete' block: entries with stufe 'push' or 'merge' run only on publishing, entries with 'nichtBeimAbschluss' as well, and a quality measurement needs the complete test set. Override: --no-checks-ok",
     vorflugNichtAuswertbar: "Preflight session not evaluable: {grund}",
@@ -518,7 +562,7 @@ const { ZUSTAND, grundlagenAnbinden, NACHBAR_DIR, NACHBAR_BOARD, NACHBAR_CHECKS,
   parseArgs, nachtWerteAufloesen, log, fail, merkeHartenStopp, hefteStoppGrundAnLauf,
   resteText, vermerkeOhneArbeit, laufMelden, ersteZeile, schreibeErgebnisstand,
   BOARD_MAX_BUFFER, board, gitReste, gitClean,
-  ladeConfigMitOverrides, laufArt } = await import("./night/grundlagen.mjs");
+  ladeConfigMitOverrides, laufArt, pacerFeld } = await import("./night/grundlagen.mjs");
 export const { nightStandLaden, journalLesen, laufendeKarten, standSetzen, abgeben, staendeNachtragen,
   hatSitzungsereignis, verwaisteLaeufeAbschliessen, waechterStartOptionen, laufIdLebt } = await import("./night/laufstand.mjs");
 const { anhaltenLaeuft, nightStandPruefen, pulsSchreiben, laufstandStarten, laufAbbrechen, abbruchHandlerSetzen,
@@ -529,7 +573,7 @@ export const { umsetzungLockNehmen, UMSETZUNG_WARTEN_MS, aufUmsetzungWarten, RUN
   kitStandEinsetzen, kitStandFreigeben, istStandKind, kitStandZeile, vorbereitungFesthalten,
   vorbereitungPruefen } = await import("./night/kitstand.mjs");
 const { KIT_STAND_BAEUME, kitStaendeAufraeumen, kitStandMelden, kitStandFeld,
-  kitStandSchritt, losgeloestStarten, kartenpruefungAktiv } = await import("./night/kitstand.mjs");
+  kitStandSchritt, losgeloestStarten, kartenpruefungAktiv, taktgeberStarten } = await import("./night/kitstand.mjs");
 export const { parseDeps, wartetAufPush, kreiseAb, abhaengigkeitsBefund, abhaengigkeitsBlock,
   abhaengigkeitsZeilen } = await import("./night/abhaengigkeiten.mjs");
 const { satisfiedIds } = await import("./night/abhaengigkeiten.mjs");
@@ -874,6 +918,11 @@ function auswertungLaufen(pfad, feld, bezeichnung, textform) {
  *
  * Und erst danach `laufMelden()`: Eingeliefert wird der Stand einschliesslich seiner
  * Auswertung, nicht der Stand davor.
+ *
+ * Ganz am Ende der Anstoss des Taktgebers (Issue #2442, Plan #2427, A8): Erst jetzt traegt der
+ * Ergebnisstand auf der Platte seinen `abschluss`, und der Durchgang sieht diesen Lauf nicht mehr
+ * als lebend. Umsetzung, Kette, Prueflauf, Reparatur und Vorbereitung enden alle hier; ein
+ * Durchgang selbst nie.
  */
 function laufAbschliessen(abschluss) {
   if (!ZUSTAND.LAUF) return;
@@ -890,6 +939,7 @@ function laufAbschliessen(abschluss) {
   schreibeErgebnisstand();
   laufMelden();
   waechterBeenden();
+  taktgeberStarten(process.cwd());
 }
 
 // laufArt, die Art des Laufs, steht in kit/night/grundlagen.mjs: Der Teil kitstand braucht
@@ -1019,6 +1069,12 @@ function ergebnisstandAnlegen(args, aktivesLabel, jetztVorher) {
       // Das Kostenbudget des Laufs (Issue #1949): Die Schleife setzt es nach jeder Session neu.
       kostenbudget: { deckelUsd: args.implementationCostUsd ?? null, summeUsd: null, erreicht: false },
     } : {}),
+    // Die Zahl der Aufgaben dieses Starts (Issue #2395, Plan #2393, A3) — hinten angehaengt, die
+    // Fassung bleibt 1, ohne --max-tasks fehlt das Feld. `begonnen` traegt die Kartennummern als Text.
+    ...(args.maxTasks == null ? {} : { aufgabenGrenze: { gewaehlt: args.maxTasks, begonnen: [], ende: null, uebrig: null } }),
+    // Die Kennung des Durchgangs des Taktgebers (Issue #2438, Plan #2427, A5) — hinten angehaengt,
+    // die Fassung bleibt 1, ohne KIT_PACER_RUN fehlt das Feld.
+    ...pacerFeld(args),
   };
 }
 
@@ -1229,7 +1285,9 @@ export function vorbereiten(args) {
 
   // Ein Lauf ohne Zahlendeckel sagt das aus (Plan #904, E9): "max null Sessions" liesse
   // offen, ob die Zahl fehlt oder keine gilt.
-  const maxAngabe = args.max === null ? t("maxOhneDeckel") : t("maxSessions", { max: args.max });
+  // Mit --max-tasks zaehlt die Zahl Aufgaben, nicht Sessions (Plan #2393, E4).
+  const maxSchluessel = args.maxTasks == null ? "maxSessions" : "maxAufgaben";
+  const maxAngabe = args.max === null ? t("maxOhneDeckel") : t(maxSchluessel, { max: args.max });
   log(t("start", { modus, max: maxAngabe, modell: args.model, herkunft: args.modellHerkunft, label: aktivesLabel,
     dryRun: dryRunAngabe }));
   if (gleichzeitigUebergangen) log(gleichzeitigUebergangen);
@@ -1622,8 +1680,31 @@ async function laufeKartenpruefung(args) {
   }
   const configPath = join(process.cwd(), ".claude", "workflow.config.json");
   if (!existsSync(configPath)) fail(t("configFehlt"));
-  await teil.kartenpruefung({ repoRoot: process.cwd(), config: ladeConfigMitOverrides(configPath), again: args.nochmal });
+  await teil.kartenpruefung({ repoRoot: process.cwd(), config: ladeConfigMitOverrides(configPath), again: args.nochmal, ausHook: args.ausHook });
+  // Nach der Pruefung je Karte ist der Taktgeber an der Reihe (Issue #2442, A8). Ihre Sperre ueber
+  // .claude/kartenpruefung.json haelt nur eine zweite Pruefung je Karte auf, den Taktgeber nach
+  // Regel R-card-check nicht (Plan #2503, E10).
+  taktgeberStarten(process.cwd());
   return 0;
+}
+
+/**
+ * `--card-check --abort` (Issue #2517, Plan #2503, E4, E9): bricht die laufende Pruefung je Karte im
+ * Vordergrund ab und gibt das Ergebnis aus. Exit 0, wenn der Abbruch bestaetigt ist oder keine
+ * Pruefung lief, sonst 1. Ohne den Pro-Teil wie `--card-check` wirkungslos.
+ */
+async function laufeKartenpruefungAbbruch() {
+  const pro = await import("./board/pro.mjs").catch(() => null);
+  const teil = pro ? await pro.proLaden("card-check") : null;
+  if (!teil) {
+    const { proSeite } = await import("./board/ausgabe.mjs");
+    process.stdout.write(`${t("kartenpruefungCommunity", { url: proSeite(namen?.prozessSprache() ?? "de") })}\n`);
+    return 0;
+  }
+  const configPath = join(process.cwd(), ".claude", "workflow.config.json");
+  if (!existsSync(configPath)) fail(t("configFehlt"));
+  const ergebnis = await teil.kartenpruefungAbbrechen({ repoRoot: process.cwd(), config: ladeConfigMitOverrides(configPath) });
+  return ergebnis.ok ? 0 : 1;
 }
 
 /**
@@ -1636,6 +1717,60 @@ async function losloesen(args) {
   return losgeloestStarten(process.cwd(), process.argv.slice(2), { vorbereitung });
 }
 
+/**
+ * `--pacer` (Issue #2440, Plan #2427, A1, A10): ein Durchgang des Taktgebers aus dem Pro-Teil
+ * `pacer`. Ohne den Teil endet er mit dem Tor wie `edition gate pacer`: Pro-Meldung und Exit 3.
+ * Mit `--retry <N>` (Issue #2441, E3) loescht er statt eines Durchgangs den Fehlschlag der Karte.
+ */
+async function laufeTaktgeber(args) {
+  const pro = await import("./board/pro.mjs");
+  const teil = await pro.proLaden("pacer");
+  if (!teil) {
+    process.stdout.write(`${pro.proMeldungText("pacer")}\n`);
+    return 3;
+  }
+  if (args.taktgeberNochmal !== null) return teil.nochmal({ repoRoot: process.cwd(), karte: args.taktgeberNochmal });
+  // Mit --dialog der Dialog-Durchgang, der zweite Eintrag im Zeitplan (Issue #2529, E5).
+  return teil.durchgang({ repoRoot: process.cwd(), art: args.dialog ? "dialog" : null });
+}
+
+/**
+ * `--dialog --card <N> --part <1|2|gespraech>` (Issue #2529, #2530, Plan #2521 E4, E5): die Dialog-Sitzung, die ein
+ * Dialog-Durchgang losgeloest startet, mit `KIT_DIALOG=board`. Sie braucht weder Kit-Stand noch
+ * Arbeitskopie: Triage und Grooming schreiben nur das Board. Ohne den Pro-Teil `hosting` endet sie
+ * mit dem Tor wie `edition gate hosting`: Pro-Meldung und Exit 3.
+ */
+async function laufeDialog(args) {
+  const pro = await import("./board/pro.mjs");
+  if (!(await pro.proLaden("hosting"))) {
+    process.stdout.write(`${pro.proMeldungText("hosting")}\n`);
+    return 3;
+  }
+  // Die Sitzung liegt im Teil hosting neben dem Lader; fehlt sie, gilt das Tor wie oben.
+  const sitzung = await import("./night/dialog.mjs").catch(() => null);
+  if (!sitzung) {
+    process.stdout.write(`${pro.proMeldungText("hosting")}\n`);
+    return 3;
+  }
+  return sitzung.dialogSitzung({ repoRoot: process.cwd(), karte: args.karte, teil: args.dialogTeil, pacer: args.pacer, args });
+}
+
+/**
+ * Die Programme, die ohne Kit-Stand und Vorflug enden: `--detach` startet denselben Aufruf
+ * losgeloest (Issue #2139), ein Durchgang des Taktgebers (Issue #2440) waehlt eine Karte und
+ * startet fuer sie losgeloest Prueflauf oder Kette, die beides selbst tun; die Dialog-Sitzung
+ * (Issue #2529) schreibt nur das Board. Der Exit-Code oder `null`.
+ */
+async function sofortProgramm(args) {
+  if (args.losloesen) return losloesen(args);
+  if (args.taktgeber) return laufeTaktgeber(args);
+  if (args.dialog) return laufeDialog(args);
+  // Der Abbruch arbeitet mit dem Kit dieser Kopie und ohne Kind aus dem festen Kit-Stand: Er soll
+  // sofort wirken, auch wenn der Stand erst bereitgestellt werden muesste (Issue #2517).
+  if (args.kartenpruefung && args.abbrechen) return laufeKartenpruefungAbbruch();
+  return null;
+}
+
 async function main() {
   // Der Waechter eines Laufs (Issue #1085) ist kein Lauf: keine Handler, kein Lauf-Kopf.
   if (process.argv[2] === "--watcher") {
@@ -1645,7 +1780,8 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   // Losgeloest (Issue #2139): Derselbe Aufruf ohne --detach laeuft als eigene Prozessgruppe weiter,
   // dieser Prozess endet sofort — die aufrufende Session tippt kein `nohup` und kein `&`.
-  if (args.losloesen) process.exit(await losloesen(args));
+  const sofort = await sofortProgramm(args);
+  if (sofort !== null) process.exit(sofort);
   // Die Pruefung je Karte (Issue #2149) braucht weder Board-Vorflug noch Sessions. Im Kit-Repo
   // arbeitet sie mit dem Kit des lokalen Hauptzweigs (Issue #2150, Plan #2145, E16): ein Kind aus
   // dessen Stand, das `Kit-Stand: <commit>` meldet; die Hauptkopie bleibt unberuehrt.

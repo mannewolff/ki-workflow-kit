@@ -47,6 +47,8 @@ export const TEXTE = Object.freeze({
     i7OhneDatei: "'## Aufgabe' nennt keine Datei als Backtick-Pfad (z. B. `kit/board.mjs`) — ohne genannte Datei erkennt das Kit keine geschuetzte",
     i8Geschuetzt: "'{pfad}' ist geschuetzt, nur ein Mensch darf die Datei schreiben (Zeile: '{zeile}') — die Aenderung gehoert als eigene [Human]-Karte heraus, dieses Paket nennt die Datei dann nicht mehr",
     i9Kopie: "'{pfad}' in '## Aufgabe' (Zeile: '{zeile}') — Die installierte Kopie unter `.claude/kit/`/`.claude/skills/` wird nie von Hand geändert; im Kit ist die Quelle unter `kit/`/`skills/` gemeint, in einem installierten Projekt ein Kit-Update.",
+    i10OhneUmfang: "'## Kontext' traegt keine Zeile 'Umfang: <n> Zeilen' mit einer Zahl — die Schaetzung zaehlt hinzugefuegte plus geloeschte Zeilen im endgueltigen Unterschied, ohne erzeugte Dateien",
+    i10UeberMarke: "'Umfang: {umfang} Zeilen' liegt ueber der Groessenmarke von {marke} Zeilen — das Paket vor dem Anlegen teilen oder im '## Kontext' mit 'Nicht geteilt: <Grund>' begruenden",
   }),
   en: Object.freeze({
     haltErklaerung: "This package names files that only a human may write — a session must not change them and must not bypass the protection. A human makes the change the quoted lines require themselves and then removes the label `{label}`; on the next attempt the package then runs through, as long as it names no further protected file.",
@@ -76,5 +78,7 @@ export const TEXTE = Object.freeze({
     i7OhneDatei: "'## Task' names no file as a backtick path (e.g. `kit/board.mjs`) — without a named file the kit detects no protected one",
     i8Geschuetzt: "'{pfad}' is protected, only a human may write the file (line: '{zeile}') — the change belongs on its own [Human] card, and this package then no longer names the file",
     i9Kopie: "'{pfad}' in '## Task' (line: '{zeile}') — The installed copy under `.claude/kit/`/`.claude/skills/` is never changed by hand; in the kit the source under `kit/`/`skills/` is meant, in an installed project a kit update.",
+    i10OhneUmfang: "'## Context' has no line 'Size: <n> lines' with a number — the estimate counts added plus deleted lines in the final diff, without generated files",
+    i10UeberMarke: "'Size: {umfang} lines' is above the size target of {marke} lines — split the package before creating it or give the reason in '## Context' with 'Not split: <reason>'",
   }),
 });

@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: MIT
+/**
+ * board/workflow-ausloeser.mjs — die Ausloeser der Workflows unter `.github/workflows/`, aus dem
+ * Text gelesen (Issue #2464, Plan #2461 E2, E3).
+ *
+ * Der Parser stand bis Issue #2464 im Pro-Teil `./doctor.mjs` (Issue #2234, Plan #2231 E1) und
+ * ist unveraendert hierher umgezogen: `push sicherung` ist Community und darf keinen Pro-Teil
+ * laden (#1814). `doctor.mjs` importiert ihn von hier. Neu sind die Ausloeser, die das Sichern
+ * zusaetzlich als Luecke zaehlt: `create` und ein Handstart ohne Zweigbedingung.
+ *
+ * Der Teil liest nur Text, er liest keine Datei und ruft kein git; welche Fassung einer Datei
+ * gilt, entscheidet der Aufrufer.
+ *
+ * Ein Teil von kit/board.mjs. Dieser Teil importiert nie aus dem Einstieg: Der Einstieg laedt
+ * die Teile, ein Rueckimport waere ein Zyklus.
+ *
+ * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
+ * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
+ */
+
+/** Das Verzeichnis der Workflows, vom Projektverzeichnis aus. */
+export const WORKFLOWS = ".github/workflows";
+
+/** Eine Zeile ohne Kommentar: `#` am Anfang oder nach Leerraum, nicht in Anfuehrungszeichen. */
+function ohneKommentar(zeile) {
+  let quote = null;
+  for (let i = 0; i < zeile.length; i += 1) {
+    const z = zeile[i];
+    if (quote) {
+      if (z === quote) quote = null;
+    } else if (z === '"' || z === "'") {
+      quote = z;
+    } else if (z === "#" && (i === 0 || /\s/.test(zeile[i - 1]))) {
+      return zeile.slice(0, i).trimEnd();
+    }
+  }
+  return zeile.trimEnd();
+}
+
+const einrueckung = (zeile) => zeile.length - zeile.trimStart().length;
+const ohneQuotes = (wert) => (/^(["']).*\1$/.test(wert) ? wert.slice(1, -1) : wert);
+
+/** Ein Skalar, der in YAML leer ist. */
+const LEER = new Set(["", "null", "~"]);
+
+/** Die Zeilen ohne Kommentare und Leerzeilen, je `{ einzug, inhalt }`. */
+function zeilenVon(text) {
+  return String(text).split(/\r?\n/).map(ohneKommentar).filter((z) => z.trim() !== "")
+    .map((z) => ({ einzug: einrueckung(z), inhalt: z.trim() }));
+}
+
+/** Die Zeilen nach `start`, die tiefer eingerueckt sind als `einzug`. */
+function unterblock(zeilen, start, einzug) {
+  const block = [];
+  for (let i = start + 1; i < zeilen.length && zeilen[i].einzug > einzug; i += 1) block.push(zeilen[i]);
+  return block;
+}
+
+/** Eine Liste in Klammern; `null`, wenn der Wert keine ist. */
+function klammerListe(wert) {
+  if (!/^\[.*\]$/.test(wert)) return null;
+  const innen = wert.slice(1, -1).trim();
+  return innen === "" ? [] : innen.split(",").map((e) => ohneQuotes(e.trim()));
+}
+
+/** Ein schlichter Skalar, ohne Zeichen, die YAML anders liest (Anker, Mapping, Block). */
+const schlicht = (wert) => !/^[&*{[|>!%@`]/.test(wert) && !/:\s/.test(wert);
+
+/**
+ * Der Wert eines Schluessels als Liste: in Klammern, als `- `-Zeilen darunter (auf gleicher oder
+ * tieferer Einrueckung) oder als einzelner Wert. Wirft, wenn der Wert anders aussieht.
+ */
+function listeLesen(wert, folgende, einzug) {
+  if (!LEER.has(wert)) {
+    const liste = klammerListe(wert);
+    if (liste) return { liste, verbraucht: 0 };
+    if (schlicht(wert)) return { liste: [ohneQuotes(wert)], verbraucht: 0 };
+    throw new Error("unlesbar");
+  }
+  const liste = [];
+  let i = 0;
+  while (i < folgende.length && folgende[i].einzug >= einzug && folgende[i].inhalt.startsWith("- ")) {
+    const eintrag = folgende[i].inhalt.slice(2).trim();
+    if (!schlicht(eintrag)) throw new Error("unlesbar");
+    liste.push(ohneQuotes(eintrag));
+    i += 1;
+  }
+  if (i < folgende.length && folgende[i].einzug > einzug) throw new Error("unlesbar");
+  return { liste, verbraucht: i };
+}
+
+const FILTER = Object.freeze({ branches: "branches", "branches-ignore": "ignore", tags: "tags", "tags-ignore": "tagsIgnore" });
+
+/** Der Unterblock von `push:`: die Filter, die anderen Schluessel (etwa `paths`) bleiben draussen. */
+function pushFilter(block) {
+  const push = { branches: null, ignore: null, tags: null, tagsIgnore: null };
+  if (block.length === 0) return push;
+  const einzug = block[0].einzug;
+  for (let i = 0; i < block.length; i += 1) {
+    const { einzug: e, inhalt } = block[i];
+    // Tiefere Zeilen und `- `-Zeilen gehoeren zu einem Schluessel, den der Punkt nicht liest.
+    if (e !== einzug || inhalt.startsWith("- ")) continue;
+    const doppelpunkt = inhalt.indexOf(":");
+    const schluessel = inhalt.slice(0, Math.max(doppelpunkt, 0)).trim();
+    if (doppelpunkt < 0 || !/^[\w-]+$/.test(schluessel)) throw new Error("unlesbar");
+    const wert = inhalt.slice(doppelpunkt + 1).trim();
+    if (!Object.hasOwn(FILTER, schluessel)) continue;
+    const { liste, verbraucht } = listeLesen(wert, block.slice(i + 1), einzug);
+    push[FILTER[schluessel]] = liste;
+    i += verbraucht;
+  }
+  return push;
+}
+
+const ALLE = Object.freeze({ branches: null, ignore: null, tags: null, tagsIgnore: null });
+
+/**
+ * Der Push-Ausloeser eines Workflows, zeilenweise gelesen (E1): `on: push`, `on: [push, …]`,
+ * `on:`/`"on":` mit Unterblock `push:` oder als Liste von `- `-Zeilen, die Filter in Klammern
+ * oder als `- `-Zeilen. `push` ist null, wenn der Workflow nicht beim Push ausloest, sonst je
+ * Filter eine Liste oder null. Nennt der Block `on:` einen Push in einer anderen Form, ist er
+ * nicht lesbar.
+ */
+export function pushAusloeser(text) {
+  const zeilen = zeilenVon(text);
+  const start = zeilen.findIndex((z) => z.einzug === 0 && /^(?:on|"on"|'on')\s*:/.test(z.inhalt));
+  if (start < 0) return { lesbar: true, push: null };
+  const wert = zeilen[start].inhalt.replace(/^(?:on|"on"|'on')\s*:\s*/, "");
+  const block = unterblock(zeilen, start, 0);
+  if (!/\bpush\b/.test([wert, ...block.map((z) => z.inhalt)].join("\n"))) return { lesbar: true, push: null };
+  try {
+    if (LEER.has(wert)) return { lesbar: true, push: pushImBlock(block) };
+    const liste = klammerListe(wert) ?? (schlicht(wert) ? [wert] : null);
+    if (!liste) throw new Error("unlesbar");
+    return { lesbar: true, push: liste.includes("push") ? { ...ALLE } : null };
+  } catch {
+    return { lesbar: false, push: null };
+  }
+}
+
+/** Der Push im Unterblock von `on:`, als `- `-Liste der Ereignisse oder als `push:` mit Filtern. */
+function pushImBlock(block) {
+  const einzug = block[0]?.einzug;
+  const ereignisse = block.filter((z) => z.einzug === einzug);
+  if (ereignisse.every((z) => z.inhalt.startsWith("- "))) {
+    return ereignisse.some((z) => ohneQuotes(z.inhalt.slice(2).trim()) === "push") ? { ...ALLE } : null;
+  }
+  const i = block.findIndex((z) => z.einzug === einzug && /^push\s*:/.test(z.inhalt));
+  if (i < 0) return null;
+  const rest = block[i].inhalt.replace(/^push\s*:\s*/, "");
+  if (rest === "{}") return { ...ALLE };
+  if (!LEER.has(rest)) throw new Error("unlesbar");
+  return pushFilter(unterblock(block, i, einzug));
+}
+
+/** Ein Muster von GitHub als regulaerer Ausdruck: `*` ohne `/`, `**` mit `/`, `?`, `+`, `[]` wie dort. */
+function musterAusdruck(muster) {
+  const quelle = muster.replaceAll(/[.^${}()|\\]/g, String.raw`\$&`).replaceAll(/\*\*|\*/g, (stern) => (stern === "**" ? ".*" : "[^/]*"));
+  return new RegExp(`^${quelle}$`);
+}
+
+/** Trifft die Musterliste den Zweig? Das spaetere Muster gewinnt, ein fuehrendes `!` nimmt aus. */
+function trifft(muster, zweig) {
+  let ergebnis = false;
+  for (const m of muster) {
+    const aus = m.startsWith("!");
+    if (musterAusdruck(aus ? m.slice(1) : m).test(zweig)) ergebnis = !aus;
+  }
+  return ergebnis;
+}
+
+/**
+ * Loest ein Push auf `zweig` den Workflow aus? Ein Push-Block nur mit `tags`/`tagsIgnore`
+ * erfasst keinen Zweig (A2).
+ */
+export function erfasst(push, zweig) {
+  if (!push) return false;
+  if (push.branches) return trifft(push.branches, zweig);
+  if (push.ignore) return !trifft(push.ignore, zweig);
+  return push.tags === null && push.tagsIgnore === null;
+}
+
+/** Steht der Zweig beim Namen in `branches` (A3)? Dann loest er dort mit Absicht aus. */
+export function ausdruecklich(push, zweig) {
+  return Array.isArray(push?.branches) && push.branches.includes(zweig);
+}
+
+// --- Ausloeser des Sicherns (Issue #2464, Plan #2461 E2) -------------------------------
+
+/** Der Ausloeser einer Datei, die der Parser nicht lesen kann. */
+export const UNLESBAR = "unlesbar";
+
+/** Der Schluessel `name:` auf oberster Ebene, auch in Anfuehrungszeichen; `null`, wenn er fehlt. */
+function obersterBlock(zeilen, name) {
+  const muster = new RegExp(String.raw`^(["']?)${name}\1\s*:\s*`);
+  const start = zeilen.findIndex((z) => z.einzug === 0 && muster.test(z.inhalt));
+  if (start < 0) return null;
+  return { wert: zeilen[start].inhalt.replace(muster, ""), block: unterblock(zeilen, start, 0) };
+}
+
+/** Der Name eines Schluessels in der Zeile, auch in Anfuehrungszeichen. Wirft, wenn sie keinen nennt. */
+function schluesselVon(inhalt) {
+  const treffer = /^(["']?)([\w-]+)\1\s*:/.exec(inhalt);
+  if (!treffer) throw new Error("unlesbar");
+  return treffer[2];
+}
+
+/**
+ * Die Ereignisse des Blocks `on:`: als Einzelwert, in Klammern, als `- `-Zeilen oder als
+ * Schluessel des Unterblocks. Ohne `on:` keine. Wirft, wenn der Block anders aussieht.
+ */
+function ereignisse(text) {
+  const on = obersterBlock(zeilenVon(text), "on");
+  if (!on) return [];
+  if (!LEER.has(on.wert)) {
+    const liste = klammerListe(on.wert) ?? (schlicht(on.wert) ? [ohneQuotes(on.wert)] : null);
+    if (!liste) throw new Error("unlesbar");
+    return liste;
+  }
+  const einzug = on.block[0]?.einzug;
+  const oben = on.block.filter((z) => z.einzug === einzug);
+  if (oben.every((z) => z.inhalt.startsWith("- "))) return oben.map((z) => ohneQuotes(z.inhalt.slice(2).trim()));
+  return oben.map((z) => schluesselVon(z.inhalt));
+}
+
+/** Ein Block-Skalar (`|`, `>`, mit Zusatz `+`/`-`) als Wert. */
+const BLOCK_SKALAR = /^[|>][+-]?$/;
+
+/**
+ * Die Bedingung `if:` je Job unter `jobs:`, `null` fuer einen Job ohne. Ohne `jobs:` oder mit
+ * `jobs: {}` keine. Wirft, wenn der Block anders aussieht.
+ */
+function jobBedingungen(text) {
+  const jobs = obersterBlock(zeilenVon(text), "jobs");
+  if (!jobs || jobs.wert === "{}") return [];
+  if (!LEER.has(jobs.wert)) throw new Error("unlesbar");
+  const einzug = jobs.block[0]?.einzug;
+  const bedingungen = [];
+  jobs.block.forEach((zeile, i) => {
+    if (zeile.einzug !== einzug) return;
+    schluesselVon(zeile.inhalt);
+    const job = unterblock(jobs.block, i, einzug);
+    const tiefe = job[0]?.einzug;
+    const j = job.findIndex((z) => z.einzug === tiefe && /^if\s*:/.test(z.inhalt));
+    if (j < 0) return void bedingungen.push(null);
+    const wert = job[j].inhalt.replace(/^if\s*:\s*/, "");
+    const roh = BLOCK_SKALAR.test(wert) ? unterblock(job, j, tiefe).map((z) => z.inhalt).join(" ") : ohneQuotes(wert);
+    bedingungen.push(roh.trim() === "" ? null : roh);
+  });
+  return bedingungen;
+}
+
+/**
+ * Die Teile eines Ausdrucks, getrennt am Operator `op` (`&&` oder `||`) auf oberster Ebene:
+ * nicht in Klammern, nicht in Anfuehrungszeichen.
+ */
+function obersteTeile(ausdruck, op) {
+  const teile = [];
+  let tiefe = 0;
+  let quote = false;
+  let anfang = 0;
+  for (let i = 0; i < ausdruck.length; i += 1) {
+    const z = ausdruck[i];
+    if (z === "'") quote = !quote;
+    else if (!quote && z === "(") tiefe += 1;
+    else if (!quote && z === ")") tiefe -= 1;
+    else if (!quote && tiefe === 0 && ausdruck.startsWith(op, i)) {
+      teile.push(ausdruck.slice(anfang, i).trim());
+      anfang = i + op.length;
+      i += op.length - 1;
+    }
+  }
+  teile.push(ausdruck.slice(anfang).trim());
+  return teile;
+}
+
+/** Ein Vergleich `github.ref == '<wert>'` oder `github.ref_name == '<wert>'`, in beiden Richtungen. */
+const REF_VERGLEICH = /^(?:(github\.ref(?:_name)?)\s*==\s*'([^']*)'|'([^']*)'\s*==\s*(github\.ref(?:_name)?))$/;
+
+/**
+ * Legt die Bedingung `github.ref` oder `github.ref_name` auf einen der `zweige` fest? Das gilt
+ * nur fuer ein reines Und auf oberster Ebene, von dem ein Glied genau so ein Vergleich ist; ein
+ * Oder, eine Verneinung oder ein Vergleich in einer Funktion legt nichts fest.
+ */
+function legtZweigFest(bedingung, zweige) {
+  const ausdruck = bedingung.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim();
+  if (obersteTeile(ausdruck, "||").length > 1) return false;
+  return obersteTeile(ausdruck, "&&").some((glied) => {
+    const treffer = REF_VERGLEICH.exec(glied);
+    if (!treffer) return false;
+    const feld = treffer[1] ?? treffer[4];
+    const wert = treffer[2] ?? treffer[3];
+    return zweige.some((zweig) => wert === (feld === "github.ref" ? `refs/heads/${zweig}` : zweig));
+  });
+}
+
+/** Wie `handstartOhneZweigbedingung`, wirft aber, wenn der Text nicht lesbar ist. */
+function handstartOffen(text, zweige) {
+  if (!ereignisse(text).includes("workflow_dispatch")) return false;
+  return !jobBedingungen(text).every((bedingung) => bedingung !== null && legtZweigFest(bedingung, zweige));
+}
+
+/**
+ * Springt der Workflow auf `create` an (als Schluessel, in der Liste `on: [push, create]` oder
+ * als Einzelwert)? `create` kennt keinen Zweigfilter. Ein unlesbarer Block `on:` gilt als ja.
+ */
+export function createAusloeser(text) {
+  try {
+    return ereignisse(text).includes("create");
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Ist `workflow_dispatch` ein Ausloeser und traegt nicht jeder Job unter `jobs:` eine Bedingung
+ * `if:`, die `github.ref` oder `github.ref_name` auf einen der `zweige` (Haupt- oder
+ * Veroeffentlichungszweig) festlegt? Dann laesst sich der Workflow von Hand fuer jeden Zweig
+ * starten. Ein unlesbarer Text gilt als ja.
+ */
+export function handstartOhneZweigbedingung(text, zweige) {
+  try {
+    return handstartOffen(text, zweige);
+  } catch {
+    return true;
+  }
+}
+
+/** Die Luecken eines lesbaren Workflows; wirft, wenn er nicht lesbar ist. */
+function lueckenVon(text, zweig, zweige) {
+  const { lesbar, push } = pushAusloeser(text);
+  if (!lesbar) throw new Error("unlesbar");
+  const liste = ereignisse(text);
+  const luecken = [];
+  if (erfasst(push, zweig)) luecken.push("push");
+  if (liste.includes("create")) luecken.push("create");
+  if (handstartOffen(text, zweige)) luecken.push("workflow_dispatch");
+  return luecken;
+}
+
+/**
+ * Die Workflows, die auf einen Push des Sicherungszweigs `zweig` anspringen oder ihn ausliefern
+ * koennen (Plan #2461 E2): je `{ datei, text }` aus `dateien` (`text` null heisst unlesbar) und
+ * je Luecke ein Eintrag `{ datei, ausloeser }`. Eine Luecke ist ein `push`, der den Zweig erfasst,
+ * auch ohne Filter, ein `create`, ein `workflow_dispatch` ohne Zweigbedingung auf `ziele.main`
+ * oder `ziele.production` und eine unlesbare Datei (`UNLESBAR`). Jedes andere Ereignis zaehlt
+ * nicht.
+ */
+export function sicherungsLuecken(dateien, zweig, ziele) {
+  const zweige = [ziele?.main, ziele?.production].filter(Boolean);
+  return dateien.flatMap(({ datei, text }) => {
+    try {
+      if (text === null) throw new Error("unlesbar");
+      return lueckenVon(text, zweig, zweige).map((ausloeser) => ({ datei, ausloeser }));
+    } catch {
+      return [{ datei, ausloeser: UNLESBAR }];
+    }
+  });
+}

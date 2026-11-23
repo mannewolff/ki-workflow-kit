@@ -7,6 +7,11 @@ user-invocable: true
 
 # Triage
 
+Kapitel interaktiv: documents, reviews
+Kapitel unbeaufsichtigt: documents, reviews, remote-operation
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`, unbeaufsichtigt `Geladen: Kern, documents, reviews, remote-operation`.
+
 Eine `[Idea]` auf dem Board sagt oft noch nicht, was sie will. Dieser Skill spricht sie mit dem Menschen durch, bis es klar ist, und bringt sie dann ohne Umweg auf ihre Bahn: Er liest die Idee, ihre Kommentare und die Anhänge aus ihrer Ablage, schreibt die unklaren Punkte als Liste in die Idee und legt sie alle in einer Vorlage vor — jeden mit Empfehlung, dazu Zusammenfassung und Bahnvorschlag mit Begründung. Der Mensch widerspricht nur, wo nötig; sein Ja schreibt den geklärten Stand in die Idee, und der Skill geht ohne weitere Rückfrage den gewählten Weg.
 
 Das Mechanische trägt das Kommando `issue triage`: ob der Ablauf beginnen darf, welche Anhänge die Ablage hat und welche davon die Session liest, welche Punkte schon entschieden sind, welche Bahn gewählt und welches Ergebnis schon angelegt ist, ob ein neuer Body etwas verliert, und der Abschluss der Ablage. Gesprächsführung, Empfehlung und Bahnvorschlag sind Urteil der Session und stehen hier.
@@ -17,7 +22,7 @@ Das Mechanische trägt das Kommando `issue triage`: ob der Ablauf beginnen darf,
 
 ### 0. Unbeaufsichtigt nicht beginnen
 
-Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten, und die Bahn wählt allein der Mensch. An der Idee und ihrer Ablage ändert sich nichts. Dieselbe Bedingung prüft das Kommando und weist mit dem Grund `unbeaufsichtigt` ab.
+Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten, und die Bahn wählt allein der Mensch. An der Idee und ihrer Ablage ändert sich nichts. Dieselbe Bedingung prüft das Kommando und weist mit dem Grund `unbeaufsichtigt` ab. Ausgenommen ist die Betriebsart Board-Dialog (`KIT_DIALOG=board`): Dort antwortet der Mensch an der Karte, und der Skill folgt dem Abschnitt „Board-Dialog“.
 
 ### 1. Einstieg
 
@@ -53,9 +58,9 @@ Meldet `stand.ergebnis` ein Ergebnis — aus der Ergebnis-Zeile oder aus einem K
 
 Der Skill sammelt aus Idee, Kommentaren und Anhängen die Punkte, die unklar sind: was die Idee will, für wen, woran man erkennt, dass sie erfüllt ist, was sie ausdrücklich nicht will. Sobald er sie gesammelt hat, schreibt er die vollständige Punktliste ohne Antwortzeilen in die Idee, als nummerierte Liste unter `## Geklärter Stand` am Ende des Bodys. Ein Punkt ohne Antwortzeile ist offen. Der bisherige Text der Idee bleibt darüber unverändert. Die Liste sichert den Stand bei einem Abbruch; eine Idee gibt keinen Lauf frei.
 
-**Empfehlungen gegen Bestand und gegeneinander prüfen.** Bevor die Vorlage entsteht, sucht der Skill die Vorgeschichte, außer `history` ist `false`, mit Begriffen aus Titel und Punkten: `node .claude/kit/board.mjs issue history --terms <begriff> --without <N>`, je Begriff ein `--terms` (Regel in `CLAUDE-workflow.md`, Abschnitt „Vorgeschichte“). Er liest die Treffer und prüft jede Empfehlung daran und am Code: Widerspricht sie einer früheren PO-Antwort, einem Nicht-Ziel oder dem heutigen Verhalten, steht beim Punkt, was dort entschieden ist und warum die Empfehlung gilt oder angepasst ist. Danach gleicht er die Empfehlungen untereinander ab. Hängt ein Punkt an einem anderen oder widersprechen sich zwei, steht das beim Punkt. Beides steht in der Begründung des Punkts und im Feld `grund` des Blocks `kit-vorlage`; ohne Fund steht dort nichts dazu. Die Form bleibt: eine Vorlage, ein Ja, Widerspruch nur, wo nötig. Ein Fund wird keine Einzelfrage und hält nichts an.
+**Empfehlungen gegen Bestand und gegeneinander prüfen.** Bevor die Vorlage entsteht, sucht der Skill die Vorgeschichte, außer `history` ist `false`, mit Begriffen aus Titel und Punkten: `node .claude/kit/board.mjs issue history --terms <begriff> --without <N>`, je Begriff ein `--terms` (Regel `R-history-search`). Er liest die Treffer und prüft jede Empfehlung daran und am Code: Widerspricht sie einer früheren PO-Antwort, einem Nicht-Ziel oder dem heutigen Verhalten, steht beim Punkt, was dort entschieden ist und warum die Empfehlung gilt oder angepasst ist. Danach gleicht er die Empfehlungen untereinander ab. Hängt ein Punkt an einem anderen oder widersprechen sich zwei, steht das beim Punkt. Beides steht in der Begründung des Punkts und im Feld `grund` des Blocks `kit-vorlage`; ohne Fund steht dort nichts dazu. Die Form bleibt: eine Vorlage, ein Ja, Widerspruch nur, wo nötig. Ein Fund wird keine Einzelfrage und hält nichts an.
 
-Danach folgt die Vorlage aller offenen Punkte, nach dem Muster von `/groom` (Schritte 5 bis 8 dort): je Punkt die Empfehlung, ihre Begründung und die fertige Antwortzeile. Ein Punkt, der sich nicht als Frage mit Empfehlung fassen lässt, steht dort als „im Gespräch zu klären“, ohne Empfehlung; der Skill klärt ihn nach dem Ja im freien Gespräch und legt das Ergebnis als Antwort zu diesem Punkt zur Bestätigung vor. In dieselbe Vorlage kommen die Zusammenfassung (Schritt 5), der Bahnvorschlag mit Begründung (Schritt 6) und, wo ein Anhang vorliegt, die Vorlage-Frage mit Empfehlung (Schritt 7). Widerspruch und Zurückstellen gelten je Nummer wie dort; die widersprochenen Punkte verhandelt der Skill danach einzeln nach. Ein im Gespräch neu entstehender Punkt wird an die Liste angehängt. Für Aufbau und Wortwahl jeder Frage an den PO gilt `CLAUDE-workflow.md`, Abschnitt „Meldungen an den PO“.
+Danach folgt die Vorlage aller offenen Punkte, nach dem Muster von `/groom` (Schritte 5 bis 8 dort): je Punkt die Empfehlung, ihre Begründung und die fertige Antwortzeile. Ein Punkt, der sich nicht als Frage mit Empfehlung fassen lässt, steht dort als „im Gespräch zu klären“, ohne Empfehlung; der Skill klärt ihn nach dem Ja im freien Gespräch und legt das Ergebnis als Antwort zu diesem Punkt zur Bestätigung vor. In dieselbe Vorlage kommen die Zusammenfassung (Schritt 5), der Bahnvorschlag mit Begründung (Schritt 6) und, wo ein Anhang vorliegt, die Vorlage-Frage mit Empfehlung (Schritt 7). Widerspruch und Zurückstellen gelten je Nummer wie dort; die widersprochenen Punkte verhandelt der Skill danach einzeln nach. Ein im Gespräch neu entstehender Punkt wird an die Liste angehängt. Für Aufbau und Wortwahl jeder Frage an den PO gilt Regel `R-po-messages`.
 
 Die Vorlage endet mit dem Block `kit-vorlage`, geschrieben wie bei `/groom` (Schritt 6 dort), damit die App dieselben Einträge darstellen kann — als Gespräch oder Frage für Frage. Ein Eintrag darf hier zusätzlich `optionen: [{ text, hinweis?, empfohlen? }]` und `art: "frage" | "weg"` tragen. Wo sich eine Antwort als Wahl fassen lässt, stehen Optionen, die empfohlene mit `"empfohlen": true`; eine eigene Antwort bleibt immer möglich. Ein Punkt „im Gespräch zu klären“ steht ohne Optionen und ohne Empfehlung. `art: "frage"` tragen die Punkte und die Vorlage-Frage (Schritt 7), `art: "weg"` trägt genau ein Eintrag: der Bahnvorschlag (Schritt 6). Beide tragen die Nummern nach dem letzten Punkt und stehen nicht in der Punktliste der Idee. Die Texte im Block — Frage, Empfehlung, Begründung, Optionen und Hinweise — sind ohne Begriffe aus der Softwareentwicklung; Maßstab ist das Feld `begriffe` aus `node .claude/kit/board.mjs names`.
 
@@ -72,7 +77,7 @@ Der Mensch antwortet einmal, in einer Nachricht aus diesen Zeilen: `Zu <n>: <gew
 
 Das Ja schreibt alle Antwortzeilen in einem Zug, eingerückt unter ihrem Punkt, in der Form `**Antwort (<Urheber>, <JJJJ-MM-TT>):**` gefolgt vom Inhalt, ausgeschrieben, nie „wie empfohlen“. Mit ihnen gehen Bahn-Zeile und Vorlage-Zeile in den geklärten Stand, und der Skill geht ohne weitere Rückfrage den gewählten Weg (Schritt 8). Der Mensch kann im selben Satz eine andere Bahn wählen; dann steht beides in der Bahn-Zeile (Schritt 6). Bricht die Sitzung ab, bleibt die Punktliste in der Idee, und ein neuer Aufruf setzt bei den offenen Punkten fort.
 
-Jeder neue Body entsteht als `<tmpdir>/<N>-triage-body.md` nach der Transportregel aus `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board“: erst `printenv TMPDIR` (bleibt die Ausgabe leer, gilt `/tmp`), dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung. Vor dem Schreiben prüft das Kommando den neuen Body gegen den am Board:
+Jeder neue Body entsteht als `<tmpdir>/<N>-triage-body.md` nach der Transportregel (Regel `R-board-text-via-file`): erst `printenv TMPDIR` (bleibt die Ausgabe leer, gilt `/tmp`), dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung. Vor dem Schreiben prüft das Kommando den neuen Body gegen den am Board:
 
 ```bash
 node .claude/kit/board.mjs issue triage <N> --body-file <tmpdir>/<N>-triage-body.md
@@ -92,7 +97,7 @@ Der Skill fasst den geklärten Stand, wie er nach den Empfehlungen stünde, in e
 
 ### 6. Bahn vorschlagen
 
-Der Skill schlägt genau eine Bahn vor und begründet sie aus dem geklärten Stand und den drei Bahnen in `CLAUDE-workflow.md`:
+Der Skill schlägt genau eine Bahn vor und begründet sie aus dem geklärten Stand und den drei Bahnen (Regeln `R-lane-1`, `R-lane-2`, `R-lane-3` und `R-lane-selection`):
 
 - `1` — eine Kleinigkeit nach der zählenden Bahn-1-Regel, ohne etwas abzuwägen. Aus einer Idee ein seltener Randfall.
 - `2, fachlich` — es gibt etwas abzuwägen, und die Idee hat fachlichen Bezug.
@@ -172,16 +177,57 @@ Die Reihenfolge ist fest: Dokument anlegen → Ergebnis-Zeile → `--finish` →
 
 ### 10. Bahn 1
 
-Bahn 1 setzt der Skill selbst um, nach den Regeln von Bahn 1 in `CLAUDE-workflow.md`: die Änderung, ein grüner `node .claude/kit/checks.mjs run` auf dem zu committenden Stand, ein Commit, dessen Nachricht `Issue #N` der Idee nennt. Danach schreibt er `Ergebnis: Commit <sha>` in den geklärten Stand und ruft `--finish` wie in Schritt 9. In der Idee stehen damit der geklärte Stand, die Entscheidung des Menschen und der Verweis auf die Änderung.
+Bahn 1 setzt der Skill selbst um, nach Regel `R-lane-1`: die Änderung, ein grüner `node .claude/kit/checks.mjs run` auf dem zu committenden Stand, ein Commit, dessen Nachricht `Issue #N` der Idee nennt. Danach schreibt er `Ergebnis: Commit <sha>` in den geklärten Stand und ruft `--finish` wie in Schritt 9. In der Idee stehen damit der geklärte Stand, die Entscheidung des Menschen und der Verweis auf die Änderung.
 
 Die Idee schließt der Mensch. Der Skill nennt dem Menschen den Zug `node .claude/kit/board.mjs issue move <N> done` und führt ihn nicht selbst aus — Done setzt nur der Mensch.
 
+## Board-Dialog
+
+**Pro.** Mit `KIT_DIALOG=board` (Regel `R-board-dialog-mode`) wartet keine Sitzung auf den Menschen. Der Ablauf zerfällt in zwei Teile, jeder in einer eigenen Sitzung: Was der Skill sonst im Gespräch vorlegt, steht als Rückfrage an der Karte; was der Mensch sonst tippt, steht in seinem Kommentar `## Antwort` mit dem Block `kit-antwort` (Regel `R-board-dialog`). Ohne die Variable gilt der Ablauf oben unverändert. Welcher Teil dran ist, sagt nach Schritt 1:
+
+```bash
+node .claude/kit/board.mjs issue dialog read <N>
+```
+
+`rueckfrage: null` heißt Teil 1, `antwortUnverarbeitet: true` heißt Teil 2. Ist eine Rückfrage offen und keine Antwort neu, endet der Skill ohne Änderung: Die Rückfrage wartet auf den Menschen.
+
+### Teil 1: Rückfrage ablegen
+
+Die Schritte 1 bis 7 laufen wie oben, mit einem Unterschied: Wo der Skill sonst fragt — ein Anhang, der sich nicht laden ließ, eine fehlende Ablage —, geht er ohne ihn weiter und nennt ihn in der Rückfrage unter „nicht gelesen“. Die Punktliste ohne Antwortzeilen schreibt er wie in Schritt 4 in die Idee. Die Vorlage aus Schritt 4 — Punkte, Zusammenfassung, Bahnvorschlag, Vorlage-Frage, am Ende der Block `kit-vorlage` — entsteht ohne Kopf als `<tmpdir>/<N>-triage-rueckfrage.md` nach der Transportregel (Regel `R-board-text-via-file`); den Kopf `## Rückfrage` setzt das Kommando:
+
+```bash
+node .claude/kit/board.mjs issue dialog post <N> --file <tmpdir>/<N>-triage-rueckfrage.md
+```
+
+Danach endet der Skill. Die Sitzung wartet nicht auf die Antwort; es entsteht keine Bahn-Zeile, und kein Weg beginnt.
+
+### Teil 2: Antwort übernehmen
+
+Der Skill liest die Antworten auf die Rückfrage, zusammengeführt je Punkt:
+
+```bash
+node .claude/kit/board.mjs issue dialog answer <N>
+```
+
+Nennt `formVerletzt` eine Antwort, schreibt der Skill nichts in die Idee; er meldet je Antwort `regel` und `grund` und endet ohne `--done`. Sonst übersetzt er die Antwort in die Zeilen, die der Mensch im Gespräch getippt hätte, mit derselben Bedeutung: `ja: true` gilt wie `Ja` (Ergebnis `uebernommen`, Antwort ist die `einarbeitung` des Punkts), `wahl` und `text` gelten wie `Zu <n>:` (Ergebnis `gewaehlt` oder `eigeneAntwort`, Inhalt im Feld `antwort`), `zurueckstellen` gilt wie `<n> zurückstellen`, und `weg` gilt wie `Ja, Bahn <wert>` — die Nummer zählt die vier Optionen des Eintrags `art: "weg"` in der festen Reihenfolge aus Schritt 6; ohne `weg` gilt das Ergebnis dieses Eintrags. Urheber und Datum der Antwortzeile sind Verfasser und Datum des Kommentars `## Antwort`, den `von` nennt; Verfasser und Datum stehen in `node .claude/kit/board.mjs issue get <N>`.
+
+Die Antwortzeilen der beantworteten Punkte schreibt der Skill wie in Schritt 4, über `issue triage <N> --body-file` und `issue update <N> --body-file`. Den gewählten Weg geht er erst, wenn kein Punkt mehr zurückgestellt oder offen ist, `punkteOffen` also leer ist: Dann schreibt er Bahn-Zeile und Vorlage-Zeile in den geklärten Stand und geht den Weg wie in Schritt 8, mit Ergebnis-Zeile und Abschluss wie in Schritt 9 bzw. 10. Bleibt ein Punkt offen, bleibt die Rückfrage offen, und eine weitere Antwort des Menschen ergänzt sie (Regel `R-board-dialog-open`). Lässt eine eigene Antwort etwas offen oder entsteht ein neuer Punkt, legt der Skill eine neue Rückfrage mit den noch offenen Punkten ab, die die alte ersetzt — `issue dialog post <N> --file <tmpdir>/<N>-triage-rueckfrage.md --ersetzt <kennung>` —, und geht keinen Weg.
+
+Am Ende merkt er die Antworten als verarbeitet:
+
+```bash
+node .claude/kit/board.mjs issue dialog answer <N> --done
+```
+
+Eine `## Antwort` schreibt der Skill nie selbst, und er wählt keinen Weg, den die Antwort nicht nennt.
+
 ## Stop-Punkte
 
-- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt): nicht beginnen, nichts ändern.
+- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen, nichts ändern.
+- Im Board-Dialog: nie selbst eine `## Antwort` schreiben, nie auf eine Antwort warten.
 - Keinen Weg gehen, den der Mensch nicht gewählt hat — vorschlagen ja, wählen nie.
 - Nichts in die Idee schreiben ohne Zustimmung, und nie einen Body, den `issue triage --body-file` abgewiesen hat.
 - Kein zweites Ergebnis anlegen, wenn `stand.ergebnis` eines meldet.
 - Die Idee nie nach Done ziehen — den Zug nennt der Skill dem Menschen.
 - Kein Label abnehmen.
-- Pushen: nie ohne explizite Trigger-Phrase `push main`.
+- Pushen: nie ohne getippte Phrase (`push main` oder `push sicherung`, Regel `R-stop-backup`).

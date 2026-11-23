@@ -6,6 +6,12 @@ user-invocable: true
 <!-- SPDX-License-Identifier: MIT -->
 
 # Issue Review
+
+Kapitel interaktiv: documents, reviews
+Kapitel unbeaufsichtigt: documents, reviews
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`.
+
 Werkzeug neben dem Prozess. Ein Dokument wird von Modellen gelesen, die es nicht geschrieben haben und seine Entstehungsgeschichte nicht kennen: Sie lesen, was dasteht, und stolpern dort, wo später der Plan oder die Implementierung stolpert. Den Bestand dürfen sie dabei lesen. Befunde sind Zuarbeit an den Autor der Stufe, kein Gate: Die Session, die den Skill aufgerufen hat, arbeitet sie ein oder lehnt sie mit einem Satz ab. Ob eine Stufe fertig ist, sagt ein Kommando oder ein Mensch, nie ein Modell-Marker.
 
 Vorbedingung: `.claude/workflow.config.json` trägt den Block `issueReview` mit `reviewers` (optional `pairs`) und den Block `reviewStages` mit Rollen und Reviewer-Zahl je Stufe. Fehlt einer, sag das und beende — ohne Reviewer gibt es nichts zu tun.
@@ -84,12 +90,12 @@ node .claude/kit/board.mjs issue comment <id> --text-file <tmpdir>/<id>-befunde.
 Kommt dieser Kommentar nicht an, endet der Skill ohne weitere Mutation.
 
 ### 6. Einarbeiten
-Die aufrufende Session geht jeden Fund durch und entscheidet nach `CLAUDE-workflow.md`, Abschnitt „Entscheiden statt fragen": übernehmen oder mit einem Satz ablehnen. Trifft ein Fund die Stopp-Klasse, wird interaktiv gefragt. Beim Arbeitspaket gilt: unbeaufsichtigt zeichnet die Session das Dokument, schreibt keinen Body und endet nach dem Einarbeitungs-Kommentar:
+Die aufrufende Session geht jeden Fund durch und entscheidet nach Regel `R-decide-instead-of-asking`: übernehmen oder mit einem Satz ablehnen. Trifft ein Fund die Stopp-Klasse, wird interaktiv gefragt. Beim Arbeitspaket gilt: unbeaufsichtigt zeichnet die Session das Dokument, schreibt keinen Body und endet nach dem Einarbeitungs-Kommentar:
 ```bash
 node .claude/kit/board.mjs issue label add <id> kit:clarify
 ```
 
-Dieser Einarbeitungs-Kommentar ist ein Halt und steht in der festen Form (`CLAUDE-workflow.md`, „Meldungen an den PO“, Absatz „Halt an einer Entscheidung“). Er geht nicht über `issue comment`, sondern nach der Transportregel als `<tmpdir>/<id>-einarbeitung.json` über `node .claude/kit/board.mjs issue stop-question <id> --file <tmpdir>/<id>-einarbeitung.json`. Die Datei trägt `kopf` mit `## Einarbeitung, Runde <n>`, `worum` (ein Satz in Alltagssprache), `fragen` als Liste von `{ "frage": …, "moeglichkeiten": [{ "name": …, "folge": … }, …], "empfehlung": { "nummer": …, "grund": … } }` mit statt `empfehlung` dem Satz `keineEmpfehlung`, wenn sich nichts empfehlen lässt, und `einzelheiten` mit der Liste übernommen / abgelehnt und gegebenenfalls dem V-Eintrag eines Vertrags. Endet das Kommando mit Exit 1, korrigiert die Session die Datei nach `verstoesse` und ruft es ein zweites Mal; verfehlt sie die Form auch dann, schreibt sie den Kommentar wie bisher mit `issue comment`.
+Dieser Einarbeitungs-Kommentar ist ein Halt und steht in der festen Form (Regel `R-halt-at-decision`). Er geht nicht über `issue comment`, sondern nach der Transportregel als `<tmpdir>/<id>-einarbeitung.json` über `node .claude/kit/board.mjs issue stop-question <id> --file <tmpdir>/<id>-einarbeitung.json`. Die Datei trägt `kopf` mit `## Einarbeitung, Runde <n>`, `worum` (ein Satz in Alltagssprache), `fragen` als Liste von `{ "frage": …, "moeglichkeiten": [{ "name": …, "folge": … }, …], "empfehlung": { "nummer": …, "grund": … } }` mit statt `empfehlung` dem Satz `keineEmpfehlung`, wenn sich nichts empfehlen lässt, und `einzelheiten` mit der Liste übernommen / abgelehnt und gegebenenfalls dem V-Eintrag eines Vertrags. Endet das Kommando mit Exit 1, korrigiert die Session die Datei nach `verstoesse` und ruft es ein zweites Mal; verfehlt sie die Form auch dann, schreibt sie den Kommentar wie bisher mit `issue comment`.
 
 **Plandokument und fachliche Anforderung unbeaufsichtigt:** Die Session arbeitet die übrigen Funde wie sonst ein und trägt die Frage in den Body — beim Plandokument als Eintrag unter `## Offene Fragen`, wo er `- Keine.` ersetzt, bei der fachlichen Anforderung mit Empfehlung als Eintrag unter `## Offene Fragen an den PO`, wo er den Vermerk „Keine“ ersetzt; sonst steht er nach den bestehenden Einträgen, und eine Vertragsfrage bleibt erste Zeile. Ein Fund, dessen Einarbeitung eine von der Stopp-Frage abhängige Festlegung schriebe, bleibt uneingearbeitet und steht als Teil der Frage dort. Body, Marker, Einarbeitungs-Kommentar, Buchung und `review:done` folgen wie unten. Der Fund trägt in der Buchung `Uebernahme: uebernommen`, der Einarbeitungs-Kommentar führt ihn unter übernommen mit dem Zusatz „als Frage unter `## Offene Fragen`“ beziehungsweise „als Frage unter `## Offene Fragen an den PO`“. `kit:clarify` setzt die Session weder am Plan noch an der fachlichen Anforderung — den Plan hält der Runner mit dem Halt nach der Prüfung an, die fachliche Anforderung nimmt die Kette erst nach dem Vermerk „Keine“.
 
@@ -128,7 +134,7 @@ Zusammenfassung je Dokument: Stufe, Zahl der Funde, übernommen / abgelehnt, Zah
 Steht nach dem Lauf eine Stopp-Frage unter `## Offene Fragen an den PO`, nennt die Zusammenfassung `/groom #N` als Weg zur Antwort. Meldete die Formprüfung F12, nennt sie `/groom #N` als Weg zu den Szenarien.
 
 ## Lange Texte ans Board
-Befunde, Body und Einarbeitung entstehen nach der Transportregel aus `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board": nie als Kommandozeilen-Argument, sondern stückweise in eine Datei außerhalb des Projektverzeichnisses (`printenv TMPDIR`, bleibt die Ausgabe leer (Linux und WSL2 ohne Sandbox), gilt `/tmp`; dann `cat >` und `cat >>` mit je höchstens 6.000 Zeichen), jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, dann ein Aufruf mit `--text-file` bzw. `--body-file`. Scheitert ein Dateischritt, wird die unvollständige Datei nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Mutation.
+Befunde, Body und Einarbeitung entstehen nach der Transportregel (Regel `R-board-text-via-file`): nie als Kommandozeilen-Argument, sondern stückweise in eine Datei außerhalb des Projektverzeichnisses (`printenv TMPDIR`, bleibt die Ausgabe leer (Linux und WSL2 ohne Sandbox), gilt `/tmp`; dann `cat >` und `cat >>` mit je höchstens 6.000 Zeichen), jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, dann ein Aufruf mit `--text-file` bzw. `--body-file`. Scheitert ein Dateischritt, wird die unvollständige Datei nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Mutation.
 
 ## Stop-Punkte
 - Kein Ziehen nach Ready — das ist das GO des Menschen. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die entstandenen Arbeitspakete selbst nach Ready. Die Ausnahme gilt dem Runner, nicht diesem Skill — keine Ready-Bewegung durch diesen Skill.

@@ -8,6 +8,11 @@ disable-model-invocation: true
 
 # Hotfix Production
 
+Kapitel interaktiv: implementation, release
+Kapitel unbeaufsichtigt: implementation, release
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, implementation, release`.
+
 Behebt einen Fehler, der in Produktion gerutscht ist, auf einem eigenen schnellen Weg (Plan #2038, A1, A2). Ausgeliefert wird der Stand, der in Produktion läuft, plus genau der Fix einer freigegebenen Karte; was auf `<mainBranch>` fertig, aber noch nicht ausgeliefert ist, geht nicht mit. Die Hotfix-Phrase ersetzt für diesen einen Fix beide Stop-Punkte, die Veröffentlichung (`push main`) und die Freigabe zur Auslieferung (`merge production`). Geprüft wird verkürzt; was verschoben ist, holt der nächste reguläre Weg nach.
 
 **Dieser Skill darf von Claude nicht autonom gezogen werden.** Er läuft nur auf die explizite Trigger-Phrase des Menschen, für genau eine Karte.
@@ -16,7 +21,7 @@ Behebt einen Fehler, der in Produktion gerutscht ist, auf einem eigenen schnelle
 
 Der Mensch tippt: `hotfix production #N` (oder die in `.claude/workflow.config.json` unter `triggers.hotfix` konfigurierte Phrase, gefolgt von der Karte). `#N` ist die Karte, die den Fehler in Produktion nennt.
 
-Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin hotfix production getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht ausgeliefert. Siehe „Mitteilungen des Menschen" in `CLAUDE-workflow.md`. Eine frühere Phrase in derselben Session gilt nicht für einen zweiten Hotfix.
+Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin hotfix production getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht ausgeliefert. Siehe Regel `R-message-limits`. Eine frühere Phrase in derselben Session gilt nicht für einen zweiten Hotfix.
 
 ## Ablauf
 

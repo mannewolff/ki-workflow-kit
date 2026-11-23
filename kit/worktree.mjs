@@ -22,6 +22,7 @@
  *   node .claude/kit/worktree.mjs attempt --base <sha> --commit <sha> --result <e> [--reason <text>]
  *   node .claude/kit/worktree.mjs clean-check-branch
  *   node .claude/kit/worktree.mjs publish-state
+ *   node .claude/kit/worktree.mjs code-review-state --commit <sha>
  *   node .claude/kit/worktree.mjs card-check-state [--fetch]
  *   node .claude/kit/worktree.mjs in <pfad> -- <kommando> [argumente]
  *
@@ -61,6 +62,11 @@ import { fileURLToPath } from "node:url";
 const { normalisiereConfig = (roh) => ({ config: roh, hinweise: [] }) } =
   await import(new URL("./board/config-namen.mjs", import.meta.url).href).catch(() => ({}));
 
+// Die Ableitung der Strenge (Issue #2534), abgefangen wie oben: Ohne den Board-Teil gilt eine
+// entfallene Sicherheitspruefung nicht als gruen.
+const { strengeVorgaben = () => ({}) } =
+  await import(new URL("./board/strenge.mjs", import.meta.url).href).catch(() => ({}));
+
 import {
   worktreeAnlegen, worktreeEntfernen, worktreesAufraeumen, befundeZurueck, nachziehenPruefen, ohneVorbereitung,
   configVonPlatte, pruefzweigOffenLesen, PRUEFZWEIG_OFFEN_DATEI, gitIm,
@@ -71,7 +77,7 @@ import { TEXTE } from "./texte/worktree.mjs";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.2.0";
+const KIT_VERSION = "6.3.0";
 
 // Die Texttabelle liegt im Teil texte/ (Issue #1524); exportiert bleibt sie unter ihrem Namen.
 export { TEXTE };
@@ -572,6 +578,8 @@ async function urteilAmCommit({ repoRoot, config, teil, pruefung, commit, u }) {
 /** Das Urteil einer Pruefung auf diesem Rechner (ohne Build-Dienst, E17) aus der Statusdatei. */
 function urteilLokal({ repoRoot, teil, pruefung, u }) {
   const felder = { jobs: [], adresse: null, rot: pruefung.rot ?? [] };
+  // Ein Abbruch durch den Menschen ist kein Urteil: nicht geprueft, mit seinem Grund (Plan #2503, E8).
+  if (pruefung.ergebnis === "abgebrochen") return { ergebnis: "nicht-geprueft", ursache: pruefung.ursache || t("psAbgebrochenMensch"), ...felder };
   if (pruefung.ergebnis === "gruen") return { ergebnis: "gruen", ursache: null, ...felder };
   if (pruefung.ergebnis === "rot") return { ergebnis: "rot", ursache: t("psRot", { rot: felder.rot.join(", ") }), ...felder };
   if (teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }).laeuft) {
@@ -592,13 +600,28 @@ function urteilAusStatus({ repoRoot, teil, pruefung, u }) {
   return pruefung.ergebnis !== "laeuft" || teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }).laeuft;
 }
 
+/**
+ * Der Schritt zu einem gruenen Stand: der Push; ohne gruene Sicherheitspruefung oder ohne gruenes
+ * Code-Review mit dem ausdruecklichen Wort des Menschen, fuer beide in einem Satz (Issue #2541,
+ * Plan #2533 E10).
+ */
+function pushSchritt({ commit, mainBranch, sicherheit, codeReview }) {
+  const push = t("psSchrittGruen", { commit, haupt: mainBranch });
+  const ohneSicherheit = !SICHERHEIT_FREI.includes(sicherheit?.ergebnis);
+  const ohneReview = !CODE_REVIEW_FREI.includes(codeReview?.ergebnis);
+  const werte = { push, sicherheit: sicherheit?.ergebnis ?? t("psKeineSicherheit"), codeReview: codeReviewText(codeReview) };
+  if (ohneSicherheit && ohneReview) return t("psSchrittOhneBeide", werte);
+  if (ohneReview) return t("psSchrittOhneCodeReview", werte);
+  if (ohneSicherheit) return t("psSchrittOhneSicherheit", werte);
+  return sicherheit.ergebnis === "entfallen" ? t("psSchrittSicherheitEntfallen", { push, strenge: sicherheit.strenge ?? "?" }) : push;
+}
+
 /** Der naechste Schritt zu einem Ergebnis; ein Umgebungsfund hat genau einen, den Handgriff (E9). */
-function naechsterSchritt({ ergebnis, commit, mainBranch, sicherheit, handgriff, reparatur, reparaturAngehalten, kommando }) {
+function naechsterSchritt({ ergebnis, commit, mainBranch, sicherheit, codeReview, handgriff, reparatur, reparaturAngehalten, nurCodeReview, kommando, grund }) {
   if (handgriff) return handgriff;
-  if (ergebnis === "gruen") {
-    const push = t("psSchrittGruen", { commit, haupt: mainBranch });
-    return sicherheit?.ergebnis === "gruen" ? push : t("psSchrittOhneSicherheit", { push, sicherheit: sicherheit?.ergebnis ?? t("psKeineSicherheit") });
-  }
+  if (grund === "ohne-karte") return t("psSchrittOhneKarte", { kommando });
+  // Rot allein durch das Code-Review haelt wie ein gruener Stand ohne gruenes Code-Review an (E10).
+  if (ergebnis === "gruen" || nurCodeReview) return pushSchritt({ commit, mainBranch, sicherheit, codeReview });
   if (ergebnis === "rot") {
     if (reparatur?.length && !reparaturAngehalten) return t("psSchrittReparatur", { karten: reparatur.map((r) => `#${r.karte}`).join(", ") });
     return t("psSchrittRot", { kommando });
@@ -610,12 +633,130 @@ function naechsterSchritt({ ergebnis, commit, mainBranch, sicherheit, handgriff,
   return kommando;
 }
 
+// Die Sicherheitsurteile, mit denen ein gruener Stand ohne Ja des Menschen veroeffentlicht: gruen, oder
+// entfallen, weil die Strenge die Pruefung vor die Auslieferung legt (Issue #2534).
+const SICHERHEIT_FREI = Object.freeze(["gruen", "entfallen"]);
+
+// Die Ergebnisse des Code-Reviews, mit denen ein gruener Stand ohne Ja des Menschen veroeffentlicht:
+// gruen, oder entfallen, weil die Strenge es ausschaltet (Issue #2541, Plan #2533 E8, E10).
+const CODE_REVIEW_FREI = Object.freeze(["gruen", "entfallen"]);
+
+// Die Stufen eines Funds in der Zaehlung je Lauf (Plan #2533 E9), wie in kit/night/codereview.mjs.
+const FUND_STUFEN = Object.freeze(["KRITISCH", "WICHTIG", "HINWEIS"]);
+
+/** Die Funde KRITISCH des Code-Reviews, die der Mensch nicht abgewiesen hat, als `Kennung (Fundstelle)`. */
+function kritischeFunde(cr) {
+  const abgewiesen = new Set(cr.abgewiesen ?? []);
+  return (cr.befunde ?? []).filter((b) => b.schweregrad === "KRITISCH" && !abgewiesen.has(b.kennung))
+    .map((b) => (b.fundstelle ? `${b.kennung} (${b.fundstelle})` : b.kennung));
+}
+
+/** Das Ergebnis des Code-Reviews fuer den naechsten Schritt: Ergebnis mit Fund oder Grund. */
+function codeReviewText(codeReview) {
+  if (!codeReview?.ergebnis) return t("psKeinCodeReview");
+  const was = codeReview.ergebnis === "rot" ? codeReview.kritisch?.join("; ") : codeReview.grund;
+  return was ? `${codeReview.ergebnis}: ${was}` : codeReview.ergebnis;
+}
+
+/**
+ * Die Laeufe des Code-Reviews seit dem letzten Veroeffentlichen (Plan #2533 E9): die Eintraege in
+ * `codeReviewLaeufe`, deren `basis` der heutige `origin/<mainBranch>` ist. Ein entfallener Lauf ist
+ * keiner und zaehlt nur unter `entfallen`.
+ */
+function codeReviewLaeufe(status, basisCommit) {
+  const alle = (Array.isArray(status.codeReviewLaeufe) ? status.codeReviewLaeufe : []).filter((l) => basisCommit && l?.basis === basisCommit);
+  const gelaufen = alle.filter((l) => l.ergebnis !== "entfallen");
+  const summe = (feld) => gelaufen.reduce((n, l) => n + (Number.isFinite(l[feld]) ? l[feld] : 0), 0);
+  return {
+    anzahl: gelaufen.length,
+    je: gelaufen.map((l) => ({ commit: l.commit ?? null, pruefer: l.pruefer ?? null, autoren: l.autoren ?? [], funde: l.funde ?? {}, ergebnis: l.ergebnis ?? null })),
+    funde: Object.fromEntries(FUND_STUFEN.map((stufe) => [stufe, gelaufen.reduce((n, l) => n + (l.funde?.[stufe] ?? 0), 0)])),
+    dauerMs: summe("dauerMs"),
+    kostenUsd: Math.round(summe("kostenUsd") * 100) / 100,
+    kostenNichtGemessen: gelaufen.filter((l) => typeof l.kostenUsd !== "number").length,
+    entfallen: alle.length - gelaufen.length,
+  };
+}
+
+/** Ein Text mit Zahl: `eins` fuer genau eins, sonst `mehr` mit `{n}`. */
+const mitZahl = (n, eins, mehr) => (n === 1 ? t(eins) : t(mehr, { n }));
+
+/** Die Zeile des Berichts zum Veroeffentlichen (Plan #2533 E9; Fachplan #2329, Kriterien 5 und 9). */
+function codeReviewZeile(cr, laeufe) {
+  if (laeufe.anzahl === 0) return cr.ergebnis === "entfallen" ? t("crZeileEntfallen", { grund: cr.grund }) : t("crZeileKeiner");
+  const n = laeufe.kostenNichtGemessen;
+  const kosten = [
+    n < laeufe.anzahl ? t("crKosten", { usd: laeufe.kostenUsd.toFixed(2) }) : null,
+    n > 0 ? mitZahl(n, "crKostenOffenEins", "crKostenOffen") : null,
+  ].filter(Boolean).join(", ");
+  return t("crZeile", {
+    anzahl: mitZahl(laeufe.anzahl, "crLaufEins", "crLaeufe"),
+    je: laeufe.je.map((l) => t("crJe", { pruefer: l.pruefer ?? "?", autoren: l.autoren.join(", ") || "?" })).join("; "),
+    kritisch: laeufe.funde.KRITISCH, wichtig: laeufe.funde.WICHTIG, hinweis: laeufe.funde.HINWEIS,
+    sekunden: Math.round(laeufe.dauerMs / 1000), kosten,
+  });
+}
+
+/**
+ * Das Feld `codeReview` von `publish-state` und `code-review-state` (Issue #2541, Plan #2533 E9, E10,
+ * E13): das Ergebnis fuer `commit` nur, wenn das der Statusdatei diesem Commit gilt, wie bei der
+ * Sicherheitspruefung; `entfallen`, solange die Strenge das Code-Review ausschaltet, sonst nie. Dazu
+ * die Funde KRITISCH, die Laeufe seit dem letzten Veroeffentlichen und die Zeile des Berichts.
+ */
+export function codeReviewFeld({ status, commit, config, basisCommit }) {
+  const s = status.codeReview?.commit === commit ? status.codeReview : null;
+  const vorgaben = strengeVorgaben(config ?? {});
+  const entfaellt = vorgaben.codeReview === "aus";
+  const gilt = s && (s.ergebnis !== "entfallen" || entfaellt);
+  let cr = { ergebnis: null, commit, grund: t("psKeinCodeReview"), befunde: [], pruefer: null };
+  if (gilt) {
+    cr = { ergebnis: s.ergebnis, commit, grund: s.grund ?? null, befunde: s.befunde ?? [], pruefer: s.pruefer ?? null, ...(s.strenge ? { strenge: s.strenge } : {}) };
+  } else if (entfaellt) {
+    // Schaltet die Strenge das Code-Review aus, laeuft keines, auch ohne Eintrag fuer diesen Commit (E8).
+    cr = { ...cr, ergebnis: "entfallen", strenge: vorgaben.strenge };
+  }
+  if (cr.ergebnis === "entfallen") cr.grund = t("crEntfallen", { strenge: cr.strenge ?? "?" });
+  cr.kritisch = gilt ? kritischeFunde(s) : [];
+  cr.laeufe = codeReviewLaeufe(status, basisCommit);
+  cr.zeile = codeReviewZeile(cr, cr.laeufe);
+  return cr;
+}
+
+/**
+ * Das Sicherheitsurteil der Statusdatei fuer `commit`, oder `null`. Ein `entfallen` gilt nur, solange
+ * die Strenge die Pruefung weiter vor die Auslieferung legt, wie in der Vorbereitung (Issue #2534).
+ */
+function sicherheitFuer(status, commit, config) {
+  const s = status.sicherheit;
+  if (s?.commit !== commit) return null;
+  if (s.ergebnis === "entfallen" && strengeVorgaben(config ?? {}).sicherheit !== "vor-auslieferung") return null;
+  return { ergebnis: s.ergebnis, ursache: s.ursache ?? null, befunde: s.befunde ?? [], ...(s.strenge ? { strenge: s.strenge } : {}) };
+}
+
 // Der Satz fuer den PO zu den Ergebnissen ohne eigene Unterscheidung (Issue #2300).
 const PO_ERGEBNIS = Object.freeze({ konflikt: "poKonflikt", unvollstaendig: "poUnvollstaendig", "nicht-geprueft": "poNichtGeprueft" });
 
-/** Was dem PO zu einem Ergebnis gesagt wird; `null`, wenn nichts anhaelt. Ein Rot haengt an der Reparatur, wie in der Pruefung je Karte. */
-function poAusgang({ ergebnis, handgriff, reparatur, reparaturAngehalten, sicherheit }) {
-  if (ergebnis === "gruen") return sicherheit?.ergebnis === "gruen" ? null : { satz: "poSicherheit", aussage: "poDuEntscheidest", handlung: "poSicherheitHandlung" };
+/**
+ * Die Frage nach dem ausdruecklichen Wort, wenn Sicherheitspruefung oder Code-Review nicht gruen
+ * sind; sind es beide nicht, eine gemeinsame (Issue #2541, Plan #2533 E10). Sonst `null`.
+ */
+function wortAusgang({ sicherheit, codeReview }) {
+  const ohneSicherheit = !SICHERHEIT_FREI.includes(sicherheit?.ergebnis);
+  const ohneReview = !CODE_REVIEW_FREI.includes(codeReview?.ergebnis);
+  if (!ohneSicherheit && !ohneReview) return null;
+  let satz = "poSicherheitCodeReview";
+  if (!ohneReview) satz = "poSicherheit";
+  else if (!ohneSicherheit) satz = "poCodeReview";
+  return { satz, aussage: "poDuEntscheidest", handlung: "poSicherheitHandlung" };
+}
+
+/**
+ * Was dem PO zu einem Ergebnis gesagt wird; `null`, wenn nichts anhaelt. Ein Rot haengt an der
+ * Reparatur, wie in der Pruefung je Karte; ein Rot allein durch das Code-Review entscheidet der
+ * Mensch wie einen gruenen Stand ohne gruenes Code-Review, auch nach drei Nachpruefungen (E10).
+ */
+function poAusgang({ ergebnis, handgriff, reparatur, reparaturAngehalten, sicherheit, codeReview, nurCodeReview }) {
+  if (ergebnis === "gruen" || (nurCodeReview && !handgriff)) return wortAusgang({ sicherheit, codeReview });
   if (ergebnis === "nicht-lesbar") return { satz: "poNichtLesbar", aussage: SUPPORT, handlung: "poNichtLesbarHandlung" };
   if (ergebnis !== "rot" && !Object.hasOwn(PO_ERGEBNIS, ergebnis)) return null;
   if (handgriff) return { satz: "poUmgebung", aussage: SUPPORT };
@@ -641,16 +782,20 @@ function standMeldung(stand) {
  */
 async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, commit, fremde, basis, mainBranch, u }) {
   const pruefung = status.pruefung;
-  const sicherheit = status.sicherheit?.commit === commit
-    ? { ergebnis: status.sicherheit.ergebnis, ursache: status.sicherheit.ursache ?? null, befunde: status.sicherheit.befunde ?? [] }
-    : null;
-  const kopf = { commit, karten: pruefung.karten ?? [], adresse: pruefung.adresse ?? null, sicherheit, handgriff: pruefung.handgriff ?? null };
+  const sicherheit = sicherheitFuer(status, commit, config);
+  const codeReview = codeReviewFeld({ status, commit, config, basisCommit: gitOk(repoRoot, ["rev-parse", basis]) });
+  const kopf = { commit, karten: pruefung.karten ?? [], adresse: pruefung.adresse ?? null, sicherheit, codeReview, handgriff: pruefung.handgriff ?? null };
   if (pruefung.ergebnis === "konflikt" || pruefung.konflikt?.length) {
     const konflikte = (pruefung.konflikt ?? []).map(({ zweig, commit, dateien }) => {
       const liste = (dateien ?? []).join(", ");
       return commit ? t("psKonfliktCommit", { commit, dateien: liste }) : t("psKonflikt", { zweig, dateien: liste });
     });
     return ["konflikt", { ...kopf, ursache: [pruefung.ursache, ...konflikte].filter(Boolean).join("; ") }];
+  }
+  // Der Abbruch gilt vor fremden Zweigen und vor dem Build-Dienst, der den Lauf noch anders melden kann (Plan #2503, E8).
+  if (pruefung.ergebnis === "abgebrochen") {
+    const { ergebnis, ursache } = urteilLokal({ repoRoot, teil, pruefung, u });
+    return [ergebnis, { ...kopf, ursache }];
   }
   if (pruefung.ergebnis === "nicht-geprueft" && !pruefung.gepusht) {
     return ["nicht-geprueft", { ...kopf, ursache: pruefung.ursache ?? t("psKeinePruefung") }];
@@ -670,6 +815,7 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
     handgriff: urteil.ergebnis === "nicht-lesbar" ? null : kopf.handgriff,
     reparatur: urteil.ergebnis === "rot" ? pruefung.reparatur : null,
     reparaturAngehalten: urteil.ergebnis === "rot" ? pruefung.reparaturAngehalten : null,
+    nurCodeReview: urteil.ergebnis === "rot" && urteil.rot?.length === 1 && urteil.rot[0] === teil.CODE_REVIEW_PRUEFUNG,
   }];
 }
 
@@ -695,6 +841,13 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
  * `eigeneOffen`, `ungeprueft`, `ohneKarte`, `juengsterCommit` und `juengsterCommitZeit` beschreiben die eigenen
  * unveroeffentlichten Commits; `null` (`ohneKarte`: leer), wenn der Aufruf vor dem Lesen endete.
  *
+ * `ungeprueftOhneKarte` (Issue #2514, Plan #2503, E12, E13) nennt jeden ungeprueften Commit ohne
+ * `(Issue #N)` als `{ commit, betreff }`: die eigenen, die der gepruefte Commit nicht enthaelt, die
+ * der fremden Pruefzweige und die auf `origin/<mainBranch>`, die er nicht enthaelt. Sind alle
+ * ungeprueften Commits ohne Karte, traegt ein `nicht-geprueft` oder `unvollstaendig` dazu
+ * `grund: "ohne-karte"`, sonst ist `grund` `null`. `abbruch` ist der Abbruchstand aus der
+ * Statusdatei, unveraendert, `null` ohne ihn (E11).
+ *
  * `teil` ist der Pro-Teil `card-check`, `kit` der Runner fuer den Kit-Stand (oder `null`);
  * `umgebung` ersetzt ausserdem Code-Host, Uhr, Lebenspruefung, Rechner und Umgebungsvariablen fuer Tests.
  */
@@ -711,16 +864,18 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
   const zweig = teil.eigenerPruefzweig(config, u.rechner ? { rechner: u.rechner } : {});
   const anzeige = u.nurStatus ? { status: teil.statusLesen(repoRoot), lauf: teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }) } : {};
   let abrufGescheitert = false;
-  let offen = { eigeneOffen: null, ungeprueft: null, ohneKarte: [], juengsterCommit: null, juengsterCommitZeit: null };
+  let offen = { eigeneOffen: null, ungeprueft: null, ohneKarte: [], ungeprueftOhneKarte: [], juengsterCommit: null, juengsterCommitZeit: null };
+  let abbruch = anzeige.status?.abbruch ?? null;
   const melden = (ergebnis, felder = {}) => {
     const stand = {
-      ok: true, ergebnis, commit: null, zweig, karten: [], jobs: [], adresse: null, sicherheit: null, kitStand, handgriff: null, ursache: null,
-      abrufGescheitert, ...offen, ...anzeige, ...felder,
+      ok: true, ergebnis, commit: null, zweig, karten: [], jobs: [], adresse: null, sicherheit: null, codeReview: null, kitStand, handgriff: null, ursache: null,
+      grund: null, abrufGescheitert, ...offen, abbruch, ...anzeige, ...felder,
     };
     stand.naechsterSchritt = naechsterSchritt({ ...stand, mainBranch, kommando });
     stand.meldung = standMeldung(stand);
     delete stand.reparatur;
     delete stand.reparaturAngehalten;
+    delete stand.nurCodeReview;
     return stand;
   };
 
@@ -741,18 +896,41 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
   if (eigeneOffen.length === 0 && fremde.length === 0) return melden("nichts", { ursache: t("psNichts", { haupt: mainBranch }) });
 
   const status = anzeige.status ?? teil.statusLesen(repoRoot);
+  abbruch = status.abbruch ?? null;
   const pruefung = status.pruefung ?? null;
   const commit = commitDa(repoRoot, pruefung?.commit) ? pruefung.commit : null;
   const eigeneFehlen = commit ? fehlendePatches(repoRoot, teil, commit, mainBranch) : eigeneOffen;
   offen.ungeprueft = eigeneFehlen.length;
+  const { ohneKarte: ungeprueftOhneKarte, grund } = ungeprueftOhneKarteErmitteln({ repoRoot, teil, commit, eigeneFehlen, fremde, basis });
+  offen.ungeprueftOhneKarte = ungeprueftOhneKarte;
   if (eigeneFehlen.length > 0) {
     const lauf = teil.pruefungLaeuft(repoRoot, { lebt: u.lebt });
     if (lauf.laeuft) return melden("laeuft", { commit, karten, ursache: t("psNachlauf", { pid: lauf.pid, commits: commitListe(eigeneFehlen) }) });
-    return melden("nicht-geprueft", { commit, karten, ursache: t("psUngeprueft", { commits: commitListe(eigeneFehlen) }) });
+    return melden("nicht-geprueft", { commit, karten, grund, ursache: t("psUngeprueft", { commits: commitListe(eigeneFehlen) }) });
   }
 
   const [ergebnis, felder] = await geprueftenCommitBeurteilen({ repoRoot, config, teil, status, commit, fremde, basis, mainBranch, u });
-  return melden(ergebnis, felder);
+  return melden(ergebnis, GRUND_ERGEBNISSE.includes(ergebnis) ? { ...felder, grund } : felder);
+}
+
+// Die Ergebnisse, an denen eine wartende Aenderung ohne Karte als `grund` steht (E12).
+const GRUND_ERGEBNISSE = Object.freeze(["nicht-geprueft", "unvollstaendig"]);
+
+/**
+ * Die ungeprueften Commits ohne Karte (E12, E13): aus `eigeneFehlen`, den fremden Pruefzweigen und
+ * `basis`, jeweils was der gepruefte `commit` nicht enthaelt (ohne ihn: was `basis` nicht enthaelt).
+ * `grund` ist `"ohne-karte"`, wenn es ungepruefte Commits gibt und keiner eine Karte nennt.
+ */
+function ungeprueftOhneKarteErmitteln({ repoRoot, teil, commit, eigeneFehlen, fremde, basis }) {
+  const oben = commit ?? basis;
+  const alle = new Map();
+  for (const c of [
+    ...eigeneFehlen,
+    ...fremde.flatMap((ref) => fehlendePatches(repoRoot, teil, oben, ref)),
+    ...(commit ? fehlendePatches(repoRoot, teil, commit, basis) : []),
+  ]) if (!alle.has(c.commit)) alle.set(c.commit, c);
+  const ohneKarte = [...alle.values()].filter(({ betreff }) => teil.karteAusBetreff(betreff) === null);
+  return { ohneKarte, grund: alle.size > 0 && ohneKarte.length === alle.size ? "ohne-karte" : null };
 }
 
 /**
@@ -764,7 +942,7 @@ async function veroeffentlichungsStandAufruf(repoRoot) {
   const teil = await kartenpruefungLaden(repoRoot);
   if (!teil) {
     return {
-      ok: true, ergebnis: null, commit: null, zweig: null, karten: [], jobs: [], adresse: null, sicherheit: null, kitStand: null, handgriff: null,
+      ok: true, ergebnis: null, commit: null, zweig: null, karten: [], jobs: [], adresse: null, sicherheit: null, codeReview: null, kitStand: null, handgriff: null,
       ursache: null, naechsterSchritt: t("poCommunity"), meldung: null,
     };
   }
@@ -772,6 +950,24 @@ async function veroeffentlichungsStandAufruf(repoRoot) {
   const stand = await veroeffentlichungsStand({ repoRoot, config: configVonPlatte(repoRoot) ?? {}, teil, kit: runner });
   if (stand.kitStand?.zeile) process.stdout.write(`${stand.kitStand.zeile}\n`);
   return stand;
+}
+
+/**
+ * Der Aufruf `code-review-state --commit <sha>` (Issue #2541, Plan #2533 E13): das Feld `codeReview`
+ * wie in `publish-state` fuer den Stand, den der volle Weg von `push main` veroeffentlicht (Pro ohne
+ * Build-Dienst, `/push-main full`). Liest nur die Statusdatei und `origin/<mainBranch>`, ohne Abruf.
+ * In Community `codeReview: null`.
+ */
+async function codeReviewStandAufruf(repoRoot, cliArgs) {
+  const angabe = flagWert(cliArgs, "--commit");
+  if (!angabe) throw new Error(t("crOhneCommit"));
+  const teil = await kartenpruefungLaden(repoRoot);
+  if (!teil) return { ok: true, codeReview: null };
+  const config = configVonPlatte(repoRoot) ?? {};
+  const commit = gitOk(repoRoot, ["rev-parse", "--verify", `${angabe}^{commit}`]);
+  const basis = gitIm(repoRoot, ["rev-parse", "--verify", "-q", `origin/${config.mainBranch || "main"}`]);
+  const basisCommit = basis.status === 0 ? basis.stdout.trim() : null;
+  return { ok: true, codeReview: codeReviewFeld({ status: teil.statusLesen(repoRoot), commit, config, basisCommit }) };
 }
 
 /**
@@ -796,6 +992,17 @@ async function pruefstandAufruf(cliArgs) {
     const stand = { ergebnis: "nicht-geprueft", zweig: teil.eigenerPruefzweig(config), ursache: err.message, statusUnlesbar: true };
     return { ok: true, ...teil.pruefanzeigeBauen({ stand, status: {}, lauf: { laeuft: false }, jetzt }) };
   }
+}
+
+/**
+ * Der Aufruf `pacer-state` (Issue #2444, Plan #2427, E9): die Zeile des Taktgebers zu Sitzungsbeginn
+ * aus `sitzungszeile` des Pro-Teils `pacer`. Ohne den Teil `{ ok: true, zeile: null }`.
+ */
+async function taktgeberZeileAufruf() {
+  const repoRoot = repoWurzel();
+  const pro = await import(new URL("./board/pro.mjs", import.meta.url).href).catch(() => null);
+  const teil = pro ? await pro.proLaden("pacer", undefined, repoRoot) : null;
+  return { ok: true, zeile: teil ? teil.sitzungszeile(repoRoot) : null };
 }
 
 function statusLesbar(teil, repoRoot) {
@@ -886,7 +1093,9 @@ async function fuehreAus(kommando, cliArgs) {
   if (kommando === "clean-check-branch") return pruefzweigBereinigen(repoWurzel());
   if (kommando === "attempt") return anlaufFesthalten(repoWurzel(), cliArgs);
   if (kommando === "publish-state") return veroeffentlichungsStandAufruf(repoWurzel());
+  if (kommando === "code-review-state") return codeReviewStandAufruf(repoWurzel(), cliArgs);
   if (kommando === "card-check-state") return pruefstandAufruf(cliArgs);
+  if (kommando === "pacer-state") return taktgeberZeileAufruf();
   throw new Error(t("unbekannt", { kommando }));
 }
 
@@ -936,10 +1145,18 @@ function hilfe() {
   publish-state                                         The checked state for push main (Pro):
                                                         fetches, then JSON with ergebnis,
                                                         commit, zweig, karten, jobs, adresse,
-                                                        sicherheit, kitStand, handgriff,
-                                                        ursache, naechsterSchritt, meldung (text
-                                                        for the PO if nothing is published);
-                                                        checks and starts nothing itself
+                                                        sicherheit, codeReview, kitStand,
+                                                        handgriff, ursache, naechsterSchritt,
+                                                        meldung (text for the PO if nothing is
+                                                        published); checks and starts nothing
+                                                        itself
+  code-review-state --commit <sha>                      The code review for <sha> (Pro), for the
+                                                        full way of push main: JSON with the
+                                                        field codeReview as in publish-state:
+                                                        result, reason, critical findings, the
+                                                        runs since the last publication and the
+                                                        line for the report; reads the status
+                                                        file, no fetch; without Pro null
   card-check-state [--fetch]                            The state of the card check for session
                                                         line and desktop app (Pro): JSON with
                                                         zustand, ergebnis, stand, karten,
@@ -949,6 +1166,9 @@ function hilfe() {
                                                         file, --fetch also fetches origin unless
                                                         a check holds the lock; without Pro
                                                         zustand: null and no git call
+  pacer-state                                           The pacer's line at session start (Pro):
+                                                        JSON with zeile (daily limit reached,
+                                                        failed cards) or null; without Pro null
   in <path> -- <command> [arguments]                    Starts <command> with <path> as
                                                         working directory, without a shell; output
                                                         and exit code of the command pass through

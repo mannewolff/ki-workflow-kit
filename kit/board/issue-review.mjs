@@ -2,8 +2,8 @@
 /**
  * board/issue-review.mjs — Issue-Review-Achse des Board-Werkzeugs (Issue #1221, Plan #1199, E17):
  * Reviewer-Auswahl, Pruefstufen, Verfuegbarkeit mit Probelauf und die Befehle
- * `issue-review reviewers | roles | matrix | check | review-brief | start | security-result |
- * review-result`.
+ * `issue-review reviewers | code-reviewer | roles | matrix | check | review-brief | start |
+ * security-result | review-result`.
  *
  * Community und Pro pruefen gleich: mehrere Modelle mit Paarungen und Pruefstufen (Issue #2013,
  * Plan #2008 A4); kein Befehl dieser Achse fragt nach der Ausgabe.
@@ -188,6 +188,7 @@ function validateReviewers(reviewers) {
     if (r.kind === "command" && !r.command) fail(t("reviewerFeldFehlt", { wo, name: r.name, feld: "command" }));
     if (r.lesegrenze !== undefined && r.kind !== "command") fail(t("lesegrenzeNurCommand", { wo, name: r.name }));
     if (r.lesegrenze !== undefined && typeof r.lesegrenze !== "string") fail(t("lesegrenzeKeinText", { wo, name: r.name }));
+    if (r.family !== undefined && typeof r.family !== "string") fail(t("familieKeinText", { wo, name: r.name }));
   });
   return reviewers;
 }
@@ -281,6 +282,70 @@ function issueReviewConfig(config = loadConfig()) {
   };
 }
 
+
+// ============================================================
+// Pruefer anderer Modellfamilie (Issue #2538, Plan #2533 E2)
+// ============================================================
+//
+// Ein Modell derselben Familie teilt die blinden Flecken des Autors. Das selbsttaetige
+// Code-Review vergleicht darum Familien, nicht Namen wie `aufloesenAutor`. Bekannte Namen ordnet
+// `modellFamilie` zu; `reviewFamily` und das Feld `family` eines Eintrags uebersteuern das, und
+// ein unbekannter Name ist seine eigene Familie.
+
+/** Die Familie eines Modellnamens, kleingeschrieben; `null` ohne Namen. */
+export function modellFamilie(modell) {
+  const name = typeof modell === "string" ? modell.trim().toLowerCase() : "";
+  if (name === "") return null;
+  if (name.startsWith("claude") || ["opus", "sonnet", "fable", "haiku"].some((n) => name.includes(n))) return "claude";
+  if (name.startsWith("gpt") || name === "codex") return "openai";
+  return name;
+}
+
+const familieAus = (wert) => (typeof wert === "string" && wert.trim() !== "" ? wert.trim().toLowerCase() : null);
+
+/** Die Familie des eingestellten Pruefers: `reviewFamily`, sonst `reviewModel`, sonst das erste Wort von `reviewCommand`. */
+export function prueferFamilie(config) {
+  return familieAus(config.reviewFamily)
+    ?? modellFamilie(config.reviewModel)
+    ?? modellFamilie(typeof config.reviewCommand === "string" ? woerter(config.reviewCommand)[0] : undefined);
+}
+
+/** Die Familie eines Eintrags von `issueReview.reviewers`: `family`, sonst `model`, sonst `name`. */
+export function eintragFamilie(eintrag) {
+  return familieAus(eintrag.family) ?? modellFamilie(eintrag.model ?? eintrag.name);
+}
+
+/** Der eingestellte Pruefer als Eintrag, `null` ohne `reviewCommand` und `reviewModel`. */
+function eingestellterPruefer(config) {
+  const familie = prueferFamilie(config);
+  if (config.reviewCommand) {
+    return { name: "reviewCommand", kind: "command", command: config.reviewCommand, lesegrenze: config.reviewLesegrenze, familie };
+  }
+  if (config.reviewModel) return { name: "reviewModel", kind: "claude", model: config.reviewModel, familie };
+  return null;
+}
+
+/**
+ * `issue-review code-reviewer --authors <liste>`: der Pruefer des selbsttaetigen Code-Reviews.
+ * `--authors` nennt die Autor-Modelle der gelesenen Karten, durch Komma getrennt; leer heisst,
+ * keines ist bestimmbar. Der eingestellte Pruefer liest, wenn seine Familie keiner Autorfamilie
+ * entspricht, sonst der erste Eintrag der Art `command` mit anderer Familie; gibt es keinen, ist
+ * das Ergebnis `{ ausfall, grund }`. Ein Ausfall ist eine Antwort, kein Aufruffehler.
+ */
+export function issueReviewCodeReviewer(args, config = loadConfig()) {
+  if (args.authors === undefined) throw new BoardError(t("optionFehlt", { name: "authors" }));
+  const liste = typeof args.authors === "string" ? args.authors.split(",") : [];
+  const autoren = [...new Set(liste.map(modellFamilie).filter(Boolean))];
+  const fremd = (familie) => familie !== null && !autoren.includes(familie);
+  const eingestellt = eingestellterPruefer(config);
+  if (eingestellt && (autoren.length === 0 || fremd(eingestellt.familie))) return { reviewer: eingestellt };
+  const ersatz = issueReviewConfig(config).reviewers
+    .filter((r) => r.kind === "command")
+    .map((r) => ({ ...r, familie: eintragFamilie(r) }))
+    .find((r) => fremd(r.familie));
+  if (ersatz) return { reviewer: ersatz };
+  return { ausfall: true, grund: t("keinFremderPruefer", { familien: autoren.join(", ") || "?" }) };
+}
 
 // ============================================================
 // Lesegrenze fremder Pruefer (Issue #1381, Plan #1375, A5, A6)
@@ -787,7 +852,7 @@ export async function issueReviewPruefauftrag(args, { config = loadConfig(), boa
   const teile = [];
   for (const name of rollen) {
     const eigen = materialAmEnde ? rahmen[name].replace(MATERIAL_ABSCHNITT, "") : rahmen[name];
-    const teil = auftragDerRolle(name, eigen, werte, lies);
+    const teil = auftragDerRolle(name, eigen, werte, lies, quellRef);
     if (teil.offen) return { ok: false, fehler: "platzhalter-offen", rolle: name, platzhalter: teil.offen };
     teile.push(rollen.length === 1 ? teil.auftrag : `--- ROLLE ${name} ---\n${mitZeilenende(teil.auftrag)}`);
   }
@@ -1014,11 +1079,13 @@ async function auftragWerte({ config, board, id, material, lies, blobQuellen: qu
 }
 
 /** Der montierte Auftrag einer Rolle, `{ auftrag }` oder `{ offen }`. */
-function auftragDerRolle(rolle, rahmen, werte, lies) {
+function auftragDerRolle(rolle, rahmen, werte, lies, quellRef) {
   const { text, offen } = montiere(rahmen, werte);
   if (offen) return { offen };
-  // Die lokale Pruefung kann ein Pruefer ohne Ausfuehrungsrecht nicht selbst erzeugen (E7).
-  const summary = rolle === "code-review" ? lies(join(configWurzel(), CHECKS_SUMMARY)) : null;
+  // Die lokale Pruefung kann ein Pruefer ohne Ausfuehrungsrecht nicht selbst erzeugen (E7). Sie
+  // gilt dem Stand der Hauptkopie; mit `--source-ref` wird ein anderer Stand geprueft, und sie
+  // bleibt weg (Issue #2538, Plan #2533 E5).
+  const summary = rolle === "code-review" && !quellRef ? lies(join(configWurzel(), CHECKS_SUMMARY)) : null;
   return { auftrag: summary === null ? text : `${mitZeilenende(text)}--- LOKALE PRUEFUNG ---\n${mitZeilenende(summary)}` };
 }
 
@@ -1138,6 +1205,14 @@ export async function dispatchIssueReview(command, args, hilfe) {
     case "review-brief": return antwortMitExit(() => issueReviewPruefauftrag(args));
     case "start": return antwortMitExit(() => issueReviewStart(args));
     case "reviewers": return out(issueReviewReviewers(args));
+    // Der Pruefer des selbsttaetigen Code-Reviews (Issue #2538, Plan #2533 E2).
+    case "code-reviewer":
+      try {
+        return out(issueReviewCodeReviewer(args));
+      } catch (err) {
+        if (err instanceof BoardError) return fail(err.message);
+        throw err;
+      }
     case "check": return out(issueReviewCheck(args));
     case "matrix": return out(issueReviewMatrix());
     // Die Auswertung der Sicherheitspruefung vor dem Push (Issue #1992, Plan #1988 E6, E7).
@@ -1148,7 +1223,7 @@ export async function dispatchIssueReview(command, args, hilfe) {
     // Die Auswertung des nachgeholten Reviews nach einem Hotfix (Issue #2055, Plan #2038 E3).
     case "review-result": {
       const { reviewResult } = await import("./sicherheit.mjs");
-      return antwortMitExit(() => ({ ok: true, ...reviewResult(args) }));
+      return antwortMitExit(() => ({ ok: true, ...reviewResult(args, { config: loadConfig() }) }));
     }
     case "roles":
       // Den BoardError der Pruefzahl aus dem Lauf macht erst der Befehl zu fail (A8).

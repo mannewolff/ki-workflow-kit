@@ -41,6 +41,8 @@ import { join, dirname, relative, isAbsolute } from "node:path";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 
+import { mitEnglischenNamen } from "../board/config-namen.mjs";
+import { proVerfuegbar } from "../board/pro.mjs";
 import {
   ZUSTAND, BEFUNDE_PATH, BOARD_MAX_BUFFER, log, fail, ersteZeile, ladeConfigMitOverrides, laufArt,
 } from "./grundlagen.mjs";
@@ -96,6 +98,9 @@ const VORGABEN = Object.freeze({
   // Der Pro-Teil `card-check` fuer die Installation unter `repoRoot` (Issue #2155), `null` ohne ihn:
   // Mit ihm ist das Projekt Pro, und die Pruefung je Karte ersetzt Vorbereitung und Integrationslauf.
   kartenpruefungTeil: (pro, repoRoot) => pro.proLaden("card-check", undefined, repoRoot),
+  // Wirkt der Pro-Teil `pacer` fuer die Installation unter `repoRoot` (Issue #2442, Plan #2427, A10)?
+  // Synchron, weil der Abschluss eines Laufs synchron endet und danach der Prozess.
+  taktgeberVerfuegbar: (repoRoot) => proVerfuegbar("pacer", undefined, repoRoot),
 });
 const abh = { ...VORGABEN };
 
@@ -479,6 +484,35 @@ export function kartenpruefungStarten(repoRoot) {
   return false;
 }
 
+/** Steht `pacer.enabled` in der Config unter `repoRoot` auf `true`, mit deutschen Namen wie englischen? */
+function taktgeberEingeschaltet(repoRoot) {
+  const config = configVonPlatte(repoRoot);
+  return config !== null && mitEnglischenNamen(config).pacer?.enabled === true;
+}
+
+/**
+ * Stoesst nach dem Ende eines Laufs einen Durchgang des Taktgebers an (`--pacer --detach`, Issue
+ * #2442, Plan #2427, A8, Kriterium 14): Umsetzung, Kette, Prueflauf und Pruefung je Karte rufen das
+ * erst, wenn ihr Ergebnisstand seinen `abschluss` traegt — sonst saehe der Durchgang den eigenen Lauf
+ * noch als lebend (E8). Das Ende eines Durchgangs ruft es nicht. Ohne den Pro-Teil `pacer` (A10)
+ * oder mit abgeschaltetem Taktgeber ein stiller No-op. Gestartet wird die installierte Kopie unter
+ * `repoRoot` wie von `pacer.sh`, nicht ein fester Kit-Stand, der mit dem Lauf abgeraeumt wird.
+ * Rueckgabe: ob ein Durchgang angestossen wurde; ein Fehlschlag steht mit Grund im Protokoll und
+ * haelt nichts auf. `NIGHT_PACER_CMD` ersetzt den Start durch ein Shell-Kommando wie
+ * `NIGHT_KARTENPRUEFUNG_CMD` — allein fuer die Ablauftests.
+ */
+export function taktgeberStarten(repoRoot) {
+  if (!abh.taktgeberVerfuegbar(repoRoot) || !taktgeberEingeschaltet(repoRoot)) return false;
+  const ersatz = process.env.NIGHT_PACER_CMD;
+  const installiert = join(repoRoot, ".claude", "kit", "night.mjs");
+  const skript = existsSync(installiert) ? installiert : NIGHT_PFAD;
+  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [process.execPath, [skript, "--pacer", "--detach"]];
+  const res = gemeinsam.spawnSync(bin, argv, { cwd: repoRoot, stdio: "ignore" });
+  if (res.status === 0) return true;
+  log(t("taktgeberNichtGestartet", { fehler: res.error?.message ?? t("exit", { status: res.status }) }));
+  return false;
+}
+
 /**
  * Die offenen Punkte eines gruenen Stands: zuerst der Build-Dienst-Punkt (E17), dann die
  * uebergebenen, dahinter je Wackler dieses Laufs sein Punkt (Plan #1395, E14).
@@ -717,8 +751,12 @@ export function vorbereitungErgaenzen(repoRoot, felder) {
  * `--prepare` steht die Markierung „laeuft“ schon vor dem Start (A9) — ein `push main` direkt
  * danach sieht sie. Gibt pid, Log und Ort des Ergebnisses aus und kehrt sofort zurueck; die
  * aufrufende Session wartet nicht. Rueckgabe: der Exit-Code fuer diesen Prozess.
+ *
+ * Der Taktgeber (Issue #2440, Plan #2427, A4) startet so Prueflauf und Kette, mit `env` samt
+ * `KIT_PACER_RUN`; `skript` ersetzt fuer die Ablauftests den Einstieg, den der Prozess selbst faehrt.
  */
-export function losgeloestStarten(repoRoot, argv, { vorbereitung = false, melden = (zeile) => process.stdout.write(`${zeile}\n`) } = {}) {
+export function losgeloestStarten(repoRoot, argv, { vorbereitung = false, melden = (zeile) => process.stdout.write(`${zeile}\n`),
+  skript = process.argv[1], env = process.env } = {}) {
   // Wie der Stempel des Ergebnisstands: Datum und Uhrzeit ohne Doppelpunkte.
   const iso = gemeinsam.jetzt().toISOString();
   const log = `.claude/night-run-${iso.slice(0, 10)}-${iso.slice(11, 19).replaceAll(":", "")}.log`;
@@ -727,8 +765,8 @@ export function losgeloestStarten(repoRoot, argv, { vorbereitung = false, melden
   try {
     mkdirSync(join(repoRoot, ".claude"), { recursive: true });
     fd = openSync(join(repoRoot, ...log.split("/")), "a");
-    const kind = abh.spawn(process.execPath, [process.argv[1], ...argv.filter((a) => a !== "--detach")], {
-      cwd: repoRoot, detached: true, stdio: ["ignore", fd, fd], env: process.env,
+    const kind = abh.spawn(process.execPath, [skript, ...argv.filter((a) => a !== "--detach")], {
+      cwd: repoRoot, detached: true, stdio: ["ignore", fd, fd], env,
     });
     kind.unref();
     melden(t("losgeloestGestartet", { pid: kind.pid, log }));
@@ -1010,8 +1048,9 @@ export function kitStandErmitteln(repoRoot, mainBranch, laufart = null) {
 
 /**
  * Stellt den Stand bereit (A1): ein abgeloester Worktree auf `commit` mit einer installierten
- * Kopie, gebaut auf dem Weg des Menschen — `.claude/kit/`, `.claude/skills/` und `.claude/agents/` anlegen,
- * das `sync-blobs` DIESES Stands laufen lassen, die Regeltexte nach `.claude/` kopieren.
+ * Kopie, gebaut auf dem Weg des Menschen — `.claude/kit/`, `.claude/skills/`, `.claude/agents/` und das
+ * Kapitelverzeichnis `.claude/workflow/` (Issue #2411) anlegen, das `sync-blobs` DIESES Stands laufen
+ * lassen, die Regeltexte nach `.claude/` kopieren. Den Kern schreibt `sync-blobs` mit demselben Inhalt.
  * Ein zweiter Weg mit eigener Dateiliste liefe beim ersten neuen Werkzeug auseinander.
  *
  * Er raeumt nichts ab (Issue #1200): Liegengebliebene Staende derselben Laufart raeumt erst
@@ -1028,6 +1067,7 @@ export function kitStandBereitstellen(repoRoot, commit, laufart) {
     mkdirSync(join(pfad, ".claude", "kit"), { recursive: true });
     mkdirSync(join(pfad, ".claude", "skills"), { recursive: true });
     mkdirSync(join(pfad, ".claude", "agents"), { recursive: true });
+    mkdirSync(join(pfad, ".claude", "workflow"), { recursive: true });
     // KIT_ROOT ueberschrieben: Eine ererbte Variable liesse sync-blobs in den fremden Root schreiben.
     const res = gemeinsam.spawnSync(process.execPath, [join(pfad, "tools", "sync-blobs.mjs")], {
       cwd: pfad, encoding: "utf-8", env: { ...process.env, KIT_ROOT: pfad },
@@ -1050,16 +1090,17 @@ export function kitStandBereitstellen(repoRoot, commit, laufart) {
 
 /**
  * Setzt den Stand in einen Baum ein, in dem Sitzungen laufen (A3): `.claude/kit/*`,
- * `.claude/skills/*`, `.claude/agents/*` und `.claude/CLAUDE-*.md` des Stands. Es wird nur
+ * `.claude/skills/*`, `.claude/agents/*`, die Kapitel `.claude/workflow/*` und `.claude/CLAUDE-*.md` des Stands. Es wird nur
  * ueberschrieben, nichts geloescht — was `sync-blobs` nicht schreibt, gehoert nicht zum Stand
  * und bleibt. Danach die Markierung `{ commit, pfad, pid, seit }` (A4). Ein Stand ohne
- * `.claude/agents/` (vor Issue #1377 bereitgestellt) setzt keine Agenten ein.
+ * `.claude/agents/` (vor Issue #1377 bereitgestellt) setzt keine Agenten ein, einer ohne
+ * `.claude/workflow/` (vor Issue #2411) keine Kapitel.
  */
 export function kitStandEinsetzen(stand, baum) {
   const quelle = join(stand.pfad, ".claude");
   const ziel = join(baum, ".claude");
-  for (const teil of ["kit", "skills", "agents"]) {
-    if (teil === "agents" && !existsSync(join(quelle, teil))) continue;
+  for (const teil of ["kit", "skills", "agents", "workflow"]) {
+    if ((teil === "agents" || teil === "workflow") && !existsSync(join(quelle, teil))) continue;
     cpSync(join(quelle, teil), join(ziel, teil), { recursive: true, force: true });
   }
   for (const name of readdirSync(quelle).filter((n) => /^CLAUDE-.*\.md$/.test(n))) {
@@ -1158,6 +1199,25 @@ export function kitStandZeile(kitStand) {
 }
 
 /**
+ * Fuehrt das Kind aus dem Stand eine eigene Prozessgruppe (Issue #2513, Plan #2503, E5)? Nur fuer
+ * die Pruefung je Karte: Ihr Kind haelt die Sperre, seine PID steht in der Statusdatei, und ein
+ * Abbruch an dieser PID muss die ganze Gruppe treffen. Jede andere Laufart bleibt in der Gruppe
+ * ihres Aufrufers — der Reparaturlauf etwa in der Gruppe der Pruefung, die ihn startet.
+ */
+export function standKindEigeneGruppe(laufart) {
+  return laufart === "card-check";
+}
+
+/** Ein Signal an die Prozessgruppe `pid`; eine Gruppe, die schon fort ist, wird uebergangen. */
+function gruppeSignal(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // schon beendet
+  }
+}
+
+/**
  * Der Stand-Schritt in main() (A2): ermitteln, bereitstellen, den Runner des Stands als Kind
  * starten und dessen Exit-Code zurueckgeben. `null` heisst, dieser Prozess arbeitet selbst —
  * als Kind (dann ist der Stand gesetzt) oder ohne Stand. Fehler brechen ab (E2).
@@ -1181,13 +1241,15 @@ export async function kitStandSchritt(args, argv) {
     fail(t("nichtBereitgestellt", { fehler: err.message }), "umgebung");
   }
   process.stdout.write(`${t("laufArbeitetMit", { zeile: kitStandZeile(stand), pfad })}\n`);
+  const eigeneGruppe = standKindEigeneGruppe(laufArt(args));
   return await new Promise((fertig) => {
     const kind = abh.spawn(process.execPath, [join(pfad, ".claude", "kit", "night.mjs"), ...argv], {
-      cwd: repoRoot, stdio: "inherit",
+      cwd: repoRoot, stdio: "inherit", detached: eigeneGruppe,
       env: { ...process.env, KIT_STAND: stand.commit, KIT_STAND_PFAD: pfad },
     });
+    // Mit eigener Gruppe erreicht ein Signal an diesen Prozess, etwa Ctrl-C, die ganze Gruppe des Kinds.
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-      process.on(signal, () => kind.kill(signal));
+      process.on(signal, () => (eigeneGruppe ? gruppeSignal(kind.pid, signal) : kind.kill(signal)));
     }
     kind.on("error", (err) => {
       process.stderr.write(`${t("runnerNichtGestartet", { fehler: err.message })}\n`);

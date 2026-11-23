@@ -7,6 +7,11 @@ user-invocable: true
 
 # Kontext
 
+Kapitel interaktiv: keine
+Kapitel unbeaufsichtigt: keine
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md`, hier über `projectDocs` (Schritt 4), und kein Kapitel. Die erste Ausgabe ist die Zeile `Geladen: Kern`.
+
 Session-Start: Vault laden, Projektstand holen, kurzen Überblick geben. Werkzeug neben dem Prozess — nützlich zu Beginn jeder Session, aber der Prozess läuft auch ohne.
 
 ## Vorbedingung: Config-Modus bestimmen
@@ -143,7 +148,7 @@ Je Eintrag steht eine eigene Zeile unter der Kopfzeile, sonst nichts dazu:
 
 Leere Listen bleiben still. `veraltet: true` ergänzt eine Zeile `Produktionsstand nicht frisch geholt`. Exit ungleich 0 bleibt still, kein Fehler: Die Ausnahme der unbekannten Achse aus Schritt 3 gilt auch für die Achse `release`.
 
-**Karte eines Hotfix ohne Board (E10).** Für jeden Hotfix in `ohneKarte` legt der Schritt die Karte an, sobald das Board erreichbar ist — erreichbar heißt, `issue epics` aus Schritt 5 oder ein anderer Board-Aufruf dieser Sitzung hat ohne Netzfehler geantwortet; sonst bleibt es bei der Zeile oben, und der nächste Session-Start versucht es wieder. Der Inhalt kommt allein aus dem Eintrag: `fehler` (der Fehler in einem Satz), `fixCommit` und `nachzuholen`. Datei `<tmpdir>/hotfix-<version>.md` nach der Transportregel (`CLAUDE-workflow.md`, „Lange Texte ans Board") stückweise per Shell anlegen:
+**Karte eines Hotfix ohne Board (E10).** Für jeden Hotfix in `ohneKarte` legt der Schritt die Karte an, sobald das Board erreichbar ist — erreichbar heißt, `issue epics` aus Schritt 5 oder ein anderer Board-Aufruf dieser Sitzung hat ohne Netzfehler geantwortet; sonst bleibt es bei der Zeile oben, und der nächste Session-Start versucht es wieder. Der Inhalt kommt allein aus dem Eintrag: `fehler` (der Fehler in einem Satz), `fixCommit` und `nachzuholen`. Datei `<tmpdir>/hotfix-<version>.md` nach der Transportregel (Regel `R-board-text-via-file`) stückweise per Shell anlegen:
 
 ```
 ## Kontext

@@ -8,6 +8,11 @@ disable-model-invocation: true
 
 # Rollback Production
 
+Kapitel interaktiv: release
+Kapitel unbeaufsichtigt: release
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release`.
+
 Bringt nach einem Fehler in Produktion die Vorversion wieder in Betrieb (Plan #2038, A1). Das Kit nennt die Vorversion, fragt einmal nach und führt den Weg aus, den das Projekt im Abschnitt `## rollback production` seiner ausgelieferten `RELEASING.md` beschrieben hat. Den Befehl, der eine Version tatsächlich startet, kennt nur das Projekt. Der Fix des Fehlers entsteht danach ohne Druck, auf dem regulären Weg.
 
 **Dieser Skill darf von Claude nicht autonom gezogen werden.** Er läuft nur auf die explizite Trigger-Phrase des Menschen, ohne Karte.
@@ -16,7 +21,7 @@ Bringt nach einem Fehler in Produktion die Vorversion wieder in Betrieb (Plan #2
 
 Der Mensch tippt: `rollback production` (oder die in `.claude/workflow.config.json` unter `triggers.rollback` konfigurierte Phrase).
 
-Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin rollback production getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht zurückgekehrt. Siehe „Mitteilungen des Menschen" in `CLAUDE-workflow.md`.
+Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin rollback production getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht zurückgekehrt. Siehe Regel `R-message-limits`.
 
 ## Ablauf
 

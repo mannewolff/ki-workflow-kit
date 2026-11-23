@@ -530,6 +530,7 @@ export class GitHubIssueTracker {
   async commentIssue(id, text) {
     const repo = this._repo();
     exec("gh", ["issue", "comment", String(id), "--repo", repo, "--body", text]);
+    return null; // Die Kennung des Kommentars liefert nur der Toolbox-Tracker (Issue #2526).
   }
 
   // Strenges Lesen fuer `issue report` (Issue #1021): Ein Fehler von gh wirft. Hier
@@ -722,6 +723,9 @@ class GitHubCodeHost {
   // Mit `pruefzweige` zaehlen nur die Laeufe der Pruefzweige `<pruefzweige>` und
   // `<pruefzweige>-*` (Issue #2247, Plan #2242 A7): Die Messung der Codeanalyse auf `main`
   // ist Verlauf und haelt nicht an. gh filtert nicht nach Praefix, darum `headBranch` hier.
+  //
+  // `laeufe` sind die `databaseId` der gezaehlten Laeufe, je Lauf einmal (Issue #2511, Plan
+  // #2503 E6): Mit ihnen bricht `cancelRun` eine Pruefung je Karte ab. Das Feld ist additiv.
   async getCiStatus(commit, zweig, { pruefzweige } = {}) {
     const laeufe = zweig || pruefzweige
       ? ciJSON("gh", [
@@ -750,7 +754,14 @@ class GitHubCodeHost {
       adresse ??= lauf.url ?? null;
       if (!roteAdresse && eigene.some((j) => j.ergebnis === "rot")) roteAdresse = lauf.url ?? null;
     }
-    return { status: ciGesamturteil(jobs), adresse: roteAdresse ?? adresse, jobs };
+    const kennungen = [...new Set(passend.map((l) => l.databaseId))];
+    return { status: ciGesamturteil(jobs), adresse: roteAdresse ?? adresse, jobs, laeufe: kennungen };
+  }
+
+  /** Bricht den Lauf `kennung` ab (Issue #2511, Plan #2503 E6); ein Fehler von gh wird zum BoardError. */
+  async cancelRun(kennung) {
+    ciText("gh", ["run", "cancel", String(kennung)]);
+    return { abgebrochen: true };
   }
 
   /** Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll der roten Jobs des Laufs `id` (E6, Issue #2362). */
@@ -917,6 +928,32 @@ function pushRefAufOrigin(sha, zweig) {
 }
 
 /**
+ * Pusht `sha` auf den Sicherungszweig `zweig` von origin (Issue #2467, Plan #2461 E5). Ziel ist
+ * ausschliesslich `erlaubt`, der eigene Sicherungszweig; Haupt-, Veroeffentlichungs- und
+ * Pruefzweig (`pushPruefung.zweig` und `<zweig>-*`) und jeder andere Zweig werden abgelehnt,
+ * bevor git laeuft. Mit `erwartet` geht der Push mit Lease auf genau diesen Stand und ersetzt
+ * nur ihn; ohne ist er gewoehnlich, nie erzwungen. `ausfuehren(args)` ruft git.
+ */
+export function pushRefMitLease(sha, zweig, erwartet, { erlaubt, config, ausfuehren = (args) => exec("git", args) } = {}) {
+  const pruefzweig = config?.pushPruefung?.zweig || "kit-pruefung";
+  const gesperrt = (name) => name === (config?.mainBranch || "main") || name === (config?.productionBranch || "production")
+    || istPruefzweig(name, pruefzweig);
+  if (typeof zweig !== "string" || zweig === "" || gesperrt(zweig) || gesperrt(erlaubt)) {
+    throw new BoardError(t("sicherungZielGesperrt", { zweig }));
+  }
+  if (typeof erlaubt !== "string" || zweig !== erlaubt) {
+    throw new BoardError(t("sicherungZielFremd", { zweig, erlaubt: String(erlaubt) }));
+  }
+  const lease = erwartet ? [`--force-with-lease=refs/heads/${zweig}:${erwartet}`] : [];
+  const args = ["push", ...lease, "origin", `${sha}:refs/heads/${zweig}`];
+  try {
+    ausfuehren(args);
+  } catch (e) {
+    throw new BoardError(`git ${args.join(" ")}: ${e.message}`);
+  }
+}
+
+/**
  * Loescht `zweig` auf origin nur, solange er auf `sha` steht (Plan #1965, E8): Mit Lease
  * loescht nur, wer den Zweig angelegt hat, ein fremder Stand bleibt unberuehrt. Ohne `sha`
  * wird nicht geloescht.
@@ -926,10 +963,13 @@ function deleteRefMitLease(zweig, sha) {
   gitPush([`:refs/heads/${zweig}`], [`--force-with-lease=refs/heads/${zweig}:${sha}`]);
 }
 
+// Das Protokoll eines roten Jobs sprengt die 1 MiB, die Node ohne `maxBuffer` puffert (Issue #2381).
+const CI_PROTOKOLL_PUFFER = 256 * 1024 * 1024;
+
 /** Wie ciJSON, aber fuer eine Textausgabe (Protokoll eines Jobs). */
 function ciText(datei, args) {
   try {
-    return exec(datei, args);
+    return exec(datei, args, { maxBuffer: CI_PROTOKOLL_PUFFER });
   } catch (e) {
     throw new BoardError(`${datei} ${args.join(" ")}: ${e.message}`);
   }
@@ -1173,6 +1213,7 @@ class GitLabIssueTracker {
     // Analogie naheliegt. glab liest ein vorangestelltes 'create' als zusaetzliches
     // Argument und bricht mit "Accepts 1 arg(s), received 2" ab.
     exec("glab", ["issue", "note", String(id), "--message", text]);
+    return null; // Die Kennung des Kommentars liefert nur der Toolbox-Tracker (Issue #2526).
   }
 
   _notesStreng(id) {
@@ -1253,12 +1294,13 @@ class GitLabCodeHost {
   // `adresse` ist die `web_url` der Pipeline (E7), die Job-`id` die des Jobs (E6).
   // Mit `pruefzweige` zaehlen nur die Pipelines der Pruefzweige (Issue #2247, Plan #2242 A7):
   // `--ref` filtert exakt, darum ohne ihn und mit demselben Praefixfilter wie bei GitHub.
+  // `laeufe` ist die Kennung der gezaehlten Pipeline (Issue #2511, Plan #2503 E6), additiv.
   async getCiStatus(commit, zweig, { pruefzweige } = {}) {
     const filter = zweig ? ["--ref", zweig] : [];
     const pipelines = ciJSON("glab", ["ci", "list", "--sha", commit, ...filter, "--output", "json"]);
     const liste = (Array.isArray(pipelines) ? pipelines : [])
       .filter((p) => !pruefzweige || istPruefzweig(p.ref, pruefzweige));
-    if (liste.length === 0) return { status: "laeuft", adresse: null, jobs: [] };
+    if (liste.length === 0) return { status: "laeuft", adresse: null, jobs: [], laeufe: [] };
 
     const detail = ciJSON("glab", [
       "ci", "get", "--pipeline-id", String(liste[0].id), "--with-job-details", "--output", "json",
@@ -1270,7 +1312,15 @@ class GitLabCodeHost {
       id: job.id ?? null,
       ...abgebrochenFeld(job.status),
     }));
-    return { status: ciGesamturteil(jobs), adresse: detail.web_url ?? liste[0].web_url ?? null, jobs };
+    return {
+      status: ciGesamturteil(jobs), adresse: detail.web_url ?? liste[0].web_url ?? null, jobs, laeufe: [liste[0].id],
+    };
+  }
+
+  /** Bricht die Pipeline `kennung` ab (Issue #2511, Plan #2503 E6); ein Fehler von glab wird zum BoardError. */
+  async cancelRun(kennung) {
+    ciText("glab", ["ci", "cancel", "pipeline", String(kennung)]);
+    return { abgebrochen: true };
   }
 
   /** Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll des Jobs `id` (E6, Issue #2362). */
@@ -1544,6 +1594,7 @@ class LocalIssueTracker {
     const timestamp = new Date().toISOString().replace("T", " ").slice(0, 16);
     const comment = `\n\n---\n**Kommentar** (${timestamp})\n\n${text}`;
     writeFileSync(p, raw + comment, "utf-8");
+    return null; // Die Kennung des Kommentars liefert nur der Toolbox-Tracker (Issue #2526).
   }
 
   /**
@@ -1647,8 +1698,11 @@ class LocalCodeHost {
   // `keine` liefert ausschliesslich dieser Host: Ein Projekt ohne CI darf nicht
   // releaseunfaehig werden, deshalb Exit 0 und kein Fehler.
   async getCiStatus() {
-    return { status: "keine", adresse: null, jobs: [] };
+    return { status: "keine", adresse: null, jobs: [], laeufe: [] };
   }
+
+  // Ohne Build-Dienst laeuft dort nichts, das abzubrechen waere (Issue #2511, Plan #2503 E6).
+  async cancelRun() { return { abgebrochen: true }; }
 
   // Ohne Build-Dienst gibt es kein Protokoll, also keine Verursacher.
   async getVerursacher() { return []; }
@@ -1673,19 +1727,38 @@ const TOOLBOX_COLUMN_TO_STATUS = Object.fromEntries(
   Object.entries(TOOLBOX_STATUS_TO_COLUMN).map(([s, c]) => [c, s])
 );
 
+/** Die Kommandos der Achse `app`, die den Zugang der App benutzen (Plan #2310 E13). */
+const APP_ZUGANG_BEFEHLE = Object.freeze(["decide", "continue", "mark", "unmark"]);
+
+/**
+ * Der Zugang der App aus `KIT_APP_TOKEN` (Issue #2345, Plan #2310 E13), sonst null: Er gilt nur
+ * fuer `app decide`, `app continue`, `app mark` und `app unmark` (Issue #2452) und nur ohne
+ * `KIT_AGENT_MODEL`. Der Hauptprozess der App setzt die Variable allein fuer diese Aufrufe; Config
+ * und `tokens.json` tragen sie nie.
+ */
+function appZugangToken(env, argv) {
+  if ((env?.KIT_AGENT_MODEL || "").trim() !== "") return null;
+  if (argv[0] !== "app" || !APP_ZUGANG_BEFEHLE.includes(argv[1])) return null;
+  return (env?.KIT_APP_TOKEN || "").trim() || null;
+}
+
 /**
  * Loest das kanban-kit-Token pro App auf (#135). Reine Funktion: cfg, env und readFile werden
  * injiziert, damit die Precedence ohne Dateisystem testbar ist. Erste Fundstelle gewinnt:
  *   1. env.TBX_TOKEN (getrimmt)
  *   2. cfg.toolbox.tokenFile — Datei lesen, Inhalt trimmen (Pfad relativ zum cwd)
  *   3. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/tokens.json .token (globaler tbx-Login, #367)
+ * Vor allen dreien steht env.KIT_APP_TOKEN, der Zugang der App (siehe appZugangToken).
  * Fail-fast: ein Klartext-Token in der Config (cfg.toolbox.token) bricht immer ab —
  * Secrets gehoeren nicht ins eingecheckte Repo.
  */
-export function resolveToolboxToken({ cfg, env, readFile }) {
+export function resolveToolboxToken({ cfg, env, readFile, argv = [] }) {
   if (cfg?.toolbox?.token) {
     throw new BoardError(t("klartextToken"));
   }
+
+  const appToken = appZugangToken(env, argv);
+  if (appToken) return appToken;
 
   const envToken = (env?.TBX_TOKEN || "").trim();
   if (envToken) return envToken;
@@ -1771,6 +1844,21 @@ export function strictnessHeader(config) {
 }
 
 /**
+ * Ob das Projekt eine Pruefung vor Ready verlangt, fuer jede Board-Anfrage (Issue #2382): Header
+ * X-Kit-Review-Before-Ready mit `true` oder `false`, dieselbe Auswertung wie das Gate im Runner,
+ * damit der Leitstand das Glied Issue-Review richtig zeigt. Ohne Eintrag `false`.
+ */
+export function reviewBeforeReadyHeader(config) {
+  return { "X-Kit-Review-Before-Ready": normalisiereConfig(config ?? {}).config.issueReview?.requiredBeforeReady ? "true" : "false" };
+}
+
+/** Die Kennung aus der Antwort auf einen angelegten Kommentar (`id`, sonst `comment.id`), als String oder null. */
+function kommentarKennung(daten) {
+  const id = daten?.id ?? daten?.comment?.id;
+  return typeof id === "string" || typeof id === "number" ? String(id) : null;
+}
+
+/**
  * Issue-Tracker gegen das eigene Toolbox-Kanban-Board. Zwei-Achsen-Modell (#368): der Code liegt
  * weiter auf GitHub (codeHost bleibt github), nur der Issue-Tracker ist das Board.
  *
@@ -1820,6 +1908,7 @@ export class ToolboxIssueTracker {
       cfg: this._cfg,
       env: process.env,
       readFile: (path) => readFileSync(path, "utf-8"),
+      argv: process.argv.slice(2),
     });
   }
 
@@ -1892,7 +1981,7 @@ export class ToolboxIssueTracker {
     const { host, token } = this._auth();
     const { idempotencyKey, hoechstensVersuche, ...rest } = options;
     const method = (rest.method || "GET").toUpperCase();
-    const headers = { ...rest.headers, "X-Kanban-Token": token, ...agentModelHeader(), ...nightRunHeader(), ...strictnessHeader(this._cfg) };
+    const headers = { ...rest.headers, "X-Kanban-Token": token, ...agentModelHeader(), ...nightRunHeader(), ...strictnessHeader(this._cfg), ...reviewBeforeReadyHeader(this._cfg) };
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
     const budget = toolboxBudgetMs();
     const frist = this._jetzt() + budget;
@@ -2237,12 +2326,16 @@ export class ToolboxIssueTracker {
     const item = await this._kartenRef(number);
     // Der zweite Endpunkt mit Idempotenz-Schluessel (Issue #834) — und der, bei dem
     // eine Doppelung am meisten weh tut: ein zweimal angelegter Abschlussbericht.
-    await this._fetch(`/api/kanban/items/${item.id}/comments`, {
+    const res = await this._fetch(`/api/kanban/items/${item.id}/comments`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ body: text }),
       idempotencyKey: idempotencyKey || randomUUID(),
     });
+    // Die Kennung des angelegten Kommentars (Issue #2526, Plan #2521 E3): `issue dialog post`
+    // meldet sie, damit zwei Rueckfragen kurz nacheinander zu unterscheiden sind. Eine Antwort
+    // ohne lesbare Kennung ist kein Fehler, der Kommentar steht ja.
+    return kommentarKennung(await res.json().catch(() => null));
   }
 
   // Strenges Lesen fuer `issue report` (Issue #1021): Ein Fehler wirft — ein leer

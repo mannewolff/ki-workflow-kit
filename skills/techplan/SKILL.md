@@ -6,6 +6,12 @@ user-invocable: true
 <!-- SPDX-License-Identifier: MIT -->
 
 # Plan
+
+Kapitel interaktiv: documents, reviews
+Kapitel unbeaufsichtigt: documents, reviews
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`.
+
 Schritt 2 des 8-Schritt-Prozesses: Die KI erstellt einen Plan. Der Plan wird zur Diskussion gestellt, nicht zur Implementierung.
 
 ## Unbeaufsichtigt
@@ -44,7 +50,7 @@ node .claude/kit/board.mjs issue check-form <N>
 
 Trägt die Ausgabe das Feld `wartet`, wartet der Fachplan auf ein Ereignis. Dann nennt der Skill vor allem anderen „Fachplan #N wartet auf ein Ereignis: <Grund>. Der Plan entsteht trotzdem; das Warten bleibt.“ mit dem Grund aus dem Feld und macht weiter, auch unbeaufsichtigt. Das ist ein Hinweis, keine Sperre: Der Skill liest das Warten aus dem Feld, nicht aus dem Body, und ruft `issue hold` nicht auf.
 
-Nennt `verstoesse` das Gate `F12`, fehlen dem pflichtigen Fachplan die Szenarien, und es entsteht kein Plan: Der Skill nennt die `meldung` als Grund und den Weg `/groom #N`, der die Szenarien mit dem PO ergänzt, und endet. Unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) gehen Grund und Weg als Kommentar an den Fachplan, nach der Transportregel aus `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board“, als `<tmpdir>/<N>-szenarien.md` mit `issue comment <N> --text-file`. Die Szenarien ergänzt der Skill nie selbst — das gehört ins Grooming zum PO. Andere Verstöße halten hier nicht an, und ein Fachplan von vor dem Stichtag meldet kein F12.
+Nennt `verstoesse` das Gate `F12`, fehlen dem pflichtigen Fachplan die Szenarien, und es entsteht kein Plan: Der Skill nennt die `meldung` als Grund und den Weg `/groom #N`, der die Szenarien mit dem PO ergänzt, und endet. Unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) gehen Grund und Weg als Kommentar an den Fachplan, nach der Transportregel (Regel `R-board-text-via-file`), als `<tmpdir>/<N>-szenarien.md` mit `issue comment <N> --text-file`. Die Szenarien ergänzt der Skill nie selbst — das gehört ins Grooming zum PO. Andere Verstöße halten hier nicht an, und ein Fachplan von vor dem Stichtag meldet kein F12.
 
 1. Das fachliche Issue vollständig lesen — **den kompletten Body**, denn dort steckt die Groom-Historie mit den PO-Entscheidungen. Die Verhandlung findet im Body statt, nicht in Kommentaren: Der Body ist der verhandelte Stand, Kommentare sind Verlauf. `board.mjs issue get` liefert zusätzlich ein `comments`-Array (Verlauf, Abschlussberichte, Review-Befunde) — das ergänzt den Body, ersetzt ihn aber nicht als Quelle der Anforderung.
 2. Den technischen Plan aus Ziel, fachlichen Akzeptanzkriterien und Nicht-Zielen entwickeln; die Nicht-Ziele sind Scope-Grenzen, keine Anregungen.
@@ -63,17 +69,17 @@ Liefert `issue create` nur eine `ideaId` mit `pending: true`, lautet der Komment
 
 ## Ablauf
 ### 0. Bahn bestimmen
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es gilt **immer Bahn 2**. Ein Plan-Dokument entsteht auch dann, wenn die Anforderung nach CLAUDE-workflow.md Bahn 1 oder Bahn 3 wäre. Das Urteil wird dabei **nicht verworfen**, sondern steht als erste Zeile in `## Architektonische Entscheidungen` — je nach Bahn eine der beiden Zeilen, wörtlich:
+**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es gilt **immer Bahn 2**. Ein Plan-Dokument entsteht auch dann, wenn die Anforderung nach Regel `R-lane-selection` Bahn 1 oder Bahn 3 wäre. Das Urteil wird dabei **nicht verworfen**, sondern steht als erste Zeile in `## Architektonische Entscheidungen` — je nach Bahn eine der beiden Zeilen, wörtlich:
 ```
-- Bahn 1 nach CLAUDE-workflow.md; unbeaufsichtigt als Plan festgehalten, Entscheidung beim Menschen.
-- Bahn 3 nach CLAUDE-workflow.md; unbeaufsichtigt als Plan festgehalten, Entscheidung beim Menschen.
+- Bahn 1 nach Regel `R-lane-1`; unbeaufsichtigt als Plan festgehalten, Entscheidung beim Menschen.
+- Bahn 3 nach Regel `R-lane-3`; unbeaufsichtigt als Plan festgehalten, Entscheidung beim Menschen.
 ```
 
 Für Bahn 3 kommt ein eigener Grund dazu: Ein `[Task]` entsteht nur nach ausdrücklicher menschlicher Bestätigung des Wegs (siehe `/task`). Unbeaufsichtigt kann keine Bestätigung eingeholt werden, also **kann unbeaufsichtigt kein `[Task]` entstehen** — der Plan ist dann die einzige Form, in der das Urteil den Menschen erreicht.
 
 **Interaktiv:** Nicht jede Anforderung braucht einen Plan. Zwei Bahnen führen an ihm vorbei, und der Skill benennt sie, statt zu planen:
 
-- **Bahn 1** (kleine Änderung nach der Definition in CLAUDE-workflow.md): sag das und biete an, sie **direkt** umzusetzen — kein Plan-Overhead.
+- **Bahn 1** (kleine Änderung nach Regel `R-lane-1`): sag das und biete an, sie **direkt** umzusetzen — kein Plan-Overhead.
 - **Bahn 3**: Gibt es **nichts abzuwägen** — stehen also nicht mehrere vertretbare Wege offen —, sag das, biete `/task` an und **plane nicht**. Der Vorgang wird dann ein einzelnes Arbeitspaket mit dem Titel-Präfix `[Task]`, ohne Fachkonzept und ohne Plan.
 
 **Das Bahn-3-Angebot gilt nur, solange kein `[Requirement]`- und kein `[Plan]`-Dokument als Quelle vorliegt.** Bei `/techplan #N` gegen ein `[Requirement]`-Issue bleibt der begonnene volle Weg erhalten: `/task` lehnt diese Quelle ausdrücklich ab, und auf einen Skill zu verweisen, der die Nummer zurückweist, wäre eine Sackgasse. Bei einer **`[Idea]`** aus `/triage` entfällt die Bahnbestimmung: Die Bahn ist mit `Bahn: 2, technisch` entschieden, der Skill bietet weder Bahn 1 noch Bahn 3 an und plant.
@@ -81,14 +87,14 @@ Für Bahn 3 kommt ein eigener Grund dazu: Ein `[Task]` entsteht nur nach ausdrü
 ### 1. Anforderung verstehen
 Kläre zuerst: Was soll gebaut werden, welche Bereiche des Codes sind betroffen, gibt es Abhängigkeiten zu anderen Issues oder laufenden Arbeiten?
 
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es wird **nicht nachgefragt**. Jede offene Stelle wird nach `CLAUDE-workflow.md`, Abschnitt „Entscheiden statt fragen", entschieden und als E-Eintrag unter `## Architektonische Entscheidungen` festgehalten, im Format von dort. Nur eine Frage aus der Stopp-Klasse steht in `## Offene Fragen` — dort und nur dort liest der Runner sie —, genau eine je Halt; der Plan bleibt dann als Entwurf stehen und ist kein Eingang für `/issues`. Ein Protokoll außerhalb des Plan-Dokuments zählt nicht: Was nur im Session-Log oder in einem Board-Kommentar steht, sieht der nächste Schritt nicht.
+**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es wird **nicht nachgefragt**. Jede offene Stelle wird nach Regel `R-decide-instead-of-asking`, entschieden und als E-Eintrag unter `## Architektonische Entscheidungen` festgehalten, im Format von dort. Nur eine Frage aus der Stopp-Klasse steht in `## Offene Fragen` — dort und nur dort liest der Runner sie —, genau eine je Halt; der Plan bleibt dann als Entwurf stehen und ist kein Eingang für `/issues`. Ein Protokoll außerhalb des Plan-Dokuments zählt nicht: Was nur im Session-Log oder in einem Board-Kommentar steht, sieht der nächste Schritt nicht.
 
 **Interaktiv:** Frage nach, wenn etwas unklar ist. Was der Mensch entscheidet, steht im selben Format unter `## Architektonische Entscheidungen`.
 
 ### 2. Relevante Dateien lesen
 Lies die betroffenen Dateien und vorhandene Muster. Nutze einen Explore-Agenten, wenn der Scope unklar ist. Suche aktiv nach wiederverwendbaren Funktionen und Mustern — vermeide neuen Code, wenn eine passende Implementierung bereits existiert.
 
-**Vorgeschichte** (außer `history` ist `false`, Regel in `CLAUDE-workflow.md`, Abschnitt „Vorgeschichte“): Steht fest, welche Dateien betroffen sind, ruft der Skill das Kommando mit Begriffen aus Titel und Ziel, je Datei aus `## Betroffene Bereiche` ein `--files` und mit `--without` für die Fachliche Quelle:
+**Vorgeschichte** (außer `history` ist `false`, Regel `R-history-search`): Steht fest, welche Dateien betroffen sind, ruft der Skill das Kommando mit Begriffen aus Titel und Ziel, je Datei aus `## Betroffene Bereiche` ein `--files` und mit `--without` für die Fachliche Quelle:
 ```bash
 node .claude/kit/board.mjs issue history --terms <begriff> --files <pfad> --without <N>
 ```
@@ -114,15 +120,15 @@ Der Plan hat ein **verbindliches Format** — wie das Vier-Abschnitt-Format der 
 Die Überschriften sind der Anker, an dem die Plan-Prüfung und `/issues` arbeiten — **sinngemäß umformuliert wirken sie nicht**. Sie werden wörtlich übernommen: nicht umbenannt, nicht zusammengefasst, nicht umsortiert. **Die Reihenfolge ist begründet:** `## Offene Fragen` steht **vor** `## Verifizierung`. Offene Fragen sollen nicht am Ende vergraben werden — als letzter Abschnitt des Dokuments wären sie genau das. Was in die Abschnitte gehört:
 
 - `## Ziel` — was gebaut wird und welche Wirkung es für den Nutzer hat.
-- `## Betroffene Bereiche` — Dateien, Module, Schichten. Außer `history` ist `false`, endet der Abschnitt mit dem Unterabschnitt `### Vorgeschichte`: die Zeilen `Suchbegriffe:` und `Dateien:`, die Fundstellen und Vermerke nach `CLAUDE-workflow.md`, Abschnitt „Vorgeschichte“, und die `- Widerspruch:`-Zeilen aus `## Vorgeschichte` der Fachlichen Quelle wörtlich übernommen, neben den eigenen.
+- `## Betroffene Bereiche` — Dateien, Module, Schichten. Außer `history` ist `false`, endet der Abschnitt mit dem Unterabschnitt `### Vorgeschichte`: die Zeilen `Suchbegriffe:` und `Dateien:`, die Fundstellen und Vermerke nach Regel `R-history`, und die `- Widerspruch:`-Zeilen aus `## Vorgeschichte` der Fachlichen Quelle wörtlich übernommen, neben den eigenen.
 - `## Architektonische Entscheidungen` — die getroffenen Entscheidungen, jede mit Begründung:
 
   > Jede architektonische Entscheidung muss eine Begründung tragen, damit ihre Annahmen und Abwägungen im Review geprüft und angegriffen werden können.
 
-  Dazu die E-Einträge aus „Entscheiden statt fragen": jede beim Planen entschiedene Frage, im Format aus `CLAUDE-workflow.md`, fortlaufend nummeriert.
+  Dazu die E-Einträge aus „Entscheiden statt fragen": jede beim Planen entschiedene Frage, im Format aus Regel `R-decision-format`, fortlaufend nummeriert.
 
 - `## Geplante Änderungen` — je Datei, was sich ändert.
-- `## Offene Fragen` — **Stopp-Fragen**: Fragen aus der Stopp-Klasse in `CLAUDE-workflow.md`, Abschnitt „Entscheiden statt fragen". Nachträglich entscheidbare Fragen gehören nicht hierher, sie werden entschieden und stehen als E-Eintrag unter `## Architektonische Entscheidungen`. Die Einträge stehen in der Form aus `CLAUDE-workflow.md`, „Meldungen an den PO“: zuerst eine Zeile in Alltagssprache, worum es geht, dann je Frage die Zeile `Frage:`, die nummerierten Möglichkeiten und `Empfehlung:` oder `Keine Empfehlung:`, ohne Listenstrich und ohne Wort aus dem Feld `begriffe` von `node .claude/kit/board.mjs names`. Weitere Zeilen stehen nicht im Abschnitt, sonst liest die Kette die Frage nicht in der Form; eine Vertragsfrage bleibt erste Zeile. **Fehlerpfad:** Enthält der Abschnitt mindestens eine offene Stopp-Frage, darf der Plan nicht in Arbeitspakete überführt werden. Erst nach Beantwortung und Einarbeitung wird er erneut zur Freigabe gestellt.
+- `## Offene Fragen` — **Stopp-Fragen**: Fragen aus der Stopp-Klasse (Regel `R-stop-class`). Nachträglich entscheidbare Fragen gehören nicht hierher, sie werden entschieden und stehen als E-Eintrag unter `## Architektonische Entscheidungen`. Die Einträge stehen in der Form aus Regel `R-stop-question`: zuerst eine Zeile in Alltagssprache, worum es geht, dann je Frage die Zeile `Frage:`, die nummerierten Möglichkeiten und `Empfehlung:` oder `Keine Empfehlung:`, ohne Listenstrich und ohne Wort aus dem Feld `begriffe` von `node .claude/kit/board.mjs names`. Weitere Zeilen stehen nicht im Abschnitt, sonst liest die Kette die Frage nicht in der Form; eine Vertragsfrage bleibt erste Zeile. **Fehlerpfad:** Enthält der Abschnitt mindestens eine offene Stopp-Frage, darf der Plan nicht in Arbeitspakete überführt werden. Erst nach Beantwortung und Einarbeitung wird er erneut zur Freigabe gestellt.
 - `## Verifizierung` — **beschreibt die auszuführenden Prüfungen, nicht deren vorweggenommenes Ergebnis.** Trägt die Fachliche Quelle Szenarien, nennt der Abschnitt je Szenario den Test, der den Titel des Szenarios im Namen trägt.
 
 **Neue Namen und kopierte Strukturen (Gate P13 in `CLAUDE-Plan.md`).** Führt der Plan Namen ein, die ein Mensch tippt — Skills, Kommandos, Optionen, Labels, Titel-Präfixe —, nennt er unter `## Architektonische Entscheidungen`, dass sie mit keinem eingebauten Kommando von Claude Code kollidieren. Erzeugt er gleich gebaute Kopien in mehreren Dateien, nennt er ihre Wirkung auf die Duplikatsmessung des Projekts und wie er sie auffängt.
@@ -169,7 +175,7 @@ node .claude/kit/board.mjs issue create \
   --body-file <tmpdir>/plandokument.md
 ```
 
-Der Plantext entsteht davor stueckweise, jedes Stueck in einem **eigenen** Werkzeugaufruf, und der Pfad steht woertlich — die Grenze von 6.000 Zeichen gilt je Aufruf, und eine Variable im Redirect-Ziel wird unbeaufsichtigt abgewiesen. Warum, steht in `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board". **Scheitert ein Dateischritt**, wird die unvollstaendige Datei nicht uebertragen; scheitert der Board-Aufruf, meldet der Skill den Fehler mit dem Pfad der Datei und endet ohne weitere Mutation — der bestehende Fehlerfall („weder eine Nummer noch einen erfolgreichen Abschluss“) bleibt unveraendert:
+Der Plantext entsteht davor stueckweise, jedes Stueck in einem **eigenen** Werkzeugaufruf, und der Pfad steht woertlich — die Grenze von 6.000 Zeichen gilt je Aufruf, und eine Variable im Redirect-Ziel wird unbeaufsichtigt abgewiesen. Warum, steht in Regel `R-board-text-via-file`. **Scheitert ein Dateischritt**, wird die unvollstaendige Datei nicht uebertragen; scheitert der Board-Aufruf, meldet der Skill den Fehler mit dem Pfad der Datei und endet ohne weitere Mutation — der bestehende Fehlerfall („weder eine Nummer noch einen erfolgreichen Abschluss“) bleibt unveraendert:
 ```bash
 printenv TMPDIR
 ```

@@ -84,6 +84,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { TEXTE } from "./texte/findings.mjs";
 // Die Mangel-Arten liegen im Community-Teil kit/board/arten.mjs (Issue #1856, Plan #1853 E6, E15).
 import { ARTEN, arten } from "./board/arten.mjs";
+// Der Leser der Reviewer-Koepfe liegt im Community-Teil kit/board/reviewer-kopf.mjs (Issue #2482, Plan #2481 E8).
+import { reviewerKoepfe as alleReviewerKoepfe, reviewerRolle } from "./board/reviewer-kopf.mjs";
 
 // Der Normalisierer der Einstellungsnamen aus dem Board-Teil config-namen (Issue #1436, Plan
 // #1420 E10): Er bildet eine englisch benannte Config auf die deutschen Namen ab, die dieses
@@ -95,7 +97,7 @@ const { normalisiereConfig = (roh) => ({ config: roh, hinweise: [] }) } =
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.2.0";
+const KIT_VERSION = "6.3.0";
 
 // Blob-Hash und Ort der Pruef-Zusammenfassung kommen aus checks.mjs und werden NICHT
 // nachgebaut (Issue #802, Plan #797 E13): Zwei Implementierungen derselben Frage
@@ -679,28 +681,9 @@ const [UNVOLLSTAENDIG_EN_KOPF, UNVOLLSTAENDIG_EN_WERT] = FUNDBLOCK.unvollstaendi
 const UNVOLLSTAENDIG_RE = new RegExp(String.raw`^(?:Angaben\s*:\s*unvollst(?:ae|ä)ndig|${UNVOLLSTAENDIG_EN_KOPF}\s*:\s*${UNVOLLSTAENDIG_EN_WERT})`, "i");
 
 // Der Reviewer-Kopf, wie /issue-review Schritt 5 ihn schreibt:
-// '### Reviewer <n>: <rolle>, <modell>'. Die Rolle ist der Teil vor dem Komma; das
-// Modell dahinter wird bewusst nicht gelesen — keine Spalte traegt es (E15).
-// Der Kopf bis zum Doppelpunkt: das Wort, dann die Nummer. Die beiden Laeufe darin
-// akzeptieren Verschiedenes und koennen einander darum nicht in die Quere kommen.
-const REVIEWER_KOPF_RE = /^Reviewer[^\S\n]+\d+$/;
-
-/**
- * Die Rolle aus einem Reviewer-Kopf — `null`, wenn die Zeile keiner ist.
- *
- * In zwei Schritten statt in einem Ausdruck (S8786, Issue #877): In
- * `^Reviewer\s+\d+\s*:\s*([^,]+),` ueberlappten sich `\s*` und `[^,]+` hinter dem
- * Doppelpunkt — ein Leerzeichen ist kein Komma —, sodass eine Zeile ohne Komma jede
- * Aufteilung durchprobierte.
- */
-export function reviewerRolle(zeile) {
-  const trenner = zeile.indexOf(":");
-  if (trenner === -1) return null;
-  if (!REVIEWER_KOPF_RE.test(zeile.slice(0, trenner).trimEnd())) return null;
-  const rest = zeile.slice(trenner + 1);
-  const komma = rest.indexOf(",");
-  return komma === -1 ? null : rest.slice(0, komma).trim();
-}
+// '### Reviewer <n>: <rolle>, <modell>'. Die Rolle ist der Teil vor dem Komma. Die
+// Befundbuchung liest das Modell nicht; der Leser liefert es fuer die Vorgaenge des Runners.
+export { reviewerRolle };
 
 // Der englische Uebernahmevermerk aus dem Register (Issue #1568): Kopf und die beiden Werte.
 const zerlegt = (zeile) => zeile.split(":").map((w) => w.trim());
@@ -731,15 +714,8 @@ function gegenprobeBestaetigt(fund) {
   return standVon(gegenprobe)?.bestaetigt === true;
 }
 
-/** Die Reviewer-Koepfe eines Texts mit ihrer Zeilennummer, in Textreihenfolge. */
-function reviewerKoepfe(text) {
-  const koepfe = [];
-  for (const [i, zeile] of text.split("\n").entries()) {
-    const rolle = reviewerRolle(kern(zeile));
-    if (rolle !== null) koepfe.push({ zeile: i + 1, rolle });
-  }
-  return koepfe;
-}
+/** Die Reviewer-Koepfe eines Texts mit Komma, in Textreihenfolge — nur sie tragen eine Rolle. */
+const reviewerKoepfe = (text) => alleReviewerKoepfe(text).filter((kopf) => kopf.modell !== null);
 
 /** Die Rolle eines Funds: der letzte Reviewer-Kopf davor, sonst der Stufen-Fallback. */
 function rolleFuer(fundZeile, koepfe, stufe) {

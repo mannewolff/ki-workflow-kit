@@ -72,6 +72,15 @@
  *   node board.mjs issue stop-question <id> --file <json>
  *       Schreibt einen Halt an einer Entscheidung in der festen Form (Issue #2337, Plan #2310
  *       A2, E10); bei einem Formfehler Exit 1 mit `verstoesse` und kein Kommentar.
+ *   node board.mjs issue dialog post <id> --file <datei> [--ersetzt <kennung>]
+ *   node board.mjs issue dialog read <id>
+ *   node board.mjs issue dialog answer <id> [--done]
+ *   node board.mjs issue dialog approval --commit <sha> --cards <id,…>
+ *       Der Dialog ueber das Board im Fernbetrieb (Issue #2526, Plan #2521 E3): Rueckfrage
+ *       ablegen, ihre Lage lesen, Antworten nach V1 pruefen und zusammenfuehren. approval
+ *       (Issue #2528, E19) prueft die Freigabe, die im Fernbetrieb push main und merge
+ *       production ersetzt. Pro-Teil hosting, in Community die Pro-Meldung wie edition gate
+ *       hosting und Exit 3.
  *   node board.mjs issue repair --summary <datei> | --ci <sha> [--author-model <modell>]
  *       Reparaturkarten aus einem roten Prueflauf (Issue #2092, Plan #2087 A7, A8): je
  *       roter Pruefung und Plan eine [Task]-Karte im Backlog mit der Zeile
@@ -117,6 +126,10 @@
   node board.mjs code contract-repo <name>
  *       Gebauter Stand des Partnerrepos aus vertragsRepos (Issue #1615, Plan #1611 E7),
  *       flach geklont nach <tmpdir>/kit-contract-repos/<name>-<commit12>.
+ *   node board.mjs code backup [--commit <sha>] [--json]
+ *       Sichert den Kopf des lokalen mainBranch (nie HEAD), mit --commit genau diesen Stand, auf
+ *       den eigenen Sicherungszweig sicherung/<rechner> (Issue #2468, Plan #2461 E1). Exit 0
+ *       gesichert, 1 abgelehnt oder gescheitert; --json gibt das Ergebnis von sichern aus.
  *   node board.mjs code protection status | setup [--branch <z>] | suspend --in <pfad>
  *                              | restore | verify [--branch <z>]
  *       Schutz von Haupt- und Veroeffentlichungszweig (Issue #1408, Plan #1405). status
@@ -142,9 +155,17 @@
       Wertet die Antwort der Sicherheitspruefung aus (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG ohne Angreifer, Grenze oder Folge wird HINWEIS. --cards legt je Befund
       KRITISCH/WICHTIG eine [Task]-Karte im Backlog an oder kommentiert die offene mit demselben Titel.
-  node board.mjs issue-review review-result --file <antwort>
+  node board.mjs issue-review review-result --file <antwort> [--base <anker> --cards] [--reviewer <modell>]
       Wertet die Antwort der Rolle code-review aus, das nachgeholte Review nach einem Hotfix (Issue #2055):
-      JSON { ergebnis ok|kritisch|ausfall, befunde }; ein Fund KRITISCH haelt an.
+      JSON { ergebnis ok|kritisch|ausfall, befunde }; ein Fund KRITISCH haelt an. Je Befund datei aus
+      der Zeile Fundstelle (ohne sie ?) und kennung '<Art> in <Datei>' (Issue #2538). --cards legt je
+      Kennung eines Funds WICHTIG eine [Task]-Karte 'Code-Review: <kennung>' mit kit:review-finding an,
+      kommentiert die offene derselben Kennung oder meldet abgewiesen, wenn eine Karte in Done einen
+      Kommentar 'Abgewiesen:' traegt (Issue #2539); --reviewer nennt das Autor-Modell der Karten.
+  node board.mjs issue-review code-reviewer --authors <modell,modell>
+      Pruefer des selbsttaetigen Code-Reviews (Issue #2538): JSON { reviewer } mit dem eingestellten,
+      wenn seine Modellfamilie keiner Autorfamilie entspricht, sonst dem ersten Eintrag der Art command
+      anderer Familie; ohne ihn { ausfall, grund }.
   node board.mjs doctor [--report]   prueft die Einrichtung, aendert nichts; Klartext, Exit 0 nur bei "alles bereit" (Issue #1777).
       --report legt zusaetzlich einen Bericht fuer den Support als Datei ab, meist unter .claude/doctor/ (Issue #1893).
       doctor und update sind Pro-Teile: in Community die Pro-Meldung wie edition gate und Exit 3 (Issue #2014).
@@ -185,6 +206,11 @@
       (Issue #1867, Plan #1866 E4).
   node board.mjs edition gate <app|doctor|update|hotfix|rollback>   in Community die Pro-Meldung auf stdout und Exit 3, in Pro still mit
       Exit 0. Runner, Kette, Prueflauf und die Vorbereitung von push main haben kein Tor (Issue #2012).
+  node board.mjs pacer install|uninstall|status   der Taktgeber im festen Abstand (Issue #2443, Plan #2427 A8, A9):
+      install traegt ihn in den Zeitplan des Betriebssystems ein (macOS LaunchAgent, Linux und WSL2 crontab-Zeile mit
+      Marker), mit absolutem node und Projektordner im Abstand pacer.intervalMinutes; uninstall entfernt ihn; status
+      nennt die Pfade, meldet einen fehlenden und zeigt den letzten Durchgang aus .claude/taktgeber.log. JSON. Pro-Teil
+      pacer: in Community die Pro-Meldung wie edition gate pacer und Exit 3.
   node board.mjs app projects [--root <pfad>] [--settings <pfad>]   JSON: die Projekte fuer die Projektauswahl der
       Desktop-App, mit --root die Suche der Einstellungs-Oberflaeche, sonst die Projektliste des Rechners (Issue #1898,
       Plan #1895 E3). --settings nennt die settings.mjs fuer die Suche, wenn neben dem Kit keine liegt (Issue #1994).
@@ -216,6 +242,13 @@
   node board.mjs app card-check-state [--fetch]   JSON: der Pruefstand aus worktree.mjs card-check-state (Issue #2315).
   node board.mjs app decide <id> --question <n> --choice <n> | --text-file <pfad> [--kind requirement]   JSON: schreibt die
       Entscheidung eines Menschen an die Karte des Halts; ohne Aufsicht gesperrt (Issue #2340).
+  node board.mjs app continue <id> [--clear-halt] [--set-chain]   JSON: „Durchlauf fortsetzen“ der App, hebt den Halt auf
+      und setzt kit:night, je nach Option; ohne Aufsicht gesperrt (Issue #2345).
+  node board.mjs app mark <id> --goal plan|implementation   JSON: merkt eine Sache aus der App vor, nimmt das andere
+      Ziel ab, setzt ziel:plan bzw. ziel:umsetzung und das Kettenlabel aus night.chain.label; weist ein weiter
+      reichendes Ziel ab und legt kein fehlendes Label an (ok: false mit grund); ohne Aufsicht gesperrt (Issue #2452).
+  node board.mjs app unmark <id>   JSON: nimmt Kettenlabel und Ziel ab, solange die Karte vorgemerkt ist, kein
+      Laufstand-Label traegt und keine Aufgabe entstanden ist, sonst ok: false mit grund; ohne Aufsicht gesperrt.
   node board.mjs app team   JSON: rahmen je Start (durchlauf, umsetzung, gleichErledigen) mit zeitMin und kostenUsd,
       pruefer aus issueReview.reviewers und pruefungen aus buildChecks (Issue #1941); prioritaeten ist die wirksame
       Liste aus app.priorities, sonst die Vorgabe (Issue #2073).
@@ -230,7 +263,7 @@ import { spawnSync } from "node:child_process";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.2.0";
+const KIT_VERSION = "6.3.0";
 
 // Die Hilfe gibt es je Kommando genau einmal, englisch, in jedem Projekt (Issue #1557, Plan
 // #1548 E7). Sie antwortet, bevor ein Teil geladen ist (Plan #1199, E2).
@@ -387,10 +420,36 @@ Usage:
       wording of the part for the PO; on a work package the follow-up sentence goes into
       the technical part as a line of its own, the runner recognises the halt by it.
       Output { ok: true, id }; on a violation { ok: false, verstoesse }, exit 1, no comment.
+  node board.mjs issue dialog post <id> --file <file> [--ersetzt <id>]
+  node board.mjs issue dialog read <id>
+  node board.mjs issue dialog answer <id> [--done]
+      The dialog over the board in remote operation (Issue #2526, Plan #2521 E3, contract V1).
+      post files the question as a comment with the head '## Rückfrage' ('## Question') in the
+      project language and the text of <file> unchanged, its kit-vorlage block included;
+      --ersetzt writes the line 'Ersetzt: <id>' ('Replaces:') right under the head, which
+      closes the named question. Output { ok, id, kennung }; kennung is the id of the new
+      comment where the tracker returns it (toolbox), otherwise null. read names the youngest
+      question not replaced that is still open or carries an unprocessed answer: { rueckfrage:
+      { kennung, ersetzt, offen, punkteOffen } | null, antwortUnverarbeitet, unverarbeitet }.
+      answer checks every '## Antwort' ('## Answer') on it against V1 and merges them in the
+      order of the comments, per point the youngest answer that does not defer it: { rueckfrage,
+      offen, punkte: [{ nr, ergebnis: uebernommen | gewaehlt | eigeneAntwort | zurueckgestellt
+      | offen, ... }], punkteOffen, weg, commit, antworten, formVerletzt, verarbeitet }. A block
+      outside the form is listed as status form-verletzt with regel and grund and counts as no
+      answer. --done marks the answers as processed in .claude/dialog-stand.json (not versioned).
+  node board.mjs issue dialog approval --commit <sha> --cards <id,...>
+      The approval that replaces push main and merge production in remote operation (Issue
+      #2528, Plan #2521 E19, rule R-remote-approval). Looks at the named cards (commas, '#'
+      allowed) for an answer whose field commit names <sha>, at full length or as a prefix of
+      at least 12 characters; per question not replaced the youngest answer naming a commit
+      counts. Output { ok, commit, freigegeben, karte, kommentar, grund }; grund is null,
+      anderer-commit, keine-freigabe or, without hosting.mode "provider" and KIT_DIALOG=board,
+      kein-fernbetrieb, then the typed phrase applies. Exit 0 in every case.
+      Pro part hosting: in Community the pro message like edition gate hosting and exit 3.
   node board.mjs issue check-form <id> [--art requirement|plan|idea|human|task]
   node board.mjs issue check-form --body-file <path> --title "<titel>" [--art ...]
       Form check against the machine gates of the stage (Issue #628): requirement
-      F1 F2 F6 F7 F9 F11 F12, plan P1 P2 P3 P6 P12, work package I1 to I9. The stage comes
+      F1 F2 F6 F7 F9 F11 F12, plan P1 P2 P3 P6 P12, work package I1 to I10. The stage comes
       from the title prefix, with --art from the kind as with 'issue create'
       (Issue #1427); --art next to a title with a prefix rejects the call. I7 to I9
       (Issue #1044): '## Task' names a file as a backtick path, no named file is
@@ -472,6 +531,15 @@ Usage:
       of the same name are removed. Output: { ok: true, name, url, branch, commit,
       date, path }, on failure { ok: false, name, reason }, exit 0 in both cases.
       An unknown name aborts with the known names.
+  node board.mjs code backup [--commit <sha>] [--json]
+      Backs up the head of the local mainBranch, never HEAD, to this computer's own backup
+      branch sicherung/<computer> (backup/<computer> in an English project), without any
+      check run (Issue #2468). --commit <sha> backs up exactly that state. Before pushing it
+      checks the workflows at the state and refuses if one could start or deliver the backup
+      branch; it only pushes to its own branch and replaces it only with a lease. Changes not
+      committed and another checked-out branch are not backed up; the message names the
+      former. Exit 0 backed up, 1 refused or failed. --json prints the result of sichern:
+      { ok, zweig, commit, ersetzt, grund, luecken }.
   node board.mjs code protection status
   node board.mjs code protection setup --branch <b>
   node board.mjs code protection suspend --in <path>
@@ -515,9 +583,17 @@ Usage:
       Evaluates the answer of the security check (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG without attacker, boundary or consequence becomes HINWEIS. --cards creates
       one [Task] card in the backlog per KRITISCH/WICHTIG finding or comments on the open one with that title.
-  node board.mjs issue-review review-result --file <answer>
+  node board.mjs issue-review review-result --file <answer> [--base <anchor> --cards] [--reviewer <model>]
       Evaluates the answer of the code-review role, the review made up after a hotfix (Issue #2055):
-      JSON { ergebnis ok|kritisch|ausfall, befunde }; a KRITISCH finding stops.
+      JSON { ergebnis ok|kritisch|ausfall, befunde }; a KRITISCH finding stops. Each finding carries datei
+      from the Fundstelle line (without it ?) and kennung '<Art> in <file>' (Issue #2538). --cards creates
+      one [Task] card 'Code-Review: <kennung>' with kit:review-finding per kennung of a WICHTIG finding,
+      comments on the open one with that kennung, or reports abgewiesen when a card in Done carries a
+      comment 'Rejected:' (Issue #2539); --reviewer names the author model of the cards.
+  node board.mjs issue-review code-reviewer --authors <model,model>
+      Reviewer of the automatic code review (Issue #2538): JSON { reviewer } with the configured one if
+      its model family matches no author family, otherwise the first entry of kind command of another
+      family; without one { ausfall, grund }.
       Starts an outside reviewer (kind command; --code-review: reviewCommand) without
       a shell: brief via stdin, stdout into --output. The read boundary is the last
       argument — from lesegrenze or reviewLesegrenze, otherwise from the table (codex:
@@ -545,8 +621,10 @@ Usage:
   node board.mjs hook bash-check
       PreToolUse hook for Bash (Issue #995): reads the hook body of Claude Code on
       stdin and rejects with exit 2 when a pipe, redirection or a further command
-      takes the exception away from a command in sandbox.excludedCommands. Patterns
-      from .claude/settings.json and .claude/settings.local.json.
+      takes the exception away from a command in sandbox.excludedCommands, when a
+      leading assignment does (Issue #1881), or when an absolute path under the
+      project root names an excepted script (Issue #2436). Patterns from
+      .claude/settings.json and .claude/settings.local.json.
   node board.mjs hook write-check
       PreToolUse hook for Edit, Write and NotebookEdit (Issue #1740): rejects with
       exit 2 when file_path (or notebook_path) matches an Edit(...)/Write(...) rule
@@ -617,7 +695,7 @@ Usage:
 
   node board.mjs config strictness   JSON { strenge, vorgaben, abweichungen, zeile }: the strictness of the
       project (leicht | normal | streng), the effective switches from strengeVorgaben (pushUmfang, mutation,
-      guete, sicherheit, pruefer, auslieferungNachholen), where the project deviates from them, and the
+      guete, sicherheit, codeReview, pruefer, auslieferungNachholen), where the project deviates from them, and the
       display line in the project language, such as 'Strictness: Light' (Issue #2110, Plan #2102 A12, A16).
       Read-only; skills and the session start read it instead of interpreting the strictness themselves.
 
@@ -630,6 +708,14 @@ Usage:
       The gate of the scripts in front of a pro function: in Community the pro message on stdout
       and exit 3, in Pro silent with exit 0. Any other function ends with exit 1. The runner, the
       chain, the check run and preparing push main have no gate (Issue #2012).
+
+  node board.mjs pacer install|uninstall|status
+      The pacer at a fixed interval (Issue #2443, Plan #2427 A8, A9): install enters it in the
+      operating system's schedule (macOS LaunchAgent, Linux and WSL2 crontab line with a marker),
+      with absolute node and project folder at the interval pacer.intervalMinutes; uninstall
+      removes it; status names the paths, reports a missing one and shows the last pass from
+      .claude/taktgeber.log. JSON. Pro part pacer: in Community the pro message like edition gate
+      pacer and exit 3.
 
   node board.mjs app projects [--root <path>] [--settings <path>]
       JSON for the project picker of the desktop app: with --root the folder and its direct
@@ -647,7 +733,9 @@ Usage:
       and the commits ahead of push main (origin/<main>..<main>) and merge production
       (<production>..<main>); 'fachplaene' and 'ideen' list the open requirements and ideas
       with their state. Label names follow the project language (Issue #1899); 'labels.pruefen'
-      and 'triggers' give the check label and the push and merge phrases (Issue #1911);
+      and 'triggers' give the check label and the push and merge phrases (Issue #1911); the
+      backup phrase is not part of it, it stands in the config as triggers.backup (default
+      'push sicherung', 'push backup' in an English project) and runs code backup (Issue #2468);
       'kartenAdresse' is the address of a card on the board with the placeholder {nummer},
       otherwise null (Issue #2031); 'prioritaeten' maps every card number, also in Done, to its
       priority { name, stufe } after app.priorities (Issue #2073).
@@ -686,6 +774,24 @@ Usage:
       open question; --kind requirement leaves it standing. A second call changes nothing.
       JSON: geschrieben, entscheidung, urheber, offen, aufgehoben, and aufhebenGesperrt if the
       board refuses (Issue #2340). Rejected while KIT_AGENT_MODEL is set.
+
+  node board.mjs app continue <id> [--clear-halt] [--set-chain]
+      "Continue run" in the app: --clear-halt lifts the halt by removing the label of the open
+      question, --set-chain then sets kit:night; nothing else changes. At least one option is
+      required. JSON: haltAufgehoben, ketteGesetzt (Issue #2345). Rejected while KIT_AGENT_MODEL
+      is set.
+
+  node board.mjs app mark <id> --goal plan|implementation
+      Marks an item from the app: removes the other goal, sets goal:plan or goal:implementation
+      and then the chain label from night.chain.label. A card carrying goal:packages or
+      goal:push-prepared is refused unchanged; a label missing on the board is not created.
+      JSON: ok, gesetzt, abgenommen, and grund with ok: false (Issue #2452). Rejected while
+      KIT_AGENT_MODEL is set.
+
+  node board.mjs app unmark <id>
+      Takes marking back: removes the chain label and the goal while the card is marked, carries
+      no run-state label and no task has been created; otherwise ok: false with grund. JSON: ok,
+      abgenommen (Issue #2452). Rejected while KIT_AGENT_MODEL is set.
 
   node board.mjs app version
       JSON with the published app version from the asset app.json of the latest release of
@@ -791,7 +897,7 @@ const { vertragsRepoHolen } = await import("./board/vertraege.mjs");
 // Englisch benannte Config auf die deutschen Namen (Issue #1436, Plan #1420 E10).
 const { normalisiereConfig } = await import("./board/config-namen.mjs");
 // Die Meldung zu einem frueheren deutschen Namen (Issue #1557, Plan #1548).
-const { altnameHinweis, EINGABEWERTE, text, projektSprache, festeZeilen, vertragWoerter, meldungWoerter, markerName, prozessSprache } = await import("./board/namen.mjs");
+const { altnameHinweis, EINGABEWERTE, text, projektSprache, festeZeilen, vertragWoerter, meldungWoerter, markerName, prozessSprache, erkennePraefix } = await import("./board/namen.mjs");
 const { haltFormFehler, haltMeldungBauen } = await import("./board/meldung.mjs");
 // Die Texte des Einstiegs an den Menschen (Issue #1524: im Teil texte/).
 export const { TEXTE } = await import("./texte/board.mjs");
@@ -801,7 +907,7 @@ const { BEGRIFFE } = await import("./texte/entwicklerbegriffe.mjs");
 /** Ein Text des Einstiegs in der Projektsprache (Issue #1477, E13). */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
 /** Die Achsen von board.mjs, englisch wie jeder Name, den das Kommando annimmt (Issue #1557). */
-const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "doctor", "update", "release", "pro", "edition", "app", "config"];
+const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "doctor", "update", "release", "pro", "edition", "app", "config", "pacer"];
 /**
  * Bricht mit einer Meldung ab wie `fail` aus den Grundlagen, das Praefix in der Projektsprache.
  * `fail` selbst stellen die Grundlagen um (Issue #1483).
@@ -883,6 +989,9 @@ async function checkFormVomBoard(tracker, id) {
   }
 }
 
+/** I10 gilt beim Schnitt, also nur fuer eine Datei, und nie fuer `[Task]` und `[Human]` (Plan #2386, E12, E13). */
+const umfangPflicht = (hatDatei, title) => hatDatei && !["task", "mensch"].includes(erkennePraefix(title));
+
 async function issueCheckForm(tracker, config, args) {
   const id = args._[0];
   const hatDatei = args["body-file"] !== undefined;
@@ -899,7 +1008,7 @@ async function issueCheckForm(tracker, config, args) {
   // Die Pflicht hat drei Werte; an pruefeForm gehen zwei Booleans (Issue #1606).
   const pflicht = hatDatei ? true : szenarienPflicht(id, config);
   const ergebnis = pruefeForm(body, title, config, dateien, configWurzel(),
-    { szenarien: pflicht === true, stichtagHinweis: pflicht === "ohne-stichtag" });
+    { szenarien: pflicht === true, stichtagHinweis: pflicht === "ohne-stichtag", umfang: umfangPflicht(hatDatei, title) });
   // E9 (Issue #1662): das Warten als Feld neben ok, ohne Verstoss und ohne Einfluss auf den Exit.
   if (ergebnis.stufe === "fachlich") {
     const wartet = ereignisGrund(body);
@@ -1146,11 +1255,25 @@ async function dispatchIssue(command, args) {
     case "check-protected": return issueCheckGeschuetzt(tracker, args);
     case "hold":    return out(await issueHold(tracker, config, args));
     case "stop-question": return issueStopQuestion(tracker, args);
+    case "dialog":  return issueDialog(tracker, config, args);
     case "history": return issueVorgeschichte(tracker, config, args, HELP);
     case "repair":  return issueReparatur(args);
     default:
       unbekannterBefehl("issue", command);
   }
+}
+
+/**
+ * `issue dialog post|read|answer <id>` und `issue dialog approval` (Issue #2526, #2528, Plan #2521
+ * E3, E19, E20): der Dialog ueber das
+ * Board, Pro-Teil `hosting` hinter dem Tor wie `edition gate hosting`. Den Stand der
+ * Verarbeitung haelt der Teil im Projektordner.
+ */
+async function issueDialog(tracker, config, args) {
+  const teil = await proTeilLaden("hosting");
+  if (teil === null) return;
+  const [befehl, ...rest] = args._;
+  out(await teil.dispatchDialog(befehl, { ...args, _: rest }, { tracker, wurzel: configWurzel(), sprache: projektSprache(config), config, env: process.env }));
 }
 
 async function codeRepoName(host) {
@@ -1382,6 +1505,21 @@ async function codeDelivery(host, config, args) {
   return unbekannterBefehl("code delivery", schritt);
 }
 
+/**
+ * `code backup [--commit <sha>] [--json]` (Issue #2468, Plan #2461 E1): ohne `--commit` der Kopf
+ * des lokalen `mainBranch`, nie `HEAD`. Exit 0 gesichert, 1 abgelehnt oder gescheitert. Der Teil
+ * laedt erst hier.
+ */
+async function codeSicherung(host, config, args) {
+  const { sichern, sicherungsMeldung, offeneAenderungen } = await import("./board/sicherung.mjs");
+  const commit = optionWert(args, "commit") ?? `refs/heads/${config.mainBranch || "main"}`;
+  const ergebnis = await sichern({ commit, config, host });
+  if (args.json) out(ergebnis);
+  else if (ergebnis.ok) process.stdout.write(`${sicherungsMeldung(ergebnis, { offen: offeneAenderungen() })}\n`);
+  else process.stderr.write(`${sicherungsMeldung(ergebnis)}\n`);
+  if (!ergebnis.ok) process.exit(1);
+}
+
 async function dispatchCode(command, args) {
   const config = loadConfig();
   // Braucht keinen Code-Host: Der Abruf geht ueber git an die URL aus der Config.
@@ -1395,6 +1533,7 @@ async function dispatchCode(command, args) {
     case "ci-wait":   return codeCiWait(host, config, args);
     case "protection": return codeSchutz(host, config, args);
     case "delivery":  return codeDelivery(host, config, args);
+    case "backup":    return codeSicherung(host, config, args);
     default:
       unbekannterBefehl("code", command);
   }
@@ -1600,6 +1739,20 @@ async function proTeilLaden(teil) {
 }
 
 /**
+ * Die Achse `pacer` (Issue #2443, Plan #2427 A8, A10): der Eintrag des Taktgebers im Zeitplan des
+ * Betriebssystems, hinter dem Tor von `edition gate pacer`. Ohne den Pro-Teil die Pro-Meldung und
+ * Exit 3, das Projekt bleibt unveraendert. Die Hauptdatei des Teils reicht `pacerBefehl` aus
+ * kit/board/taktgeber-zeitplan.mjs weiter. Ohne Netz: Der Zeitplan liegt auf diesem Rechner.
+ */
+async function taktgeberZeitplan(command) {
+  const teil = await proTeilLaden("pacer");
+  if (teil === null) return;
+  const { exit, ergebnis } = await teil.pacerBefehl(command, { repoRoot: configWurzel(), config: readWorkflowConfig() ?? {} });
+  if (exit !== 0) abbruch(ergebnis.fehler);
+  out(ergebnis);
+}
+
+/**
  * Antwortet fuer die Achsen vor Proxy-Neustart und Config-Zwang; `true`, wenn eine geantwortet hat.
  *
  * `pro run` reicht seine Argumente roh an die Auswertung weiter, die selbst entscheidet, was
@@ -1620,6 +1773,10 @@ async function fruehAntworten(argv) {
     const { proVerfuegbar, proMeldungText } = await import("./board/pro.mjs");
     if (proVerfuegbar("production")) return false;
     proMeldungAusgeben(RELEASE_FUNKTION[argv[1]] ?? "hotfix", proMeldungText);
+    return true;
+  }
+  if (argv[0] === "pacer") {
+    await taktgeberZeitplan(argv[1]);
     return true;
   }
   if (PRO_ACHSEN.includes(argv[0])) {
@@ -1671,9 +1828,9 @@ async function configAntwort(command) {
   if (command !== "strictness") unbekannterBefehl("config", command);
   const { strengeVorgaben, strengeZeile } = await import("./board/strenge.mjs");
   const roh = readWorkflowConfig() ?? {};
-  const { strenge, abweichungen, pushUmfang, mutation, guete, sicherheit, pruefer, auslieferungNachholen } =
+  const { strenge, abweichungen, pushUmfang, mutation, guete, sicherheit, codeReview, pruefer, auslieferungNachholen } =
     strengeVorgaben(normalisiereConfig(roh).config);
-  const vorgaben = { pushUmfang, mutation, guete, sicherheit, pruefer, auslieferungNachholen };
+  const vorgaben = { pushUmfang, mutation, guete, sicherheit, codeReview, pruefer, auslieferungNachholen };
   return { strenge, vorgaben, abweichungen, zeile: strengeZeile({ strenge }, projektSprache(roh)) };
 }
 

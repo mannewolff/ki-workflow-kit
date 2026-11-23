@@ -155,9 +155,10 @@
               "art": {
                 "type": "string",
                 "enum": [
-                  "hinweis"
+                  "hinweis",
+                  "mutation"
                 ],
-                "description": "Die Eintragsart. \"hinweis\" = die Prüfung meldet nur und hält nie an: Sie endet in \"checks.mjs run\" immer grün — mit Fund, ohne Fund und auch beim Absturz des Werkzeugs; Rückgabewert, Fehlermerkmale und Gütemessung werden für sie nicht ausgewertet. Jede Ausgabezeile der Form \"Hinweis: <text>\" steht in \"hinweise\" der Zusammenfassung und als \"hinweis: <text>\" im Block für den Abschlussbericht; endet das Werkzeug mit Exit 2 oder mehr, steht dort genau eine Zeile \"Hinweis-Pruefung gescheitert\" mit dem Kommando. Die Wirksamkeitsauswertung führt einen solchen Eintrag nicht als Pflichtprüfung. Fehlendes Feld = eine gewöhnliche Prüfung, deren Rot den Lauf anhält. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+                "description": "Die Eintragsart. \"mutation\" = eine Mutationsprüfung: Sie wird nicht nach ihrer Gesamtdauer abgebrochen, sondern erst, wenn sie die unter \"checkLimits.silenceMin\" eingestellte Zeit lang nichts ausgegeben hat, und muss deshalb laufend Fortschritt ausgeben; im Build-Dienst gilt das nicht. \"hinweis\" = die Prüfung meldet nur und hält nie an: Sie endet in \"checks.mjs run\" immer grün — mit Fund, ohne Fund und auch beim Absturz des Werkzeugs; Rückgabewert, Fehlermerkmale und Gütemessung werden für sie nicht ausgewertet. Jede Ausgabezeile der Form \"Hinweis: <text>\" steht in \"hinweise\" der Zusammenfassung und als \"hinweis: <text>\" im Block für den Abschlussbericht; endet das Werkzeug mit Exit 2 oder mehr, steht dort genau eine Zeile \"Hinweis-Pruefung gescheitert\" mit dem Kommando. Die Wirksamkeitsauswertung führt einen solchen Eintrag nicht als Pflichtprüfung. Fehlendes Feld = eine gewöhnliche Prüfung, deren Rot den Lauf anhält. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
               }
             },
             "required": [
@@ -376,6 +377,14 @@
           ],
           "description": "Wann die Sicherheitsprüfung läuft: \"before-push\" vor jedem Veröffentlichen, \"before-delivery\" erst vor der Auslieferung."
         },
+        "codeReview": {
+          "type": "string",
+          "enum": [
+            "aus",
+            "an"
+          ],
+          "description": "Ob in Pro vor dem Veröffentlichen ein Modell den Code liest, das ihn nicht geschrieben hat: \"on\" es läuft von selbst mit der Prüfung je Karte, \"off\" es läuft nur, wenn jemand es von Hand anstößt."
+        },
         "pruefer": {
           "type": "object",
           "properties": {
@@ -399,7 +408,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Einzelne Abweichungen von dem, was die Strenge vorgibt (optional). Jeder gesetzte Schalter gilt statt der Vorgabe der Strenge; nur hier lassen sich in \"light\" Mutationstest und Sicherheitsprüfung wieder einschalten. Fehlender Block = es gilt, was die Strenge vorgibt. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+      "description": "Einzelne Abweichungen von dem, was die Strenge vorgibt (optional). Jeder gesetzte Schalter gilt statt der Vorgabe der Strenge; nur hier lassen sich in \"light\" Mutationstest, Sicherheitsprüfung und Code-Review wieder einschalten. Fehlender Block = es gilt, was die Strenge vorgibt. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
     },
     "guetekommandos": {
       "type": "array",
@@ -442,6 +451,12 @@
       "minimum": 1,
       "default": 20,
       "description": "Zielmarke für einen Hotfix in Minuten: von der Phrase \"hotfix production\", bis der Fix markiert auf productionBranch liegt; Bauen und Starten beim Projekt zählen nicht mit. Die Marke ist ein Ziel, keine Abbruchgrenze: Wird sie überschritten, meldet das Kit den erreichten Stand und läuft weiter. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+    },
+    "paketGroesseZeilen": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 800,
+      "description": "Größenmarke für die geänderten Zeilen eines Arbeitspakets beim Schnitt eines Plans in Pakete. Ein Paket, dessen geschätzter Umfang darüber liegt, wird weiter geteilt, bevor es angelegt wird; lässt es sich fachlich nicht teilen, steht der Grund im Paket. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
     },
     "runsInstance": {
       "type": "boolean",
@@ -531,6 +546,11 @@
       "minLength": 1,
       "description": "Die Fremd-Variante des Reviewer-Paares reviewModel/reviewCommand: Kommandozeile einer fremden CLI (z.B. 'codex exec --model gpt-5'), die den Review-Prompt über stdin bekommt und ihre Antwort auf stdout schreibt. Sie wird ohne Shell am Leerraum zerlegt: Anführungszeichen, Pipes und Variablen wirken nicht. Genau eines der beiden Felder ist gesetzt; 'gesetzt' heißt, dass der Schlüssel vorhanden ist — ein Leer-String ist ungültig, nicht 'nicht gesetzt'. Darf in workflow.config.local.json persönlich überschrieben werden."
     },
+    "reviewFamily": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Die Modellfamilie des Prüfers aus reviewCommand, etwa 'openai' oder 'claude'. Das selbsttätige Code-Review vergleicht sie mit den Autor-Modellen der gelesenen Karten und lässt einen Prüfer derselben Familie nicht lesen. Fehlt sie, leitet das Kit die Familie aus dem ersten Wort von reviewCommand ab. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+    },
     "reviewLesegrenze": {
       "type": "string",
       "description": "Gehört zu reviewCommand: der Nur-Lese-Schalter der fremden CLI, den das Kit an die Kommandozeile hängt (z.B. '--sandbox read-only'), am Leerraum zerlegt wie reviewCommand. Für codex kennt das Kit den Schalter selbst; für jedes andere Werkzeug steht er hier. Darf in workflow.config.local.json persönlich überschrieben werden; setzt die persönliche Datei reviewModel, weicht reviewReadLimit mit reviewCommand."
@@ -568,6 +588,12 @@
           "minLength": 1,
           "description": "Phrase für das Zurückkehren zur Vorversion, ohne Karte.",
           "default": "rollback production"
+        },
+        "sicherung": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Phrase für das Sichern: bringt den lokalen Stand ohne Prüfung auf den Sicherungszweig dieses Rechners. Vorgabe ist 'push sicherung' im deutschen und 'push backup' im englischen Projekt.",
+          "default": "push sicherung"
         }
       },
       "required": [],
@@ -577,7 +603,8 @@
         "push": "push main",
         "merge": "merge production",
         "hotfix": "hotfix production",
-        "rollback": "rollback production"
+        "rollback": "rollback production",
+        "sicherung": "push sicherung"
       }
     },
     "local": {
@@ -711,6 +738,10 @@
               "lesegrenze": {
                 "type": "string",
                 "description": "Nur bei kind 'command': der Nur-Lese-Schalter des fremden Werkzeugs, den das Kit an die Kommandozeile hängt (z.B. '--sandbox read-only'), am Leerraum zerlegt wie command. Für codex kennt das Kit den Schalter selbst; für jedes andere Werkzeug steht er hier. Bei kind 'claude' ist das Feld ein Fehler."
+              },
+              "family": {
+                "type": "string",
+                "description": "Modellfamilie dieses Prüfers, zum Beispiel 'openai' oder 'claude'. Das selbsttätige Code-Review lässt keinen Prüfer aus der Familie eines Autor-Modells lesen. Fehlt das Feld, leitet das Kit die Familie aus model ab, sonst aus name."
               }
             },
             "required": [
@@ -1237,6 +1268,99 @@
       "required": [],
       "additionalProperties": false
     },
+    "taktgeber": {
+      "type": "object",
+      "description": "Der Taktgeber: Er sieht von selbst nach, welche fachliche Anforderung als Nächstes dran ist, und schickt genau diese eine Karte in den nächsten Schritt — in Ausbaustufe 1 zur Prüfung, mit Zustimmung zu Ausbaustufe 2 auch zu Plan, Prüfung des Plans und Arbeitspaketen. Freigabe zum Umsetzen, Veröffentlichen und Übertragen in die Produktion bleiben beim Menschen. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, und der Taktgeber ist abgeschaltet. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "properties": {
+        "eingeschaltet": {
+          "type": "boolean",
+          "default": false,
+          "description": "Schaltet den Taktgeber für dieses Projekt ein. Abgeschaltet ändert sich nichts; schaltet der Mensch ihn ab, endet, was schon läuft, regulär, und Neues beginnt nicht."
+        },
+        "stufe2": {
+          "type": "boolean",
+          "default": false,
+          "description": "Die Zustimmung zu Ausbaustufe 2: Aus einer geprüften und geklärten Anforderung stößt der Taktgeber Plan, Prüfung des Plans und Arbeitspakete an. Ohne sie bleibt er bei der Prüfung. Die Zustimmung gilt je Projekt und ersetzt das Kennzeichen an der einzelnen Karte."
+        },
+        "tageskostenUsd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 20,
+          "description": "Wie viel der Taktgeber je Tag höchstens ausgeben darf, in US-Dollar. Geprüft vor jedem Start; ein laufender Durchgang endet regulär. Die Grenze gilt zusätzlich zum Rahmen je Lauf."
+        },
+        "abstandMinuten": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 60,
+          "description": "Fester Abstand in Minuten, in dem der Taktgeber zusätzlich zum Ende jedes Laufs an der Reihe ist."
+        },
+        "dialogMinuten": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "Abstand in Minuten, in dem der Taktgeber im Fernbetrieb nach neuen Ideen, Antworten und Gesprächszügen sieht. Gilt nur zusammen mit hosting.mode; jeder Dialog zählt gegen die Kostengrenze je Tag."
+        },
+        "rechner": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe. Ohne ihn taktet kein Rechner, und der Durchgang nennt das."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "fernbetrieb": {
+      "type": "object",
+      "description": "Der Fernbetrieb: Das Kit arbeitet beim Anbieter, und der Kunde arbeitet allein mit Leitstand und App. Optional — fehlt der Block, gilt kein Fernbetrieb, und alles bleibt, wie es ist. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "properties": {
+        "art": {
+          "type": "string",
+          "enum": ["provider"],
+          "description": "Schaltet den Fernbetrieb ein: Klärung, Prüfung, Planung, Umsetzung und Veröffentlichen laufen im Rechenzentrum des Anbieters, Fragen und Freigaben gehen über das Board. Erlaubt ist nur dieser Wert; ohne ihn gilt kein Fernbetrieb."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "sicherung": {
+      "type": "object",
+      "description": "Das Sichern auf den Sicherungszweig dieses Rechners, ohne Prüfung. Optional — fehlt der Block oder ein Feld darin, ist das automatische Sichern aus, und Runner und 'push main' verhalten sich wie ohne die Einstellung. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "properties": {
+        "automatisch": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatisch sichern: Der unbeaufsichtigte Lauf sichert nach jedem Commit eines Pakets, und 'push main' zieht die Sicherung dieses Rechners auf den gepushten Stand nach. Aus ändert sich nichts; das Sichern von Hand geht unabhängig davon."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "pruefGrenzen": {
+      "type": "object",
+      "description": "Die Zeitgrenzen, nach denen das Kit eine hängende Prüfung abbricht. Sie stehen in einem eigenen Block und nicht unter `night`, weil sie auch interaktiv gelten. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "properties": {
+        "arbeitMin": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "Obergrenze in Minuten für einen Prüflauf während der Arbeit und beim Abschluss. Sie gilt auch, wenn die bisherigen Läufe länger waren; bricht sie einen Lauf ab, nennt die Abbruchmeldung diese Einstellung."
+        },
+        "veroeffentlichenMin": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 20,
+          "description": "Obergrenze in Minuten für einen Prüflauf vor dem Veröffentlichen und für den Integrationslauf auf dem eigenen Rechner. Sie gilt auch, wenn die bisherigen Läufe länger waren; bricht sie einen Lauf ab, nennt die Abbruchmeldung diese Einstellung."
+        },
+        "stilleMin": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 5,
+          "description": "Minuten ohne Ausgabe, nach denen das Kit eine Mutationsprüfung abbricht. Die Obergrenzen gelten für sie nicht; eine Mutationsprüfung, die keinen Fortschritt ausgibt, endet nach dieser Stille."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
     "aufwand": {
       "type": "object",
       "description": "Der Aufwand des Prozesses (unbeaufsichtigte Läufe): wie viele Ergebnisstände die Auswertung betrachtet und ab welchen Schwellen sie einen Befund meldet. Der Befund ist kein Gate, er hält keinen Lauf und kein Veröffentlichen auf. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, damit ein bestehendes Projekt die Auswertung ohne weitere Einrichtung bekommt. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
@@ -1510,7 +1634,8 @@
       "push": "push main",
       "merge": "merge production",
       "hotfix": "hotfix production",
-      "rollback": "rollback production"
+      "rollback": "rollback production",
+      "sicherung": "push sicherung"
     },
     "local": {
       "issuesDir": "issues"

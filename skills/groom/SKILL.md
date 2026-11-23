@@ -7,6 +7,11 @@ user-invocable: true
 
 # Groom
 
+Kapitel interaktiv: documents, reviews
+Kapitel unbeaufsichtigt: documents, reviews, remote-operation
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`, unbeaufsichtigt `Geladen: Kern, documents, reviews, remote-operation`.
+
 Ein Fachplan, den Modelle geprüft haben, trägt oft noch offene Fragen an den PO, ein geprüfter Umsetzungsplan ebenso. Dieser Skill führt durch sie: Er legt alle offenen Fragen unter `## Offene Fragen an den PO` — beim Umsetzungsplan unter `## Offene Fragen` — in einer Vorlage vor, jede mit Empfehlung, Begründung und fertiger Einarbeitung. Der Mensch liest im Stück, klärt einzelne Nummern vorab im Gespräch, stellt welche zurück oder widerspricht; sein Ja übernimmt alle übrigen wie empfohlen. Danach schreibt die Session in einem Zug den Body, den Vermerk „Keine“ und `kit:clarified`, und der Fachplan ist bereit für `/techplan`.
 
 Das Mechanische trägt das Kommando `issue questions`: welche Fragen offen sind, ob der Ablauf beginnen darf, welcher Kommentar die Stopp-Frage trägt, ob ein neuer Body Kennzeichnungszeilen und Antworten behält, wie der Vermerk lautet, ob die Karte Szenarien braucht und was sich an Kriterien, Szenarien und Nicht-Zielen geändert hat. Es liest nur. Empfehlung, Einarbeitung und Folgefragen sind Urteil der Session und stehen hier.
@@ -17,7 +22,7 @@ Das Mechanische trägt das Kommando `issue questions`: welche Fragen offen sind,
 
 ### 1. Einstieg
 
-`/groom #N` nimmt genau einen Fachplan oder Umsetzungsplan. Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten. Dieselbe Bedingung prüft das Kommando und weist mit dem Grund `unbeaufsichtigt` ab.
+`/groom #N` nimmt genau einen Fachplan oder Umsetzungsplan. Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten. Dieselbe Bedingung prüft das Kommando und weist mit dem Grund `unbeaufsichtigt` ab. Ausgenommen ist die Betriebsart Board-Dialog (`KIT_DIALOG=board`): Dort antwortet der PO an der Karte, und der Skill folgt dem Abschnitt „Board-Dialog“.
 
 ```bash
 node .claude/kit/board.mjs issue questions <N>
@@ -31,7 +36,7 @@ Meldet `fragen` Absätze unter `ungegliedert`, steht ihre Gliederung in nummerie
 
 ### 2. Start-Body ablegen
 
-Den Body, wie er jetzt am Board steht, legt der Skill als `<tmpdir>/<N>-groom-start.md` ab — gegen ihn misst Schritt 9, was sich an Kriterien, Szenarien und Nicht-Zielen geändert hat. Die Datei entsteht nach der Transportregel aus `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board“: erst `printenv TMPDIR` (bleibt die Ausgabe leer, gilt `/tmp`), dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Dasselbe gilt für jeden neuen Body in Schritt 6 und 8. Scheitert ein Dateischritt, gilt: Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung.
+Den Body, wie er jetzt am Board steht, legt der Skill als `<tmpdir>/<N>-groom-start.md` ab — gegen ihn misst Schritt 9, was sich an Kriterien, Szenarien und Nicht-Zielen geändert hat. Die Datei entsteht nach der Transportregel (Regel `R-board-text-via-file`): erst `printenv TMPDIR` (bleibt die Ausgabe leer, gilt `/tmp`), dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Dasselbe gilt für jeden neuen Body in Schritt 6 und 8. Scheitert ein Dateischritt, gilt: Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung.
 
 ### 3. Szenarien ergänzen
 
@@ -54,13 +59,13 @@ Für jede offene Frage, in ihrer Reihenfolge, bereitet der Skill vor:
 - die Änderung an Ziel, fachlichen Akzeptanzkriterien oder Nicht-Zielen, die aus der Empfehlung folgt;
 - erzwingt die Empfehlung eine Folgefrage, steht sie mit Begründung, warum sie nötig ist, und mit eigener Empfehlung in derselben Vorlage — als neue Frage am Ende der Liste. Steht der Vermerk „Keine“ schon im Abschnitt, nimmt dieselbe Änderung ihn heraus.
 
-Beim Umsetzungsplan liest den Block `kit-vorlage` (Schritt 6) jemand aus dem Fachbereich: Frage, Empfehlung und Grund formuliert der Skill dort in Alltagssprache, ohne Begriffe aus der Softwareentwicklung — Maßstab ist das Feld `begriffe` aus `node .claude/kit/board.mjs names`. Die Antwortzeile im Body darf beim Plan die Begriffe des Plans tragen; sie gibt dieselbe Entscheidung wieder. Für Aufbau und Wortwahl jeder Frage an den PO gilt `CLAUDE-workflow.md`, Abschnitt „Meldungen an den PO“.
+Beim Umsetzungsplan liest den Block `kit-vorlage` (Schritt 6) jemand aus dem Fachbereich: Frage, Empfehlung und Grund formuliert der Skill dort in Alltagssprache, ohne Begriffe aus der Softwareentwicklung — Maßstab ist das Feld `begriffe` aus `node .claude/kit/board.mjs names`. Die Antwortzeile im Body darf beim Plan die Begriffe des Plans tragen; sie gibt dieselbe Entscheidung wieder. Für Aufbau und Wortwahl jeder Frage an den PO gilt Regel `R-po-messages`.
 
 Lässt sich ein Punkt nicht als Frage mit Empfehlung fassen, steht er in der Vorlage als „im Gespräch zu klären“, ohne Empfehlung; der Skill klärt ihn nach dem Ja im freien Gespräch und legt das Ergebnis als Antwort zur Zustimmung vor.
 
 Eigene Prüffunde bringt der Skill nicht ein: Jede Änderung am Body stammt aus einer Antwort des Menschen oder, bei den Szenarien aus Schritt 3, aus seiner Zustimmung.
 
-**Empfehlungen gegen Bestand und gegeneinander prüfen.** Bevor die Vorlage entsteht, sucht der Skill die Vorgeschichte, außer `history` ist `false`, mit Begriffen aus Titel und Fragen: `node .claude/kit/board.mjs issue history --terms <begriff> --without <N>`, je Begriff ein `--terms` (Regel in `CLAUDE-workflow.md`, Abschnitt „Vorgeschichte“). Er liest die Treffer und prüft jede Empfehlung daran und am Code: Widerspricht sie einer früheren PO-Antwort, einem Nicht-Ziel oder dem heutigen Verhalten, steht beim Punkt, was dort entschieden ist und warum die Empfehlung gilt oder angepasst ist. Danach gleicht er die Empfehlungen untereinander ab. Hängt ein Punkt an einem anderen oder widersprechen sich zwei, steht das beim Punkt. Beides steht in der Begründung der Frage und im Feld `grund` des Blocks `kit-vorlage`; ohne Fund steht dort nichts dazu. Das ist kein eigener Prüffund im Sinn des Absatzes davor: Es begründet eine Empfehlung und ändert allein nichts am Body. Die Form bleibt: eine Vorlage, ein Ja, Widerspruch nur, wo nötig. Ein Fund wird keine Einzelfrage und hält nichts an.
+**Empfehlungen gegen Bestand und gegeneinander prüfen.** Bevor die Vorlage entsteht, sucht der Skill die Vorgeschichte, außer `history` ist `false`, mit Begriffen aus Titel und Fragen: `node .claude/kit/board.mjs issue history --terms <begriff> --without <N>`, je Begriff ein `--terms` (Regel `R-history-search`). Er liest die Treffer und prüft jede Empfehlung daran und am Code: Widerspricht sie einer früheren PO-Antwort, einem Nicht-Ziel oder dem heutigen Verhalten, steht beim Punkt, was dort entschieden ist und warum die Empfehlung gilt oder angepasst ist. Danach gleicht er die Empfehlungen untereinander ab. Hängt ein Punkt an einem anderen oder widersprechen sich zwei, steht das beim Punkt. Beides steht in der Begründung der Frage und im Feld `grund` des Blocks `kit-vorlage`; ohne Fund steht dort nichts dazu. Das ist kein eigener Prüffund im Sinn des Absatzes davor: Es begründet eine Empfehlung und ändert allein nichts am Body. Die Form bleibt: eine Vorlage, ein Ja, Widerspruch nur, wo nötig. Ein Fund wird keine Einzelfrage und hält nichts an.
 
 ### 6. Vorlage zeigen, nach dem Ja in einem Zug schreiben
 
@@ -127,6 +132,46 @@ node .claude/kit/board.mjs issue questions <N> --compare <tmpdir>/<N>-groom-star
 
 Ist unter `aenderungen` ein Kriterium, ein Nicht-Ziel oder ein Szenario ergänzt, gestrichen oder umformuliert, trägt `vorschlag` die erneute Prüfung (`/issue-review #<N>`): Der Skill schlägt sie vor und nennt die geänderten Kriterien, Nicht-Ziele und Szenarien (diese mit Titel). Der Vorschlag ist eine Nennung im Abschluss, keine Frage. Ist `vorschlag` null, schlägt er nichts vor — auch ein in Schritt 3 ergänzter Abschnitt führt so zur erneuten Prüfung. Steht der Vermerk, ist der Weg danach `/techplan #<N>`, beim Umsetzungsplan `/issues #<N>`.
 
+## Board-Dialog
+
+**Pro.** Mit `KIT_DIALOG=board` (Regel `R-board-dialog-mode`) wartet keine Sitzung auf den PO. Der Ablauf zerfällt in zwei Teile, jeder in einer eigenen Sitzung: Die Vorlage aus Schritt 6 steht als Rückfrage an der Karte, und was der PO sonst tippt, steht in seinem Kommentar `## Antwort` mit dem Block `kit-antwort` (Regel `R-board-dialog`). Ohne die Variable gilt der Ablauf oben unverändert. Welcher Teil dran ist, sagt nach dem Einstieg:
+
+```bash
+node .claude/kit/board.mjs issue dialog read <N>
+```
+
+`rueckfrage: null` heißt Teil 1, `antwortUnverarbeitet: true` heißt Teil 2. Ist eine Rückfrage offen und keine Antwort neu, endet der Skill ohne Änderung: Die Rückfrage wartet auf den PO.
+
+### Teil 1: Rückfrage ablegen
+
+Die Schritte 1 bis 5 laufen wie oben. Die Vorlage aus Schritt 6 — Szenarien-Vorschlag, Stopp-Frage, offene Fragen, Vermerk, am Ende der Block `kit-vorlage` — entsteht ohne Kopf als `<tmpdir>/<N>-groom-rueckfrage.md` nach der Transportregel (Regel `R-board-text-via-file`); den Kopf `## Rückfrage` setzt das Kommando:
+
+```bash
+node .claude/kit/board.mjs issue dialog post <N> --file <tmpdir>/<N>-groom-rueckfrage.md
+```
+
+Danach endet der Skill. Die Sitzung wartet nicht auf die Antwort und schreibt nichts in den Fachplan.
+
+### Teil 2: Antwort übernehmen
+
+Der Skill legt den Start-Body ab wie in Schritt 2 und liest die Antworten auf die Rückfrage, zusammengeführt je Nummer:
+
+```bash
+node .claude/kit/board.mjs issue dialog answer <N>
+```
+
+Nennt `formVerletzt` eine Antwort, schreibt der Skill nichts in den Fachplan; er meldet je Antwort `regel` und `grund` und endet ohne `--done`. Sonst gilt die Antwort mit derselben Bedeutung wie getippt: `ja: true` gilt wie `Ja` (Ergebnis `uebernommen`, Inhalt ist die `einarbeitung` der Nummer), `wahl` und `text` gelten wie eine vorab geklärte Fassung nach `Klären <n>:` (Ergebnis `gewaehlt` oder `eigeneAntwort`, Inhalt im Feld `antwort`), `zurueckstellen` gilt wie `<n> zurückstellen`. Urheber und Datum der Antwortzeile sind Verfasser und Datum des Kommentars `## Antwort`, den `von` nennt; beide stehen in `node .claude/kit/board.mjs issue get <N>`.
+
+Geschrieben werden wie in Schritt 6 die entschiedenen Nummern, über `issue questions <N> --body-file` und `issue update <N> --body-file`. Eine zurückgestellte oder unbeantwortete Nummer (`punkteOffen`) bleibt offen wie heute: ohne Antwortzeile, ohne Vermerk „Keine“, ohne `kit:clarified`; die Rückfrage bleibt offen, und eine weitere Antwort des PO ergänzt sie (Regel `R-board-dialog-open`). Ist nichts mehr offen, folgen Vermerk „Keine“ und `kit:clarified` wie in Schritt 8 und der Abschluss wie in Schritt 9. Lässt eine eigene Antwort etwas offen oder erzwingt sie eine Folgefrage, legt der Skill eine neue Rückfrage mit den noch offenen Nummern ab, die die alte ersetzt — `issue dialog post <N> --file <tmpdir>/<N>-groom-rueckfrage.md --ersetzt <kennung>`.
+
+Am Ende merkt er die Antworten als verarbeitet:
+
+```bash
+node .claude/kit/board.mjs issue dialog answer <N> --done
+```
+
+Eine `## Antwort` schreibt der Skill nie selbst.
+
 ## Stop-Punkte
 
 - Kein Label setzen oder abnehmen — `review:done` und `kit:clarify` bleiben, wie sie sind; `kit:clarify` nimmt allein der Mensch ab. Einzige Ausnahme: `kit:clarified` nach dem Vermerk „Keine“ (Schritt 8); abgenommen wird auch dieses nie.
@@ -135,4 +180,5 @@ Ist unter `aenderungen` ein Kriterium, ein Nicht-Ziel oder ein Szenario ergänzt
 - Kein `[Plan]` anlegen — das ist `/techplan`.
 - Keine Bewegung der Karte auf dem Board.
 - Nichts schreiben ohne Zustimmung — sie gilt der ganzen Vorlage; ein `Klären` ist keine —, und nie einen Body, den `issue questions --body-file` abgewiesen hat.
-- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt): nicht beginnen.
+- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen.
+- Im Board-Dialog: nie selbst eine `## Antwort` schreiben, nie auf eine Antwort warten.

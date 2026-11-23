@@ -75,8 +75,13 @@ export function isStateColumn(status, config) {
 //
 // `input` geht als Standardeingabe an den Prozess (Issue #1406): Ein JSON-Koerper fuer
 // `gh api --input -` braucht so weder eine Zwischendatei noch eine Shell.
-export function exec(datei, args = [], { spawn = spawnSync, env = process.env, input } = {}) {
-  const res = spawn(datei, args, input === undefined ? { encoding: "utf-8", env } : { encoding: "utf-8", env, input });
+export function exec(datei, args = [], { spawn = spawnSync, env = process.env, input, maxBuffer } = {}) {
+  const res = spawn(datei, args, {
+    encoding: "utf-8",
+    env,
+    ...(input === undefined ? {} : { input }),
+    ...(maxBuffer === undefined ? {} : { maxBuffer }),
+  });
   if (res.error) {
     // Haeufigster Fall: das CLI ist nicht installiert (ENOENT).
     throw new Error(res.error.code === "ENOENT" ? t("nichtGefunden", { datei }) : res.error.message);
@@ -564,4 +569,15 @@ export function umgebungsWert(env, name) {
     if (schluessel.toUpperCase() === name) wert = w;
   }
   return wert;
+}
+
+/**
+ * Gilt die Sperre „unbeaufsichtigt“ fuer Triage, Grooming und die Entscheidungsbefehle der App?
+ * Ja bei gesetztem, nicht leerem `KIT_AGENT_MODEL` — ausser in der Betriebsart Board-Dialog:
+ * Traegt `KIT_DIALOG` genau den Wert `board`, wartet keine Sitzung auf einen Menschen, und die
+ * Sperre entfaellt (Plan #2521 E4). Jeder andere Wert und eine leere Variable lassen sie stehen.
+ */
+export function ohneAufsichtGesperrt(env) {
+  if (String(env?.KIT_AGENT_MODEL ?? "").trim() === "") return false;
+  return env?.KIT_DIALOG !== "board";
 }

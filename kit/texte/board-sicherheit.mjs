@@ -7,7 +7,8 @@
  * Vertragswerte bleiben ausserhalb: die Ergebnisse `gruen`, `ok`, `kritisch`, `ausfall`, die
  * Schweregrade, die Fundblock-Zeilen der Rolle `sicherheit` und die Zeile `Verursacher:`.
  * Der Kartentitel `Sicherheit: <Angriffsklasse> in <Datei>` ist die Kennung eines Befunds
- * und steht darum in beiden Sprachen gleich.
+ * und steht darum in beiden Sprachen gleich, ebenso `Code-Review: <Art> in <Datei>` (Issue #2539).
+ * Die Schluessel mit `review_` sind die Texte der Rolle `code-review`.
  */
 
 export const TEXTE = Object.freeze({
@@ -22,6 +23,18 @@ export const TEXTE = Object.freeze({
     kontextEinleitung: "Die Sicherheitspruefung vor dem Push meldete diesen Befund, im Wortlaut:",
     verursacherKeine: "keine Karte, deren Commits seit {basis} die Fundstelle beruehrt haben",
     verursacherUnbekannt: "nicht bestimmbar ({fehler})",
+    verursacherUngeklaert: "ungeklärt",
+    reviewBaseFehlt: "review-result --cards braucht --base <anker>: Die Verursacher-Karten kommen aus den Commits seit dem Anker",
+    review_kontextEinleitung: "Das selbsttaetige Code-Review meldete diesen Fund, im Wortlaut:",
+    review_sitzungsumfang: "passt — ein Fund in einer Datei, behoben mit einem Test, der ihn nachstellt.",
+    review_stufengrund: "Fund des Code-Reviews: Der Test muss den Fehler nachstellen, bevor er behoben wird.",
+    review_aufgabeTest: "Zuerst einen Test schreiben, der den Fund nachstellt, und rot laufen lassen.",
+    review_aufgabeEinleitung: "Den Fund an der Fundstelle beheben:",
+    review_akzeptanz: "Ein Test stellt den Fund nach und belegt, dass er behoben ist: {titel} ({fundstelle})",
+    review_poErneutWas: "Das Code-Review vor dem Veröffentlichen hat diesen Mangel noch einmal gefunden. Er ist also noch nicht behoben.",
+    review_poErneutHandlung: "Gib diese Karte frei, damit der Mangel behoben wird, falls das noch nicht geschehen ist.",
+    review_kommentarKopf: "## Code-Review-Fund erneut gefunden",
+    review_kommentarEinleitung: "Das selbsttaetige Code-Review fand diesen Fund erneut (Anker {basis}), im Wortlaut:",
     sitzungsumfang: "passt — ein Befund in einer Datei, behoben mit einem Test, der den Angriff nachstellt.",
     stufengrund: "Sicherheitsbefund: Die Abwehr muss den Angriff nachstellen und die Vertrauensgrenze halten.",
     aufgabeEinleitung: "Den Befund an der Fundstelle beheben:",
@@ -45,6 +58,18 @@ export const TEXTE = Object.freeze({
     kontextEinleitung: "The security check before the push reported this finding, verbatim:",
     verursacherKeine: "no card whose commits since {basis} touched the location",
     verursacherUnbekannt: "not determinable ({fehler})",
+    verursacherUngeklaert: "unresolved",
+    reviewBaseFehlt: "review-result --cards needs --base <anchor>: the causing cards come from the commits since the anchor",
+    review_kontextEinleitung: "The automatic code review reported this finding, verbatim:",
+    review_sitzungsumfang: "fits — one finding in one file, fixed with a test that reproduces it.",
+    review_stufengrund: "Code review finding: the test must reproduce the defect before it is fixed.",
+    review_aufgabeTest: "First write a test that reproduces the finding, and run it red.",
+    review_aufgabeEinleitung: "Fix the finding at the location:",
+    review_akzeptanz: "A test reproduces the finding and shows that it is fixed: {titel} ({fundstelle})",
+    review_poErneutWas: "The code review before publishing found this defect again. It has therefore not been fixed yet.",
+    review_poErneutHandlung: "Release this card so that the defect gets fixed, if that has not happened yet.",
+    review_kommentarKopf: "## Code review finding found again",
+    review_kommentarEinleitung: "The automatic code review found this finding again (anchor {basis}), verbatim:",
     sitzungsumfang: "fits — one finding in one file, fixed with a test that reproduces the attack.",
     stufengrund: "Security finding: the defence must reproduce the attack and hold the trust boundary.",
     aufgabeEinleitung: "Fix the finding at the location:",

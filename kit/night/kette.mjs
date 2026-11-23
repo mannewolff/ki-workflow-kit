@@ -36,7 +36,7 @@ import { createHash } from "node:crypto";
 
 import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnlegen, einheitErgaenzen, gitClean, gitReste,
   laufMelden, resteText, schreibeErgebnisstand, schrittBeginnen, schrittEnden, vergleicheText,
-  normalisiereConfig, vermerkeOhneArbeit } from "./grundlagen.mjs";
+  normalisiereConfig, prueferVorgaengeBuchen, vermerkeOhneArbeit, vorgangAbschliessen } from "./grundlagen.mjs";
 import { ABBRUCH_BUDGET_MS, LAUF_KONTEXT, LAUF_ORDNER, RECHNER, abgeben, laufIdAus, exitText, journalLesen, laufAnhalten,
   anhaltenLaeuft, laufLebt, laufPositionSetzen, pulsZustandSetzen, standSetzen } from "./laufstand.mjs";
 import { UMSETZUNG_WARTEN_MS, VORBEREITUNG_DATEI, abschlussDesLaufs, aufUmsetzungWarten, befundeZurueckUndVorschlagen, buildDienstPunkt,
@@ -50,10 +50,11 @@ import { flatten, kennzahlenAddieren, ketteBudgetDefaults, kostenAddieren, KETTE
   ladeKetteUebergaenge, ladePruefLaufBudget, leseErgebnisText, leseKennzahlen, neueKommentare, runSession,
   KETTE_ZIELE, PLANREVIEW_LABELS, pruefreihenVon, SESSION_ABHAENGIGKEITEN, varianteVon, zielVon, zielLabelName,
   istZielLabel, kennzeichenName, kennzeichenNamen, kitLabel, LOKALER_KOMMENTARKOPF } from "./session.mjs";
-import { berichtFuerKette, berichtSchreiben, hatPlanReviewMarker, kommentareVon, planReviewWert,
+import { berichtFuerKette, berichtSchreiben, hatFachplanReviewMarker, hatPlanReviewMarker, kommentareVon, planReviewWert,
   pruefBericht, vorbereitungsBericht, wartendeMenschenschritte } from "./bericht.mjs";
 import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, geschuetztAmBoardVermerken, hatKlaerenLabel, laufeRunde,
   pruefeIssueGates, rundenMerker, traegtLabel, vermerkBauen, gateVermerk, wartendVermerk, wartendeSession } from "./wartend.mjs";
+import { sichernNachPaket } from "./sicherung.mjs";
 import { integrationAusVorbereitung, integrationFahren, integrationObergrenzeMs, kartenpruefungStattText, menschKarte,
   vorbereitungProText, vorbereitungStattText } from "./integration.mjs";
 
@@ -715,7 +716,7 @@ export function abdeckungPlanPrompt(planId, paketIds) {
  * ohne beide Praefixe bekommt dort ihren Grund. Zwei Praefix-Proben — eine je Art —
  * liefen bei der ersten Aenderung auseinander.
  */
-function kettenAusschluss(issue, kettenLabel, config) {
+export function kettenAusschluss(issue, kettenLabel, config) {
   if (issue.status !== "backlog") return t("nichtInBacklog", { status: issue.status ?? t("unbekannt") });
   const wartet = ereignisGrundVon(issue);
   if (wartet !== null) return t("ketteEreignis", { grund: wartet, id: issue.id });
@@ -929,10 +930,10 @@ function ausschlussGrund(issue, art, label, issues, config) {
  * liefert den lebenden Halter `{ karte, laufId }` oder `null`, wie `wurzelBelegt`. Auch sie
  * verbraucht keinen Platz.
  */
-export function waehleKettenKandidaten(issues, label, max, { belegt = () => null, sache = "night", config = ZUSTAND.config, karte = null } = {}) {
+export function waehleKettenKandidaten(issues, label, max, { belegt = () => null, sache = "night", config = ZUSTAND.config, karte = null, pacer = false } = {}) {
   // Der gesetzte Wert und beide Vorgabenamen (Issue #1425, Plan #1420 E7).
   const gekennzeichnet = (issues || []).filter((i) => kennzeichenName(i?.labels, label, sache));
-  const { alle, fehlt } = auswahlMenge(issues || [], gekennzeichnet, karte, label);
+  const { alle, fehlt } = auswahlMenge(issues || [], gekennzeichnet, karte, label, { pacer });
   if (fehlt !== null) return { kandidaten: [], uebersprungen: [fehlt], liegengeblieben: [] };
   const gruende = new Map();
   const auftraege = [];
@@ -987,9 +988,15 @@ function gleicheNummer(a, b) {
  * Die Karten, die die Auswahl prueft (Issue #1942): ohne `--card` alle gekennzeichneten, mit
  * `--card` nur diese. `fehlt` ist der Eintrag fuer `uebersprungen`, wenn sie nicht vorgemerkt
  * ist. Die Plaene fuer die Kollision kommen weiter aus allen gekennzeichneten Karten.
+ *
+ * Mit `pacer` gilt die genannte Karte ohne Kennzeichen als vorgemerkt (Issue #2438, Plan #2427,
+ * A1, A4): Der Taktgeber nennt sie, und das Kennzeichen des Menschen braucht er nicht. Steht sie
+ * nicht am Board, bleibt der Grund. Auch der Prueflauf waehlt hierueber.
  */
-function auswahlMenge(issues, gekennzeichnet, karte, label) {
+export function auswahlMenge(issues, gekennzeichnet, karte, label, { pacer = false } = {}) {
   if (karte === null) return { alle: gekennzeichnet, fehlt: null };
+  const genannt = pacer ? issues.find((i) => gleicheNummer(i?.id, karte)) : null;
+  if (genannt) return { alle: [genannt], fehlt: null };
   const fehlt = karteNichtVorgemerkt(issues, gekennzeichnet, karte, label);
   return { alle: gekennzeichnet.filter((i) => gleicheNummer(i.id, karte)), fehlt };
 }
@@ -1125,8 +1132,14 @@ export function wartendBeendet(stufe, schlusstext, dokId, ergebnisDa) {
  * `extraEnv` geht unveraendert an `runSession` (Plan #1243, A6, A8; Issue #1252). Es traegt
  * nur `KIT_PLAN_REVIEWER` der Review-Stufe; `KIT_NIGHT_RUN` und `KIT_STAND` setzt
  * `runSession` fuer jede Session selbst.
+ *
+ * Der Vorgang der Session (Issue #2486, Plan #2481, E5-E7) steht an der Karte, mit der die Kette
+ * begann, und nennt die Karte der Stufe (`dokId`, ohne sie die Wurzel). Die Stufe kommt aus
+ * `VORGANG_STUFEN`, die Formkorrektur nennt sie mit `vorgangStufe`; `vorbereitung` hat keine
+ * und bucht nichts. Ein Abbruch schliesst den Vorgang hier als nicht gelungen ab, nach einem
+ * regulaeren Ende steht der Griff in `vorgang`, und die Stufe urteilt ueber ihr Ergebnis.
  */
-async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId = null, ergebnisDa = null, extraEnv } = {}) {
+async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId = null, ergebnisDa = null, extraEnv, vorgangStufe = VORGANG_STUFEN[stufe] } = {}) {
   const rest = budgetMs - (abh.jetzt().getTime() - stufeStart);
   if (rest < KETTE_MINDEST_REST_MS) {
     return { ausgang: "abgebrochen", grund: t("zeitbudgetErschoepft", { stufe }), grundArt: "zeitbudget", dauerMs: 0, kennzahlen: null, sitzungsAbbruch: true };
@@ -1135,7 +1148,10 @@ async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId 
   const res = await runSession(kette.F, kette.args, {
     prompt: `${prompt}\n\n${stufe === "abdeckung" ? ABDECKUNG_ZUSATZ : ketteZusatz()}`, cwd: kette.wt, stream: true, stufe, timeoutMs: rest,
     ...(extraEnv ? { extraEnv } : {}),
+    ...(vorgangStufe && kette.karte ? { vorgangStufe, vorgangKarte: dokId ?? kette.F, vorgangEinheit: String(kette.karte.id) } : {}),
   }, { spawn: abh.spawn, spawnSync: abh.spawnSync });
+  const vorgang = res.vorgang ?? null;
+  const abbruch = (ergebnis) => { vorgangAbschliessen(vorgang, { gelungen: false }); return ergebnis; };
   const dauerMs = abh.jetzt().getTime() - beginn;
   const minuten = (dauerMs / 60000).toFixed(1);
   const kennzahlen = leseKennzahlen(res.stdout);
@@ -1143,11 +1159,11 @@ async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId 
   if (ZUSTAND.LAUF) kostenAddieren(ZUSTAND.LAUF, kennzahlen);
   const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM";
   if (timedOut) {
-    return { ausgang: "abgebrochen", grund: t("zeitbudgetLimit", { stufe, minuten }), grundArt: "zeitbudget", dauerMs, kennzahlen, sitzungsAbbruch: true };
+    return abbruch({ ausgang: "abgebrochen", grund: t("zeitbudgetLimit", { stufe, minuten }), grundArt: "zeitbudget", dauerMs, kennzahlen, sitzungsAbbruch: true });
   }
   if (res.umgebungGescheitert) laufAnhalten(t("sitzungsstartGescheitert", { stufe, id: kette.F, exit: exitText(res) }));
   if (res.error || res.status !== 0) {
-    return { ausgang: "abgebrochen", grund: t("technischerFehler", { stufe, exit: exitText(res) }), dauerMs, kennzahlen, sitzungsAbbruch: true };
+    return abbruch({ ausgang: "abgebrochen", grund: t("technischerFehler", { stufe, exit: exitText(res) }), dauerMs, kennzahlen, sitzungsAbbruch: true });
   }
   // Die wartende Sitzung (Plan #773, Issue #778) — hinter Zeitbudget und technischem
   // Fehler, weil sie ein REGULAERES Ende verfeinert: Die Session hat eine lange Arbeit
@@ -1160,7 +1176,7 @@ async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId 
     // `wartend` reist am Ergebnis mit, statt ueber den Modul-Merker WARTEND_BEENDET zu
     // laufen: Der gehoert einer Implementierungs-RUNDE und wird vor jeder zurueckgesetzt
     // — unter Variante B saehe die Ketten-Einheit sonst den Befund einer Paket-Session.
-    return { ausgang: "abgebrochen", grund: GRUND_WARTEND, wartend: true, dauerMs, kennzahlen };
+    return abbruch({ ausgang: "abgebrochen", grund: GRUND_WARTEND, wartend: true, dauerMs, kennzahlen });
   }
   // Das Kostenbudget wird hier nur gemerkt: Die Stufe verbucht erst, was die Session
   // hinterlassen hat (den Plan, die Korrektur), und bricht dann ab — sonst stuende ein
@@ -1169,8 +1185,15 @@ async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId 
   if (kette.kosten.kostenSumme > deckel && !kette.kostenGrund) {
     kette.kostenGrund = t("kostenbudget", { summe: kette.kosten.kostenSumme.toFixed(2), deckel, stufe });
   }
-  return { ausgang: "fertig", dauerMs, kennzahlen, res };
+  return { ausgang: "fertig", dauerMs, kennzahlen, res, vorgang };
 }
+
+/**
+ * Die Stufe des Vorgangs je Stufe der Kette (Plan #2481, E7), mit den deutschen Namen aus V1. Die
+ * Formkorrektur traegt die Stufe ihres Dokuments, die Vorbereitung keine: V1 kennt sie nicht,
+ * und ein unbekannter Name wiese die ganze Meldung ab.
+ */
+const VORGANG_STUFEN = Object.freeze({ plan: "PLAN", review: "REVIEW", pakete: "PAKETE", abdeckung: "ABDECKUNG" });
 
 /**
  * Der Kostendeckel DIESER Kette (Plan #691): unter Variante B `kostenUsdB` an der Stelle
@@ -1215,14 +1238,19 @@ async function stufePlan(kette) {
   if (s.ausgang !== "fertig") return s;
 
   const neue = neuePlaene();
-  if (neue.length === 0) return { ausgang: "abgebrochen", grund: t("keinPlan", { plan: kitPraefix("plan", "[Plan]") }) };
+  if (neue.length === 0) {
+    vorgangAbschliessen(s.vorgang, { gelungen: false });
+    return { ausgang: "abgebrochen", grund: t("keinPlan", { plan: kitPraefix("plan", "[Plan]") }) };
+  }
   stand.id = String(neue[0].id);
   stand.weitere = neue.slice(1).map((i) => String(i.id));
+  // Gelungen mit gelesener Plannummer; geschrieben hat die Session jeden neuen Plan (E9).
+  vorgangAbschliessen(s.vorgang, { gelungen: true, dokumente: [stand.id, ...stand.weitere] });
   const weitere = stand.weitere.length ? t("planWeitere", { ids: stand.weitere.map((i) => "#" + i).join(", ") }) : "";
   log(t("planEntstanden", { plan: stand.id, id: F, weitere }));
   if (kostenErschoepft(kette)) return kostenErschoepft(kette);
 
-  const form = await formSicherstellen(kette, stand, stufeStart, budgetMs, summe);
+  const form = await formSicherstellen(kette, stand, stufeStart, budgetMs, summe, "PLAN");
   if (form !== null) return form;
 
   // Eine offene Frage im Plan haelt erst nach der Pruefung an (Plan #1697, E1).
@@ -1237,12 +1265,21 @@ async function stufePlan(kette) {
  * Das Kommando sagt "fertig", nicht die Selbstauskunft der Session, obwohl der Skill
  * selbst prueft. Jede Korrekturrunde ist eine frische Session mit genau den Verstoessen;
  * ihre Zeit zaehlt gegen dieselbe Stufe.
+ *
+ * Jede Korrekturrunde ist ein Vorgang der Stufe `vorgangStufe` am korrigierten Dokument (Issue
+ * #2486, E6, E7). Gelungen ist er, wenn die naechste Formpruefung gruen ist (E9); ohne diese
+ * Pruefung — Kostenbudget, kein JSON — gelingt er nicht.
  */
-async function formSicherstellen(kette, stand, stufeStart, budgetMs, summe) {
+async function formSicherstellen(kette, stand, stufeStart, budgetMs, summe, vorgangStufe) {
   const { budget } = kette;
+  let korrektur = null;
+  const korrekturAbschliessen = (gelungen) => vorgangAbschliessen(korrektur, { gelungen, dokumente: [stand.id] });
   for (;;) {
     const form = abh.boardRoh("issue", "check-form", stand.id, { cwd: kette.wt });
-    if (!form.json) return { ausgang: "abgebrochen", grund: t("formKeinJson", { id: stand.id, text: form.text.slice(0, 200) }) };
+    if (!form.json) {
+      korrekturAbschliessen(false);
+      return { ausgang: "abgebrochen", grund: t("formKeinJson", { id: stand.id, text: form.text.slice(0, 200) }) };
+    }
     // I8 ist kein Korrekturfall (Plan #987, E15): Die geschuetzte Datei verlangt eine
     // [Mensch]-Karte und eine Teilung, und der korrekturPrompt verbietet beides. Der Verstoss
     // steht im Protokoll, die Karte laeuft ins Gate der Umsetzungsstufe.
@@ -1253,6 +1290,7 @@ async function formSicherstellen(kette, stand, stufeStart, budgetMs, summe) {
       log(t("formGeschuetzt", { id: stand.id, meldungen }));
     }
     if (form.json.ok || zuKorrigieren.length === 0) {
+      korrekturAbschliessen(true);
       log(t("formGruen", { id: stand.id }));
       // Nur Eintraege mit Baustein und Test sind Testhinweise; Abhaengigkeits-Hinweise der
       // Pakete (Plan #1057 E4) tragen keine und bleiben hier ohne Kommentar (Issue #1059).
@@ -1260,15 +1298,20 @@ async function formSicherstellen(kette, stand, stufeStart, budgetMs, summe) {
       return null;
     }
     const verstoesse = zuKorrigieren.map((v) => `${v.gate}: ${v.meldung}`).join("; ");
+    korrekturAbschliessen(false);
     if (stand.korrekturrunden >= budget.korrekturrunden) {
       return { ausgang: "abgebrochen", grund: t("formVerletzt", { runden: stand.korrekturrunden, id: stand.id, verstoesse }) };
     }
     stand.korrekturrunden++;
     log(t("formRot", { id: stand.id, verstoesse, runde: stand.korrekturrunden, max: budget.korrekturrunden }));
-    const k = await ketteSession(kette, "form", korrekturPrompt(stand.id, zuKorrigieren), stufeStart, budgetMs, { dokId: stand.id });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: eine Korrekturrunde wartet auf das Urteil der vorigen
+    const k = await ketteSession(kette, "form", korrekturPrompt(stand.id, zuKorrigieren), stufeStart, budgetMs, { dokId: stand.id, vorgangStufe });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: eine Korrekturrunde wartet auf das Urteil der vorigen
     summe(k);
     if (k.ausgang !== "fertig") return k;
-    if (kostenErschoepft(kette)) return kostenErschoepft(kette);
+    korrektur = k.vorgang;
+    if (kostenErschoepft(kette)) {
+      korrekturAbschliessen(false);
+      return kostenErschoepft(kette);
+    }
   }
 }
 
@@ -1499,6 +1542,8 @@ async function stufeReview(kette, planId, { planReviewer = kette.planReviewer } 
   if (s.ausgang !== "fertig") {
     // Auch beim Abbruch wird nachgesehen, was in der bezahlten Zeit entstanden ist.
     const rest = abh.board("issue", "get", planId);
+    reviewVorgangAbschliessen(s.vorgang, vorher, rest, false);
+    if (kette.karte) prueferVorgaengeBuchen(kette.karte.id, neueKommentare(vorher, rest), planId);
     stand.marker = hatPlanReviewMarker(rest.body);
     // Der eigene Vermerk der wartenden Sitzung zaehlt hier nicht (Issue #778): Er ist in
     // genau diesem Zweig kurz zuvor an den Plan gegangen, und ohne den Ausschluss
@@ -1507,8 +1552,10 @@ async function stufeReview(kette, planId, { planReviewer = kette.planReviewer } 
     if (!stand.marker && fremde.length > 0) reviewRestVermerken(kette, planId, s.grund);
     return s;
   }
-  if (kostenErschoepft(kette)) return kostenErschoepft(kette);
   const nachher = abh.board("issue", "get", planId);
+  reviewVorgangAbschliessen(s.vorgang, vorher, nachher, hatPlanReviewMarker(nachher.body) || hatFachplanReviewMarker(nachher.body));
+  if (kette.karte) prueferVorgaengeBuchen(kette.karte.id, neueKommentare(vorher, nachher), planId);
+  if (kostenErschoepft(kette)) return kostenErschoepft(kette);
   stand.marker = hatPlanReviewMarker(nachher.body);
   const grund = stoppFragenGrund(nachher.body);
   if (grund !== null) {
@@ -1522,6 +1569,16 @@ async function stufeReview(kette, planId, { planReviewer = kette.planReviewer } 
   }
   log(t("reviewDurch", { id: planId, marker: stand.marker ? t("reviewMarker") : "" }));
   return { ausgang: "fertig" };
+}
+
+/**
+ * Der Vorgang der Review-Session (Issue #2486, E9): gelungen mit dem Marker `Plan-Review:` oder
+ * `Fachplan-Review:` im Body, geschrieben hat sie den Plan nur, wenn sich sein Body geaendert hat.
+ * Der Vorgang eines Abbruchs ist schon als nicht gelungen abgeschlossen; `gelungen` ist dann false.
+ */
+function reviewVorgangAbschliessen(vorgang, vorher, nachher, gelungen) {
+  const geschrieben = String(nachher?.body ?? "") !== String(vorher?.body ?? "");
+  vorgangAbschliessen(vorgang, { gelungen, dokumente: geschrieben ? [nachher.id] : [] });
 }
 
 /**
@@ -1551,6 +1608,8 @@ async function stufePakete(kette, planId) {
   const pakete = neue.filter((i) => stammtAusErzeugung(i, planId, "issue"));
   stand.ids = pakete.map((i) => String(i.id));
   stand.nichtZuordenbar = neue.filter((i) => !stammtAusErzeugung(i, planId, "issue")).map((i) => String(i.id));
+  // Gelungen mit mindestens einem Paket; geschrieben hat die Session jede neue Karte (E9).
+  vorgangAbschliessen(s.vorgang, { gelungen: pakete.length > 0, dokumente: [...stand.ids, ...stand.nichtZuordenbar] });
   if (stand.nichtZuordenbar.length > 0) {
     log(t("nichtZuordenbar", { id: planId, ids: stand.nichtZuordenbar.map((i) => "#" + i).join(", ") }));
   }
@@ -1571,7 +1630,7 @@ async function stufePakete(kette, planId) {
   // Formpruefung je Paket, mit demselben Korrekturbudget je Dokument wie beim Plan.
   for (const id of stand.ids) {
     const paketStand = { id, korrekturrunden: 0 };
-    const form = await formSicherstellen(kette, paketStand, stufeStart, budgetMs, summe);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Sitzungen laufen einzeln, das Korrekturbudget zaehlt ueber alle Pakete
+    const form = await formSicherstellen(kette, paketStand, stufeStart, budgetMs, summe, "PAKETE");  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Sitzungen laufen einzeln, das Korrekturbudget zaehlt ueber alle Pakete
     stand.korrekturrunden += paketStand.korrekturrunden;
     if (form !== null) return form;
   }
@@ -1607,6 +1666,8 @@ async function stufeAbdeckung(kette, fachplanId, planId, paketIds) {
     log(t("abdeckungOhneText", { grund: s.grund }));
     return { ausgang: "fertig" };
   }
+  // Gelungen mit einem Text; ohne ihn traegt die Stufe einen Grund (E9).
+  vorgangAbschliessen(s.vorgang, { gelungen: leseErgebnisText(s.res.stdout) !== null });
   if (kostenErschoepft(kette)) return kostenErschoepft(kette);
   stand.text = leseErgebnisText(s.res.stdout);
   if (stand.text === null) {
@@ -1809,7 +1870,7 @@ function wartenAmBoardVermerken(karte, verweise) {
  * Runde dort statt im Verzeichnis des Prozesses (Issue #2153, E10): der Reparaturlauf im Worktree
  * des Kreislaufs.
  */
-async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = null } = {}) {
+export async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = null } = {}) {
   const karte = leseKarte(id);
   if (!karte) {
     paketeNichtBegonnen(lauf.stand, [id], t("karteNichtLesbar"));
@@ -1840,9 +1901,16 @@ async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = null } = {
   // genau der Pfad, der ein Paket in Ready zuruecklassen wuerde.
   if (process.env.NIGHT_KETTE_WURF === id) throw new Error(`Test-Hook NIGHT_KETTE_WURF bei Paket #${id}`);
 
+  // Unter Variante B stehen die Anlaeufe an der Karte, mit der die Kette begann (Issue #2488,
+  // Plan #2481, E5); der Reparaturlauf hat keine, dort stehen sie am Paket.
+  const vorgang = kette.karte ? { einheit: String(kette.karte.id) } : undefined;
   const ausgang = await imArbeitsbaum(arbeitsbaum,
-    () => abh.runde({ id, title: karte.title, labels: karte.labels }, kette.args, lauf.salvageAttempted, lauf.pruefungen));
+    () => abh.runde({ id, title: karte.title, labels: karte.labels }, kette.args, lauf.salvageAttempted, lauf.pruefungen, vorgang));
   rundeVerbuchen(kette, id);
+  // Die Umsetzungsstufe laeuft nicht durch `laufEndetNachRunde` und sichert selbst (Issue #2469,
+  // Plan #2461 E9). Ein Reparaturlauf im Arbeitsbaum sichert nicht: Dort rueckt der lokale
+  // `mainBranch` nicht vor.
+  if (ausgang === "erfolg" && !arbeitsbaum) await sichernNachPaket(lauf, id);
   if (ausgang === "angehalten") {
     lauf.stand.angehalten.push(id);
     // Die Art je Paket (Issue #1050): Stufengrund und Bericht nennen sie.
@@ -1996,7 +2064,8 @@ async function stufeUmsetzung(kette, paketIds) {
       // Auch nach einem Wurf: Die Rueckstellpflicht ist der Grund fuer dieses finally.
       paketeAbschliessen(stand, lauf.gezogen);
       stand.dauerMs = abh.jetzt().getTime() - stufeStart;
-      for (const zeile of pruefBericht(lauf.pruefungen, ZUSTAND.LAUF?.einheiten ?? [], ZUSTAND.config?.night?.zielUmsetzungMin)) log(`  ${zeile}`);
+      for (const zeile of pruefBericht(lauf.pruefungen, ZUSTAND.LAUF?.einheiten ?? [], ZUSTAND.config?.night?.zielUmsetzungMin,
+        { sicherung: lauf.sicherung })) log(`  ${zeile}`);
     }
     // Vor der Freigabe des Locks: Kein anderer Lauf veraendert den Stand, den er misst.
     await integrationNachDenPaketen(kette, stand, ergebnis);
@@ -2836,6 +2905,15 @@ function eintragDa(texte, stufe, was, ziel) {
 }
 
 /**
+ * Tragen die Laufstand-Texte `pakete fertig` oder `abdeckung fertig` fuer den Plan `planId` (E9)?
+ * Die Regel der Stufe pakete, dazu fuer den Taktgeber (Issue #2439, Plan #2427 A3), der mit den
+ * Texten aus `issue list` rechnet statt mit dem Board.
+ */
+export function paketeFertig(texte, planId) {
+  return eintragDa(texte, "pakete", "fertig", planId) || eintragDa(texte, "abdeckung", "fertig", planId);
+}
+
+/**
  * Der Kommentar `## Laufstand` einer Karte, wie er jetzt am Board steht — leer ohne ihn.
  */
 const laufstandAmBoard = (karteId) => kommentareVon(leseKarte(karteId)).filter(istLaufstandKommentar);
@@ -2906,11 +2984,7 @@ const ERGEBNIS_REGELN = {
     const plan = leseKarte(auftrag.planId);
     return hatPlanReviewMarker(plan?.body) && !pruefstandVeraltet(plan) ? {} : null;
   },
-  pakete: (auftrag) => {
-    const texte = laufstandTexte(auftrag);
-    const fertig = eintragDa(texte, "pakete", "fertig", auftrag.planId) || eintragDa(texte, "abdeckung", "fertig", auftrag.planId);
-    return fertig ? { ids: paketeZumPlan(auftrag.planId) } : null;
-  },
+  pakete: (auftrag) => (paketeFertig(laufstandTexte(auftrag), auftrag.planId) ? { ids: paketeZumPlan(auftrag.planId) } : null),
   abdeckung: (auftrag) => (eintragDa(laufstandTexte(auftrag), "abdeckung", "fertig", auftrag.planId) ? {} : null),
   umsetzung: (auftrag) => {
     const ids = auftrag.paketIds ?? [];
@@ -3394,24 +3468,15 @@ function ketteBeginnen(kette, auftrag, nummer, args) {
   log(auftrag.art === "plan" ? start : t("ketteStartIssue", { nummer, max: args.max, id: kette.F, titel: karte.title }));
   // Das Kennzeichen ist mit dem Start verbraucht (A2): Ein Abbruch fuehrt zu einem
   // Bericht mit Grund und einer neuen Geste, nicht zur stillen Wiederholung.
-  // Abgenommen wird der Name, den die Karte traegt, jeder, wenn sie mehrere traegt (Issue #1425).
-  const kennzeichen = kennzeichenNamen(karte.labels, kette.budget.label, "night");
-  for (const label of kennzeichen.length > 0 ? kennzeichen : [kette.budget.label]) {
-    abh.board("issue", "label", "remove", String(karte.id), label);
-    log(t("labelEntfernt", { label }));
-  }
-  // Ziel und Prueferzahl gelten ebenso fuer genau diesen Lauf (E1): Sie stehen danach nur
-  // noch in der Kette, eine stehengebliebene Angabe wirkte sonst still in der naechsten.
-  kette.ziel = zielVon(karte, kette.budget);
-  kette.planReviewer = pruefreihenVon(karte);
-  const verbraucht = (karte.labels || []).filter((l) => istZielLabel(l) || PLANREVIEW_LABELS.includes(l));
-  for (const label of verbraucht) abh.board("issue", "label", "remove", String(karte.id), label);
-  if (verbraucht.length > 0) {
-    log(t("zielLabelsEntfernt", {
-      namen: verbraucht.map((l) => "'" + l + "'").join(", "),
-      ziel: kette.ziel ? zielWort(kette.ziel) : t("zielKeins"),
-      pruefer: kette.planReviewer ?? t("prueferNachProjekt"),
-    }));
+  // Fuer den Taktgeber (Issue #2438, Plan #2427, A1, A4) faehrt die Kette bis zu den Paketen,
+  // gleich welches Ziel die Karte traegt, und nimmt kein Label ab: Die Kennzeichen gehoeren dem
+  // Menschen, und der Taktgeber hat keins gesetzt.
+  if (args.pacer) {
+    kette.ziel = "pakete";
+    kette.planReviewer = pruefreihenVon(karte);
+    log(t("pacerStart", { id: karte.id, pacer: args.pacer }));
+  } else {
+    kennzeichenVerbrauchen(kette, karte);
   }
 
   if (auftrag.art === "plan") {
@@ -3426,6 +3491,31 @@ function ketteBeginnen(kette, auftrag, nummer, args) {
   return abh.board("issue", "list")
     .filter((i) => stammtAusErzeugung(i, kette.F, "plan"))
     .map((i) => String(i.id));
+}
+
+/**
+ * Nimmt Kennzeichen, Ziel- und Pruefer-Labels der Karte ab und haelt Ziel und Prueferzahl in der
+ * Kette fest. Ziel und Prueferzahl gelten ebenso fuer genau diesen Lauf (E1): Sie stehen danach
+ * nur noch in der Kette, eine stehengebliebene Angabe wirkte sonst still in der naechsten.
+ * Abgenommen wird der Name, den die Karte traegt, jeder, wenn sie mehrere traegt (Issue #1425).
+ */
+function kennzeichenVerbrauchen(kette, karte) {
+  const kennzeichen = kennzeichenNamen(karte.labels, kette.budget.label, "night");
+  for (const label of kennzeichen.length > 0 ? kennzeichen : [kette.budget.label]) {
+    abh.board("issue", "label", "remove", String(karte.id), label);
+    log(t("labelEntfernt", { label }));
+  }
+  kette.ziel = zielVon(karte, kette.budget);
+  kette.planReviewer = pruefreihenVon(karte);
+  const verbraucht = (karte.labels || []).filter((l) => istZielLabel(l) || PLANREVIEW_LABELS.includes(l));
+  for (const label of verbraucht) abh.board("issue", "label", "remove", String(karte.id), label);
+  if (verbraucht.length > 0) {
+    log(t("zielLabelsEntfernt", {
+      namen: verbraucht.map((l) => "'" + l + "'").join(", "),
+      ziel: kette.ziel ? zielWort(kette.ziel) : t("zielKeins"),
+      pruefer: kette.planReviewer ?? t("prueferNachProjekt"),
+    }));
+  }
 }
 
 /** Der Grund einer Kette, deren Karte beim Start das Startkennzeichen nicht mehr traegt (Issue #1263). */
@@ -3446,7 +3536,7 @@ export const kennzeichenZurueckGrund = () => t("kennzeichenZurueck");
  * beim Plan-Auftrag — sein Fachplan inzwischen, ist die Rueckgabe `{ grund, nurUebersprung:
  * true }`. Das GO steht dann noch; die Kette verbucht nur den Uebersprung (E8).
  */
-function karteBeimStart(auftrag) {
+function karteBeimStart(auftrag, pacer = false) {
   const alt = auftrag.karte;
   let karte;
   let plan = null;
@@ -3461,7 +3551,8 @@ function karteBeimStart(auftrag) {
     log(t("nichtFrischLesbar", { id: alt.id, text: e.message }));
     return { karte: alt };
   }
-  if (!kennzeichenName(karte?.labels, KETTE_BUDGET.label, "night")) return { grund: kennzeichenZurueckGrund() };
+  // Die vom Taktgeber genannte Karte traegt kein Kennzeichen, das zurueckgenommen sein koennte (Issue #2438).
+  if (!pacer && !kennzeichenName(karte?.labels, KETTE_BUDGET.label, "night")) return { grund: kennzeichenZurueckGrund() };
   const wartet = wartegrundBeimStart(auftrag, karte);
   if (wartet) return { grund: wartet, nurUebersprung: true };
   const grund = zielAusschluss(karte, auftrag.art, plan);
@@ -3544,7 +3635,7 @@ function ketteWartetBeimStart(auftrag, nummer, args, grund) {
  * freigegeben, ist der Ausgang `uebersprungen` und `kette` ist `null`.
  */
 async function laufeEineKette(auftrag, nummer, args) {
-  const start = karteBeimStart(auftrag);
+  const start = karteBeimStart(auftrag, Boolean(args.pacer));
   if (start.nurUebersprung) return ketteWartetBeimStart(auftrag, nummer, args, start.grund);
   if (start.grund) return ketteNichtMehrFreigegeben(auftrag, nummer, args, start.grund);
   return ketteMitKarte({ ...auftrag, karte: start.karte }, nummer, args);
@@ -3857,7 +3948,7 @@ async function ketteFahren(args) {
   }
   const alle = abh.board("issue", "list");
   warneVorAltenLabels(alle);
-  const auswahl = waehleKettenKandidaten(alle, budget.label, args.max, { belegt: belegteWurzeln(alle, budget.label, "night"), karte: args.karte ?? null });
+  const auswahl = waehleKettenKandidaten(alle, budget.label, args.max, { belegt: belegteWurzeln(alle, budget.label, "night"), karte: args.karte ?? null, pacer: Boolean(args.pacer) });
   const { liegengeblieben } = auswahl;
   stichtagNennen();
   uebersprungeneVerbuchen(auswahl.uebersprungen, alle, budget.label, args.dryRun);

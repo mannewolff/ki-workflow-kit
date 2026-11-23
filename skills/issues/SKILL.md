@@ -6,37 +6,40 @@ user-invocable: true
 <!-- SPDX-License-Identifier: MIT -->
 
 # Issues
+
+Kapitel interaktiv: documents
+Kapitel unbeaufsichtigt: documents, runner
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents`, unbeaufsichtigt `Geladen: Kern, documents, runner`.
+
 Schritt 3 des 8-Schritt-Prozesses: Der freigegebene Plan wird in ein oder mehrere Issues überführt. Das Issue ist ab jetzt die Quelle der Wahrheit, nicht der Chat.
 
 **Feste Zeilen.** Überschriften, Marker, Review- und Einarbeitungs-Köpfe und Fundblock-Zeilen, die dieser Skill in Dokumente, Kommentare oder Markerzeilen schreibt, stehen hier deutsch. Vor dem ersten Schreiben `node .claude/kit/board.mjs names` aufrufen: Das Feld `lines` nennt je deutscher Zeile die Fassung der Projektsprache, und der Skill schreibt die ausgegebene Fassung. Eine Zeile mit veränderlichem Rest (`## Einarbeitung, Runde 2`) steht dort mit ihrem festen Anfang, eine Überschrift mit `## ` davor gilt auf jeder Ebene, und was `names` nicht nennt, bleibt, wie es hier steht.
 
 ## Ablauf
 ### 1. Plan prüfen
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Erkennungsmerkmal ist **gesetztes `KIT_AGENT_MODEL`** und ausdrücklich kein zweites Signal. Der Runner stellt dem Auftrag zwar einen Satz voran, der die Betriebsart benennt; **maßgeblich bleibt allein `KIT_AGENT_MODEL`, der Hinweis im Prompt wiederholt es nur** — sein Fehlen ist keine Entwarnung.
+**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`) liest die Sitzung zuerst `unattended.md` (`.claude/skills/issues/unattended.md`) und fragt nicht: Fehlt eine Bedingung oder steht eine offene Stopp-Frage, endet sie mit `Kein Eingang für /issues: …`, bei `P14` mit `Kein Eingang für /issues: offener Vertrag`.
 
 Der Eingang ist ein `[Plan]`-Dokument, übergeben als `/issues #N` und gelesen mit `node .claude/kit/board.mjs issue get <N>`. Zwei Bedingungen prüft die Session selbst: `title` trägt das Präfix `[Plan]`, und die erste nicht leere Zeile unter `## Offene Fragen` — außerhalb von Codeblöcken — beginnt mit `- Keine.`; Text dahinter in derselben Zeile ist erlaubt. Dazu ruft sie in beiden Betriebsarten `node .claude/kit/board.mjs issue check-form <N>`: Nennt `verstoesse` das Gate `P14`, trägt der Plan einen offenen Vertrag oder einen Vertrag ohne feste Form (`CLAUDE-Plan.md`, P14) und ist kein Eingang — auch wenn `## Offene Fragen` mit `- Keine.` beginnt, denn ohne `Entschieden:` ist die Entscheidung nicht festgehalten. Ein Marker am Plan ist keine Bedingung: Ob der Plan geprüft wurde, entscheidet der Mensch mit dem Routing-Label, das der Runner bei der Kandidatenauswahl liest und die Session nicht nachprüft.
-
-**Fehlerpfad:** Fehlt unbeaufsichtigt eine der beiden Bedingungen, wird **nicht gefragt** — unbeaufsichtigt antwortet niemand. Die Session schreibt einen Board-Kommentar an das Dokument, dessen erste Zeile lautet `Kein Eingang für /issues: <fehlendes Praefix | offene Stopp-Frage>`, legt **kein** Issue an und endet. Bei einer offenen Stopp-Frage verweist der Kommentar unter dieser Zeile auf den Abschnitt `## Offene Fragen` des Plans und wiederholt die Frage nicht, denn der Runner nimmt sie von dort. Ein P14-Verstoß endet ebenso, mit der ersten Zeile `Kein Eingang für /issues: offener Vertrag` und der `meldung` darunter.
 
 **Interaktiv:** Prüfe, ob ein in **dieser Session** freigegebener Plan existiert. Wenn nein: **STOPP — keine Issues anlegen.** Verweise darauf, dass erst `/techplan` laufen und freigegeben werden muss. Eine Ideen-/Use-Case-Liste im Chat ist **kein** freigegebener Plan. Meldet `issue check-form <N>` das Gate `P14`: **STOPP — keine Issues anlegen**; der Skill nennt die `meldung` und die offenen Verträge, über die der Mensch entscheidet.
 
 ### Entscheiden statt fragen
-Was beim Schneiden unklar ist und nicht in der Stopp-Klasse aus `CLAUDE-workflow.md` (Abschnitt „Entscheiden statt fragen") steht, entscheidet die Session und schreibt es als Zeile in den `## Kontext` des betroffenen Pakets, im Format von dort:
+Was beim Schneiden unklar ist und nicht in der Stopp-Klasse (Regel `R-stop-class`) steht, entscheidet die Session und schreibt es als Zeile in den `## Kontext` des betroffenen Pakets, im Format von dort:
 ```
 Entscheidung: <Frage>. Gewählt: <Weg>. Verworfen: <Alternative>. Grund: <ein Satz>. Rückbau: <trivial | eine Datei | Migration>.
 ```
 
-Eine Stopp-Frage wird interaktiv gestellt; unbeaufsichtigt endet der Skill mit dem Kommentar `Kein Eingang für /issues: offene Stopp-Frage` am Plan und legt kein Paket an. Stopp-Klasse und Format werden nicht wiederholt.
+Eine Stopp-Frage wird interaktiv gestellt. Stopp-Klasse und Format werden nicht wiederholt.
 
 ### 2. Issues schneiden
 Ein Issue = ein logischer Schritt, der eigenständig getestet werden kann. Kriterien:
-- Ein Issue löst genau eine Sache und kann isoliert committed und reviewed werden
-- Es hat messbare Akzeptanzkriterien
-- Abhängigkeiten zu anderen Issues sind explizit
-- Was sich nicht in überschaubarem Aufwand erledigen lässt, wird in Sub-Issues geschnitten
+- Ein Issue löst genau eine Sache und kann isoliert committed und reviewed werden; was sich nicht in überschaubarem Aufwand erledigen lässt, wird in Sub-Issues geschnitten
+- Es hat messbare Akzeptanzkriterien, und Abhängigkeiten zu anderen Issues sind explizit
 - Portabilitaets-Konvention: Wenn eine Datei oder ein Artefakt als eigenstaendig portabel gedacht ist (Installer, Single-File-Tool, kopierbares Script), muss das Akzeptanzkriterium explizit enthalten: "lauffaehig ohne weiteren Repo-Kontext". Ohne diesen Prueffall bleibt die Portabilitaet ungetestet.
 - Vorlage-Konvention: Bringt der Mensch eine Vorlage mit — einen Gestaltungsentwurf, ein Mockup, eine Skizze —, trägt jedes Dokument der Kette die Zeile `Vorlage: <Pfad> — verbindlich | Anregung`: `/requirement` im Abschnitt `## Ziel`, `/techplan` im Kopf des Plans, `/issues` im `## Kontext` jedes Pakets, das Aussehen oder Aufbau einer Ansicht berührt. Bei „verbindlich“ entscheidet `/techplan` keine offene Gestaltungsfrage gegen die Vorlage — ein Widerspruch ist eine Stopp-Frage, unbeaufsichtigt `kit:clarify` —, und jedes solche Paket nennt die Stelle der Vorlage und trägt als Akzeptanzkriterium die Abnahme per Bildschirmfoto neben der Vorlage; `issue check-form` weist ein Paket mit verbindlicher Vorlage ohne Bildschirmfoto im Akzeptanzkriterium ab (I5).
 - Sitzungsumfang-Konvention: Jedes Paket traegt im `## Kontext` die Zeile `Sitzungsumfang: passt | reisst — <ein Satz>`, nach dem Muster von `Aufgabenstufe:`. Zwei Werte und ein Satz — ausdruecklich **keine geschaetzte Minutenzahl** und **keine dritte Zwischenstufe**: Eine Minutenzahl behauptete eine Messung, die niemand vorgenommen hat, und eine Zwischenstufe nimmt der Einschaetzung ihre einzige Aussage. Massstab ist die Zeitgrenze **einer Sitzung** aus `--timeout-min` (Vorgabe 60 Minuten) — auch in der Kette, wo jede Session mit derselben Grenze startet. Ausdruecklich **nicht gemeint** sind die Zielmarke `night.goalImplementationMin` und `night.chain.implementationMin`: Letzteres ist das Budget der ganzen Stufe, wird nur zwischen zwei Sessions geprueft und sagt ueber ein einzelnes Paket nichts. Die Zeile ist ein **Hinweis, keine Sperre** — sie haelt nichts auf und sperrt den Weg nach Ready nicht; `issue check-form` kennt keine Regel dazu.
+- Konvention „Größenmarke“: Jedes Paket trägt im `## Kontext` die Zeile `Umfang: <n> Zeilen`, seine Schätzung der geänderten Zeilen. Gezählt wird wie später im Laufbericht: hinzugefügte plus gelöschte Zeilen im endgültigen Unterschied, über alle Dateien einschließlich Tests und Dokumentation, ohne erzeugte Dateien wie Sperrdateien von Paketverwaltungen. Liegt die Schätzung über `packageSizeLines` in `.claude/workflow.config.json` (Vorgabe 800), wird das Paket vor dem Anlegen weiter geteilt. Lässt es sich fachlich nicht teilen, nennt die Zeile `Nicht geteilt: <Grund>` im `## Kontext` den Grund. `issue check-form --body-file` weist ein Paket ohne Zahl oder über der Marke ohne Grund als I10 ab; `[Task]`, `[Human]` und Karten, die schon am Board stehen, sind ausgenommen. Die Zeile ist eine Umfangsschätzung und keine Minutenzahl, und sie ersetzt weder `Sitzungsumfang:` noch `Aufgabenstufe:`.
 - Guetemess-Konvention: Der Abschnitt `## Akzeptanzkriterium` ruft **keine Guetemessung** auf — kein `mutationCommand`, kein Kommando eines `buildChecks`-Eintrags mit `quality`-Block und keins aus dem Config-Feld `qualityCommands`. Eine Mutationspruefung laeuft einmal je Veroeffentlichung an ihrer Stufe, nicht einmal je Paket: In der Runde kostet sie Zeit, die dem Paket fehlt, und ein Vollauf sprengt das Rundenzeitlimit. Wo die Guete fuer ein Paket zaehlt, steht sie als Marke in der Konfiguration, nicht als Zeile in der Karte. `issue check-form` weist ein Paket ab, dessen Akzeptanzkriterium eines dieser Kommandos nennt (I6).
   - **Die Konvention gilt ohne Ausnahme — auch fuer das Paket, das den Mess-Treiber selbst baut.** Genau dort ist die Versuchung am groessten: Die Config kennt den Treiber noch nicht, also schweigt I6, und ein echter Vollauf wandert als Nachweis ins Kriterium. In kanban-kit #1215 waren es drei Vollaeufe, weit ueber eine Stunde; der Code war nach 15 Minuten fertig, die Runde starb an der Nachweiszeile. Was das Kriterium belegt, sind **Tests auf Fixtures oder abgelegten Berichten** — dass der Treiber wirklich durchlaeuft, steht unter `### Manuelle Pruefung (Mensch, nicht Teil des Session-Abschlusses)`, nie im Akzeptanzkriterium.
   - **Keine `Entscheidung:`-Zeile hebt die Konvention auf.** Eine Zeile im `## Kontext`, die einen Vollauf oder eine Guetemessung mit `Gewaehlt: ja` ins Paket holt, weist `issue check-form` als I6-Verstoss ab. Ein Treiber, den das Projekt erst baut, gehoert mit seinem Kommando-Praefix ins Config-Feld `qualityCommands` — dann greift I6, bevor er existiert.
@@ -47,7 +50,7 @@ Autor-Modell-Konvention: Jedes Issue traegt im Kontext-Abschnitt die Zeile `Auto
 2. sonst die **Selbstauskunft der Session**: das Modell, unter dem sie laeuft.
 3. nur wenn beides nicht zu ermitteln ist: woertlich `unbekannt`.
 
-**Die Zeile wird nie weggelassen** — eine fehlende Zeile und ein unbekannter Autor sind zwei verschiedene Zustaende, und die Prüfung muss sie unterscheiden koennen. Der Wert ist eine Selbstauskunft, kein Nachweis; das reicht fuer seinen Zweck: Der Autor soll nicht sein eigener Reviewer werden. **Das ist keine Bitte, sondern eine Leitplanke.** `board.mjs issue create` legt kein Issue an, wenn die Zeile fehlt, und meldet stattdessen einen Fehler. Zwei Wege, sie zu liefern: im `--body` mitschreiben (der Normalfall dieses Skills) oder `--author-model <modell>` uebergeben — dann setzt der Adapter sie selbst in den Kontext-Abschnitt. Ist `KIT_AGENT_MODEL` gesetzt und weder Zeile noch Flag vorhanden, springt der Wert daraus ein; unbeaufsichtigt kann eine Session also nicht an der eigenen Leitplanke scheitern.
+**Die Zeile wird nie weggelassen** — eine fehlende Zeile und ein unbekannter Autor sind zwei verschiedene Zustaende, und die Prüfung muss sie unterscheiden koennen. Der Wert ist eine Selbstauskunft, kein Nachweis; das reicht fuer seinen Zweck: Der Autor soll nicht sein eigener Reviewer werden. **Das ist keine Bitte, sondern eine Leitplanke.** `board.mjs issue create` legt kein Issue an, wenn die Zeile fehlt, und meldet stattdessen einen Fehler. Zwei Wege, sie zu liefern: im `--body` mitschreiben (der Normalfall dieses Skills) oder `--author-model <modell>` uebergeben — dann setzt der Adapter sie selbst in den Kontext-Abschnitt.
 
 Plan-Modell-Konvention: Nennt der zugrunde liegende Plan eine Zeile `Plan-Modell: <wert>` (siehe `/techplan`), traegt jedes technische Issue sie **zusaetzlich** im Kontext-Abschnitt:
 ```
@@ -57,7 +60,7 @@ Plan-Modell: claude-sonnet-5
 
 Stimmen beide ueberein, genuegt die `Autor-Modell`-Zeile. **Weichen sie ab, stehen beide da** — das ist kein Fehlerfall, sondern der interessante: Ein Plan von einem Modell und Issues von einem anderen sind zwei Autorschaften, und wer spaeter einen Mangel sucht, muss wissen, welche der beiden gemeint ist.
 
-Kopien-Konvention: Aendert ein Issue eine Datei, von der das Repo eine Dogfooding-Kopie fuehrt (Skills, Kit-Tools), verlangt die Aufgabe **`node tools/sync-blobs.mjs`** — nicht "die Kopie mitziehen". Das Tool gleicht `.claude/kit/` und `.claude/skills/` selbst ab und macht `--check` rot, wenn etwas driftet.
+Kopien-Konvention: Aendert ein Issue eine Datei, von der das Repo eine Dogfooding-Kopie fuehrt (Skills, Kit-Tools), verlangt die Aufgabe **`node tools/sync-blobs.mjs`** — nicht "die Kopie mitziehen". Das Tool gleicht `.claude/kit/` und `.claude/skills/` selbst ab und macht `--check` rot, wenn ein Blob driftet; eine veraltete Kopie erscheint als Hinweis.
 
 Kriterien-Konvention: Der Abschnitt `## Akzeptanzkriterium` enthaelt **ausschliesslich Kriterien, die eine Session selbst pruefen kann** — ausfuehrbare Kommandos, Dateizustaende, Testergebnisse. Einzige Ausnahme: das Szenario aus dem Fachplan (Konvention „Szenario im Paket“ unten) — es ist Gegenstand des Kriteriums, kein Pruefschritt. Was ein menschliches Urteil oder eine menschliche Handlung braucht (Klick durch eine UI, Blick auf ein gerendertes Dokument, Urteil ueber Textqualitaet, Livetest gegen eine fremde Instanz), kommt in einen eigenen Block mit **woertlich dieser Ueberschrift**:
 ```markdown
@@ -84,6 +87,7 @@ Jedes Issue bekommt vier Abschnitte:
 ## Kontext
 Warum wird diese Aufgabe gemacht? Was fehlt vorher, welche Vorgeschichte gehört dazu?
 Autor-Modell: <Wert von KIT_AGENT_MODEL, sonst 'unbekannt'>
+Umfang: <n> Zeilen
 
 ## Aufgabe
 Was konkret ist zu tun? Betroffene Dateien, zu schreibende Tests (bei TDD zuerst), konkrete Änderungen.
@@ -99,7 +103,7 @@ Welche anderen Issues müssen zuerst fertig sein? Oder: "Keine."
 
 **Jede lokale `#N` im Abschnitt zählt — auch in Erläuterungen.** „Nicht #N: …" hält das Paket genauso fest wie `Issue #N`. Eine Verweiszeile beginnt nach optionalem Leerraum und optionalem Listenzeichen (`-`, `*`, `+`, `1.`) mit `Issue #N` und trägt keine weitere lokale Nummer; jede andere Nummer stammt aus erläuterndem Text, auch eine im Codeblock des Abschnitts. Was nicht aus einer Verweiszeile stammt oder auf ein Dokument (`[Plan]`, `[Requirement]`, `[Idea]`) zeigt, melden `check-form` und `create` beim Schreiben unter `hinweise` (siehe beim Anlegen unten). Eine Nummer, die nur erklärt, gehört in den `## Kontext`.
 
-**Wartet ein Paket auf einen Push, sagt es das an der Verweiszeile:** `Issue #N (wartet auf Push)`. Der Zusatz gilt, wenn das Paket das geänderte Werkzeug, den Skill oder den Regeltext von #N **als Werkzeug** braucht; baut es nur auf dessen Code auf, zählt das nicht, und der Zusatz entfällt. Grund: Unbeaufsichtigte Läufe arbeiten mit dem Kit-Stand des letzten Pushs, ein Werkzeug aus #N wirkt dort also erst nach `push main`, auch wenn #N schon in In review steht. `/issues` setzt den Zusatz beim Schneiden; die Kette zieht ein so gekennzeichnetes Paket auch unter Variante B nicht nach Ready.
+**Wartet ein Paket auf einen Push, sagt es das an der Verweiszeile:** `Issue #N (wartet auf Push)`. Der Zusatz gilt, wenn das Paket das geänderte Werkzeug, den Skill oder den Regeltext von #N **als Werkzeug** braucht; baut es nur auf dessen Code auf, zählt das nicht, und der Zusatz entfällt. Grund: Unbeaufsichtigte Läufe arbeiten mit dem Kit-Stand des letzten Pushs, ein Werkzeug aus #N wirkt dort also erst nach `push main`, auch wenn #N schon in In review steht. `/issues` setzt den Zusatz beim Schneiden.
 
 **Rückverweise auf Plan und fachliche Quelle:** Die Kette soll an jedem Punkt lesbar sein — vom Arbeitspaket zum Plan, vom Plan zur fachlichen Anforderung. Beide Verweise stehen **im Kontext-Abschnitt**, unmittelbar untereinander und in dieser Reihenfolge:
 
@@ -176,7 +180,7 @@ node .claude/kit/board.mjs issue create --title "Titel" --body-file <tmpdir>/neu
 
 **Die `hinweise` aus `check-form` und `create` werden gelesen.** Neben `ok` und `verstoesse` kann das JSON den Schlüssel `hinweise` tragen. Ein Eintrag mit `art: schreibweise` nennt eine Nummer aus erläuterndem Text, ein Eintrag mit `art: dokument` einen Verweis auf ein Dokument, ein Eintrag mit `art: unbekannt` eine Nummer, die das Board nicht kennt — sie gilt als erfüllt, ein Tippfehler hielte also nichts fest. Alle drei berühren weder `ok` noch den Exit-Code, zeigen aber, was der automatische Lauf als Abhängigkeit lesen wird. Je Eintrag gilt: Ist die Nummer nicht gemeint, wird der Text vor dem Anlegen korrigiert — die Nummer verlässt den Abschnitt oder wandert in den `## Kontext` —, und `check-form` läuft erneut. Ist sie gemeint, bleibt der Text, und der Abschluss nennt den Hinweis mit Paket und Nummer. Meldet erst `create` einen Hinweis, gilt dieselbe Regel; die Korrektur geht dann per `issue update <id> --body-file <tmpdir>/neues-issue.md` an die angelegte Karte. Unbeaufsichtigt gilt dasselbe ohne Rückfrage: Die Session entscheidet je Nummer selbst.
 
-Jeder Block ist ein **eigener** Werkzeugaufruf, die Datei liegt außerhalb des Projektverzeichnisses, und der Pfad steht woertlich — die Grenze von 6.000 Zeichen gilt je Aufruf, und eine Variable im Redirect-Ziel wird unbeaufsichtigt abgewiesen. Warum, steht in `CLAUDE-workflow.md`, Abschnitt „Lange Texte ans Board". **Scheitert ein Dateischritt**, wird die unvollstaendige Datei nicht uebertragen; scheitert der Board-Aufruf, meldet der Skill den Fehler mit dem Pfad der Datei und endet ohne weitere Mutation.
+Jeder Block ist ein **eigener** Werkzeugaufruf, die Datei liegt außerhalb des Projektverzeichnisses, und der Pfad steht woertlich — die Grenze von 6.000 Zeichen gilt je Aufruf, und eine Variable im Redirect-Ziel wird unbeaufsichtigt abgewiesen. Warum, steht in Regel `R-board-text-via-file`. **Scheitert ein Dateischritt**, wird die unvollstaendige Datei nicht uebertragen; scheitert der Board-Aufruf, meldet der Skill den Fehler mit dem Pfad der Datei und endet ohne weitere Mutation.
 
 **Sonderfall Toolbox-/kanban-kit-Tracker (Ideen-Pool):** Liefert `issue create` statt einer Nummer eine `ideaId` mit `pending: true`, ist das Issue als board-lose Idee im Projekt-Ideen-Pool gelandet — die Board-Nummer entsteht erst, wenn der Mensch die Idee einplant. Konsequenzen für diesen Skill:
 - Der Abschluss listet solche Issues mit **Titeln** (plus `ideaId`), nicht mit Nummern, und weist darauf hin, dass die Nummern beim Einplanen entstehen.
@@ -201,4 +205,4 @@ Liste danach alle angelegten Issues mit Nummern und Titeln und ergänze die Tabe
 Nenne darunter die Pakete mit `Sitzungsumfang: reisst` beim Namen — "Voraussichtlich ueber der Sitzungszeitgrenze: #N, #M", sonst "keine" —, damit die Einschaetzung vor dem GO nicht nur in den Karten steht. Schreibe danach: "Alle Issues liegen in Backlog. Zieh die Issues die du umsetzen willst nach Ready — das ist dein GO." Wer ein Paket prüfen lassen will, ruft `/issue-review #N`; der Regelfall ist Ready ohne Paket-Review.
 
 ## Stop-Punkt
-Dieser Skill endet nach dem Anlegen der Issues. Kein Code, kein Commit. Das GO (Ready-Bewegung) macht der Mensch. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die entstandenen Arbeitspakete selbst nach Ready. Die Ausnahme gilt dem Runner, nicht diesem Skill — keine Ready-Bewegung durch diesen Skill.
+Dieser Skill endet nach dem Anlegen der Issues. Kein Code, kein Commit. Das GO (Ready-Bewegung) macht der Mensch.

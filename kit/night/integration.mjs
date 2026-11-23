@@ -4,7 +4,7 @@
  *
  * Der Runner faehrt `checks.mjs run --integration` in seinem eigenen Prozess, nicht in einer
  * Sitzung: Die Zeitgrenze der Sitzung gilt fuer ihn nicht, nur seine Obergrenze
- * (`INTEGRATION_OBERGRENZE_MS`). Danach wertet er aus:
+ * (`integrationObergrenzeMs`). Danach wertet er aus:
  *
  *   - gruen: Das Ergebnis steht in `.claude/integration.json`; das schreibt `checks.mjs`.
  *   - rot: die Reparaturkarten legt kit/board/reparatur.mjs an (Issue #2095, Plan #2087, E5),
@@ -43,7 +43,8 @@ import { erkenneMarker, labelName, markerName, markerWerte, prozessSprache, text
 import { ausgabe } from "../board/ausgabe.mjs";
 import { meldungBauen } from "../board/meldung.mjs";
 import {
-  bodyHash, geaenderteKarteAnhalten, herkunftDerKarte, reparaturKarten as kartenAusZusammenfassung, reparaturlisteLesen, reparaturlisteSchreiben, summeAusBuildDienst,
+  bodyHash, geaenderteKarteAnhalten, herkunftDerKarte, kartentitelKuerzen, reparaturKarten as kartenAusZusammenfassung, reparaturlisteLesen, reparaturlisteSchreiben,
+  summeAusBuildDienst,
 } from "../board/reparatur.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-integration.mjs.
@@ -57,7 +58,7 @@ const t = (schluessel, werte = {}) => text(TEXTE, schluessel, werte);
 // checks.mjs, wirft der Lauf erst, wenn er gebraucht wird.
 const checks = await import(pathToFileURL(NACHBAR_CHECKS).href).catch(() => null);
 
-/** Die Obergrenze des Integrationslaufs (E9) — die Konstante aus checks.mjs, sonst 20 Minuten. */
+/** Die Vorgabe der Obergrenze des Integrationslaufs (E9) — die Konstante aus checks.mjs, sonst 20 Minuten. */
 export const INTEGRATION_OBERGRENZE_MS = checks?.INTEGRATION_OBERGRENZE_MS ?? 20 * 60_000;
 
 // Dieselbe Umgebungsvariable wie in checks.mjs: Ein Test setzt die Obergrenze fuer beide herab.
@@ -78,10 +79,15 @@ const CONFIG = join(".claude", "workflow.config.json");
 const INTEGRATION_CMD = "node .claude/kit/checks.mjs run --integration";
 const PLAN = erkenneMarker("Plan:");
 
-/** Die wirksame Obergrenze: die Konstante, im Test ueber die Umgebung herabgesetzt. */
+/**
+ * Die wirksame Obergrenze: `checkLimits.publishMin` aus der Config (Plan #2386, E3), sonst die
+ * Vorgabe; im Test ueber die Umgebung herabgesetzt.
+ */
 export function integrationObergrenzeMs(env = process.env) {
   const wert = Number(env[OBERGRENZE_ENV]);
-  return Number.isFinite(wert) && wert > 0 ? wert : INTEGRATION_OBERGRENZE_MS;
+  if (Number.isFinite(wert) && wert > 0) return wert;
+  const minuten = ZUSTAND.config?.pruefGrenzen?.veroeffentlichenMin;
+  return Number.isFinite(minuten) && minuten > 0 ? minuten * 60_000 : INTEGRATION_OBERGRENZE_MS;
 }
 
 /** Faehrt `checks.mjs run --integration` und beendet es nach `grenzeMs`. `{ status, abgebrochen }`. */
@@ -195,12 +201,13 @@ function planDesPakets(id, root) {
  * Legt eine Karte an und liefert ihre Nummer. `issue create` verlangt ein Autor-Modell; der Runner
  * selbst laeuft ohne `KIT_AGENT_MODEL` (das setzt er nur seinen Sitzungen), darum geht das Modell des
  * Laufs als `--author-model` mit (Issue #1985). `reparatur` sagt, ob die Karte aus einer Vorbereitung
- * stammt: Dann traegt sie in Pro `kit:repair` (Issue #2135, Plan #2131 E4).
+ * stammt: Dann traegt sie in Pro `kit:repair` (Issue #2135, Plan #2131 E4). Der Titel wird gekuerzt
+ * (Issue #2498): Er kann ein ganzes Pruefkommando tragen, der Body traegt es ungekuerzt.
  */
 function karteAnlegen(titel, body, art, { plan = null, reparatur = null, modell: vorgabe = null, aufruf = abh.board } = {}) {
   const modell = vorgabe || String(process.env.KIT_AGENT_MODEL ?? "").trim() || ZUSTAND.LAUF?.modell;
   const zusatz = [...(plan ? ["--derived-from", plan] : []), ...(modell ? ["--author-model", modell] : [])];
-  const res = aufruf("issue", "create", "--title", titel, "--body", body, "--art", art, ...zusatz);
+  const res = aufruf("issue", "create", "--title", kartentitelKuerzen(titel), "--body", body, "--art", art, ...zusatz);
   const id = String(res.id);
   if (reparatur && abh.ausgabe(reparatur.root) === "pro") aufruf("issue", "label", "add", id, labelName("repair"));
   return id;
@@ -320,12 +327,17 @@ function kontextAbschnitt({ was, handlungen = [], einzelheiten }) {
   return meldungBauen({ kopf: markerName("kontext", prozessSprache()), was, handlungen, einzelheiten: einzelheiten.join("\n"), ziel: "board" });
 }
 
-/** Die Zeilen, die Karte und Folgekommentar gemeinsam tragen: Anlass, Buendel, Plaene, Fundstelle, Adresse. */
-function ursacheZeilen({ anlass, karten, plaene, text, adresse }) {
+/**
+ * Die Zeilen, die Karte und Folgekommentar gemeinsam tragen: Anlass, Buendel, Plaene, Fundstelle,
+ * Adresse. Bei einer Ursache des Code-Reviews (`codeReview`, Issue #2540) stehen davor je Fund
+ * Fundstelle und Grund, und die Verursacher kommen aus den Commits, nicht aus dem Build-Log.
+ */
+function ursacheZeilen({ anlass, karten, plaene, text, adresse, codeReview = null }) {
   const liste = (werte, form) => (werte.length > 0 ? werte.map(form).join(", ") : t("keine"));
-  const zeilen = [anlass ? t("ursacheAnlass", { karte: anlass }) : t("ursacheUngeklaert")];
+  const funde = (codeReview?.funde ?? []).flatMap(({ fundstelle, grund }) => [t("reviewFundstelle", { fundstelle }), t("reviewGrund"), grund, ""]);
+  const zeilen = [...funde, anlass ? t("ursacheAnlass", { karte: anlass }) : t("ursacheUngeklaert")];
   zeilen.push(t("ursacheBuendel", { karten: liste(karten, (k) => `#${k}`) }), t("ursachePlaene", { plaene: liste(plaene, (p) => `Issue #${p}`) }));
-  if (text) zeilen.push(t("ursacheVerursacher", { text }));
+  if (text) zeilen.push(t(codeReview ? "reviewVerursacher" : "ursacheVerursacher", { text }));
   if (adresse) zeilen.push(t("ursacheAdresse", { adresse }));
   return zeilen;
 }
@@ -333,9 +345,13 @@ function ursacheZeilen({ anlass, karten, plaene, text, adresse }) {
 /**
  * Legt je Ursache eine Reparaturkarte an oder schreibt das neue Ergebnis an die offene Karte
  * derselben Ursache (E9). `ursachen` ist `[{ cmd, text }]` mit dem Text der Zeile `Verursacher`
- * (oder `null`), `karten` das Buendel der Pruefung. Rueckgabe je Ursache `{ ursache, karte, neu,
+ * (oder `null`), `karten` das Buendel der Pruefung. Eine Ursache des Code-Reviews (Issue #2540,
+ * Plan #2533 E5) traegt dazu `codeReview: { titel, funde: [{ fundstelle, grund }] }`: `cmd` ist
+ * die Kennung des Funds, der Titel `Code-Review: <Kennung>`. Rueckgabe je Ursache `{ ursache, karte, neu,
  * anlass }`, bei einer fremd geaenderten eigenen Karte dazu `halt: true`: Sie wird nicht umgesetzt,
- * und fuer die Ursache entsteht keine weitere (Issue #2321). Wirft mit dem Grund, wenn das Board scheitert.
+ * und fuer die Ursache entsteht keine weitere (Issue #2321). Scheitert das Board an einer Ursache,
+ * steht sie als `{ ursache, fehler }` ohne `karte` im Ergebnis, und die naechste kommt dran: Die
+ * schon angelegten Karten bleiben umsetzbar (Issue #2498). Wirft nur, wenn schon `issue list` scheitert.
  */
 export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adresse = null, modell = null, root = process.cwd() }) {
   const aufruf = boardStreng(root);
@@ -346,34 +362,43 @@ export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adress
   const plaene = [...new Set(karten.map((id) => planDesPakets(id, root)).filter((p) => p !== null))];
   const kurz = String(commit ?? "").slice(0, 12) || "?";
   const ergebnis = [];
-  for (const { cmd, text } of ursachen) {
-    const anlass = anlassVon(karten, text);
-    const zeilen = ursacheZeilen({ anlass, karten, plaene, text, adresse });
-    const vorhanden = offeneKarteDerUrsache(offen, cmd, eigene);
-    if (vorhanden && herkunftDerKarte(vorhanden, eigene.eintrag(vorhanden.id, "ursache")) === "geaendert") {
-      geaenderteKarteAnhalten(aufruf, vorhanden, cmd);
-      ergebnis.push({ ursache: cmd, karte: String(vorhanden.id), neu: false, anlass, halt: true });
-      continue;
+  for (const { cmd, text, codeReview = null } of ursachen) {
+    try {
+      ergebnis.push(karteDerUrsache({ cmd, text, codeReview, karten, plaene, adresse, kurz, offen, eigene, modell, root, aufruf }));
+    } catch (e) {
+      ergebnis.push({ ursache: cmd, fehler: e.message });
     }
-    if (vorhanden) {
-      const einzelheiten = [t("ursacheErneut", { commit: kurz }), "", ...zeilen].join("\n");
-      aufruf("issue", "comment", String(vorhanden.id), "--text", meldungBauen({ was: t("poUrsacheErneutWas"), einzelheiten, ziel: "board" }));
-      ergebnis.push({ ursache: cmd, karte: String(vorhanden.id), neu: false, anlass });
-      continue;
-    }
-    const kontext = kontextAbschnitt({
-      was: t("poUrsacheWas"),
-      einzelheiten: [t("ursacheKontext", { commit: kurz }), "", `${markerName("ursache", prozessSprache())} ${cmd}`, "", ...zeilen],
-    });
-    const body = [kontext, "", t("ursacheAufgabe", { ursache: cmd }), "", t("ursacheAk"), "", t("abhaengigkeitenKeine")].join("\n");
-    const id = karteAnlegen(t("ursacheTitel", { ursache: cmd }), body, "task", { reparatur: { root }, modell, aufruf });
-    // Gehasht wird der Stand am Board: `issue create` ergaenzt den Body um die Zeile des Autor-Modells.
-    const amBoard = aufruf("issue", "get", id);
-    eigene.eintragen({ karte: id, art: "ursache", ursache: cmd, plan: null, hash: bodyHash(amBoard?.body) });
-    offen.push({ id, body: amBoard?.body, labels: [repair] });
-    ergebnis.push({ ursache: cmd, karte: id, neu: true, anlass });
   }
   return ergebnis;
+}
+
+/** Karte oder Kommentar fuer eine Ursache (E9); Rueckgabe der Eintrag fuer `reparaturkartenJeUrsache`. Wirft, wenn das Board scheitert. */
+function karteDerUrsache({ cmd, text, codeReview, karten, plaene, adresse, kurz, offen, eigene, modell, root, aufruf }) {
+  const anlass = anlassVon(karten, text);
+  const zeilen = ursacheZeilen({ anlass, karten, plaene, text, adresse, codeReview });
+  const vorhanden = offeneKarteDerUrsache(offen, cmd, eigene);
+  if (vorhanden && herkunftDerKarte(vorhanden, eigene.eintrag(vorhanden.id, "ursache")) === "geaendert") {
+    geaenderteKarteAnhalten(aufruf, vorhanden, cmd);
+    return { ursache: cmd, karte: String(vorhanden.id), neu: false, anlass, halt: true };
+  }
+  if (vorhanden) {
+    const einzelheiten = [t("ursacheErneut", { commit: kurz }), "", ...zeilen].join("\n");
+    aufruf("issue", "comment", String(vorhanden.id), "--text", meldungBauen({ was: t("poUrsacheErneutWas"), einzelheiten, ziel: "board" }));
+    return { ursache: cmd, karte: String(vorhanden.id), neu: false, anlass };
+  }
+  // Eine Ursache des Code-Reviews hat eigene Saetze und den Titel aus der Kennung (Issue #2540).
+  const art = codeReview ? "review" : "ursache";
+  const kontext = kontextAbschnitt({
+    was: t(codeReview ? "poReviewUrsacheWas" : "poUrsacheWas"),
+    einzelheiten: [t(`${art}Kontext`, { commit: kurz }), "", `${markerName("ursache", prozessSprache())} ${cmd}`, "", ...zeilen],
+  });
+  const body = [kontext, "", t(`${art}Aufgabe`, { ursache: cmd }), "", t(`${art}Ak`, { ursache: cmd }), "", t("abhaengigkeitenKeine")].join("\n");
+  const id = karteAnlegen(codeReview?.titel ?? t("ursacheTitel", { ursache: cmd }), body, "task", { reparatur: { root }, modell, aufruf });
+  // Gehasht wird der Stand am Board: `issue create` ergaenzt den Body um die Zeile des Autor-Modells.
+  const amBoard = aufruf("issue", "get", id);
+  eigene.eintragen({ karte: id, art: "ursache", ursache: cmd, plan: null, hash: bodyHash(amBoard?.body) });
+  offen.push({ id, body: amBoard?.body, labels: [labelName("repair")] });
+  return { ursache: cmd, karte: id, neu: true, anlass };
 }
 
 /**

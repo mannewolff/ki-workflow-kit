@@ -71,6 +71,15 @@ export const LABELS = Object.freeze({
   planreview2: runnerEintrag("planreview:2"),
   // Die Reparaturkarte aus einer Vorbereitung, die der Runner ohne GO umsetzt (Issue #2135, Plan #2131 E4); kein deutscher Altname.
   repair: runnerEintrag("kit:repair"),
+  // Die Karte aus einem Fund WICHTIG des selbsttaetigen Code-Reviews, die der Runner am Ende eines
+  // Laufs ueber Ready umsetzt (Issue #2539, Plan #2533 E5, E7); kein deutscher Altname.
+  reviewFinding: runnerEintrag("kit:review-finding"),
+  // Die Karte, die der Taktgeber in keiner Ausbaustufe anstoesst (Issue #2439, Plan #2427 E5); nur
+  // der Mensch setzt und nimmt es ab.
+  manuell: runnerEintrag("kit:manuell", "kit:manual"),
+  // Die Karte, an der eine Freigabe des Kunden aussteht (Issue #2524, Plan #2521 E6, V3): Das
+  // Rechenzentrum setzt es und nimmt es nach der Freigabe ab; kein deutscher Altname.
+  freigabe: runnerEintrag("kit:approval"),
 });
 
 /**
@@ -173,12 +182,17 @@ export const MARKER = Object.freeze({
   // Das Ergebnis der Pruefung je Karte (Issue #2150, Plan #2145 E6): kit/night/kartenpruefung.mjs
   // ersetzt den Kommentar je Karte, statt einen zweiten anzulegen.
   kartenpruefung: eintrag("## Kartenprüfung", "## Card check"),
+  // Der Eintrag des Taktgebers je Karte (Issue #2439, Plan #2427 A9): ersetzt statt gestapelt.
+  taktgeber: eintrag("## Taktgeber", "## Pacer"),
   // Die Ursache einer Reparaturkarte der Kartenpruefung (Issue #2152, Plan #2145 E9): An ihr
   // erkennt kit/night/integration.mjs die offene Karte derselben Ursache.
   ursache: eintrag("Ursache:", "Cause:"),
   // Die rote Pruefung einer Reparaturkarte (Issue #2092, Plan #2087, A8, E4): An ihr und an
   // der Zeile `Plan:` erkennt kit/board/reparatur.mjs die Karte derselben Pruefung.
   reparatur: eintrag("Reparatur:", "Repair:"),
+  // Die Abweisung eines Funds durch den Menschen (Issue #2539, Plan #2533 E6): Ein Kommentar,
+  // der damit beginnt, an einer Karte in Done haelt denselben Fund kuenftig zurueck.
+  abgewiesen: eintrag("Abgewiesen:", "Rejected:"),
   ketteUngeprueft: eintrag("## Kette nicht gestartet: Pruefung fehlt", "## Chain not started: check missing"),
   ketteZiel: eintrag("## Kette nicht gestartet: unpassende Einstellung", "## Chain not started: unsuitable setting"),
   issuesHalt: eintrag("Kein Eingang für /issues", "No input for /issues"),
@@ -208,6 +222,9 @@ export const MARKER = Object.freeze({
   aufgabenstufe: eintrag("Aufgabenstufe:", "Task-Tier:"),
   empfohlenesModell: eintrag("Empfohlenes Modell:", "Recommended model:"),
   sitzungsumfang: eintrag("Sitzungsumfang:", "Session scope:"),
+  // Die Groessenmarke beim Schnitt (Issue #2391, Plan #2386, E11).
+  umfang: eintrag("Umfang:", "Size:"),
+  nichtGeteilt: eintrag("Nicht geteilt:", "Not split:"),
   vorlage: eintrag("Vorlage:", "Template:"),
   planReview: eintrag("Plan-Review:"),
   fachplanReview: eintrag("Fachplan-Review:", "Requirement-Review:"),
@@ -242,6 +259,16 @@ export const MARKER = Object.freeze({
   haltOhneEmpfehlung: eintrag("Keine Empfehlung:", "No recommendation:"),
   haltEntschieden: eintrag("## Halt entschieden", "## Halt decided"),
   ketteAngehalten: eintrag("## Kette angehalten"),
+  // Der Dialog ueber das Board im Fernbetrieb (Issue #2524, Plan #2521 E3, E7, V1): Rueckfrage an
+  // den Kunden, seine Antwort und der Faden eines Gespraechs. `dialogVorlage` ist nicht `vorlage`.
+  dialogVorlage: eintrag("## Rückfrage", "## Question"),
+  dialogAntwort: eintrag("## Antwort", "## Answer"),
+  gespraech: eintrag("## Gespräch", "## Conversation"),
+  // Die Zeile unter dem Kopf eines Gespraechszugs der KI (Issue #2530, Plan #2521 E7, V2); ihr gilt
+  // der Zug nur, wenn ihn der Zugang des Rechenzentrums geschrieben hat.
+  vonKi: eintrag("Von: KI", "From: AI"),
+  // Die Zeile unter dem Kopf einer Rueckfrage, die eine aeltere schliesst (Issue #2526, Plan #2521 E3).
+  ersetzt: eintrag("Ersetzt:", "Replaces:"),
   // Die Meldungen zu Commit, Uebertragung und Veroeffentlichung, die kanban-kit je Zeilenanfang
   // liest (Issue #1833, Plan #1831 V1 bis V4, E9). `Stand:` bleibt allein die Laufstand-Zeile.
   commit: eintrag("Commit:"),
@@ -260,6 +287,9 @@ export const MARKER = Object.freeze({
   pakete: eintrag("Pakete:", "Packages:"),
   version: eintrag("Version:"),
   quelle: eintrag("Quelle:", "Source:"),
+  // Die erste Ausgabe eines Skills: Kern und die Kapitel, die er geladen hat (Issue #2414,
+  // Plan #2409 E8). Der Rest der Zeile nennt die Kapitel und bleibt in jeder Sprache gleich.
+  geladen: eintrag("Geladen: Kern", "Loaded: Core"),
 });
 
 /**
@@ -463,6 +493,19 @@ export function meldungWort(sache, sprache) {
 /** Die Tabelle MELDUNG_WERTE in der Sprache, je Sache das Wort — die Ausgabe von `board.mjs names`. */
 export function meldungWoerter(sprache) {
   return Object.fromEntries(Object.keys(MELDUNG_WERTE).map((sache) => [sache, meldungWort(sache, sprache)]));
+}
+
+/**
+ * Die Praefixe der Zweige, die das Kit anlegt, je Sprache (Issue #2466, Plan #2461 E7): ein
+ * Git-Ref ist weder Ueberschrift noch Marker und steht darum nicht in der Ausgabe von `names`.
+ */
+export const ZWEIGE = Object.freeze({
+  sicherungszweig: eintrag("sicherung/", "backup/"),
+});
+
+/** Das Praefix eines Zweigs in der Sprache; eine unbekannte Sprache gilt als `de`. */
+export function zweigPraefix(name, sprache) {
+  return nameIn(ZWEIGE, "Zweig", name, sprache);
 }
 
 /** Ueberschriften vergleichbar machen: klein, Umlaute in beiden Schreibweisen, Leerraum einfach. */

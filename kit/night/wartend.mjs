@@ -37,8 +37,8 @@ import { join, dirname, resolve, basename, relative, isAbsolute } from "node:pat
 import { pathToFileURL } from "node:url";
 
 import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnlegen, einheitErgaenzen, ersteZeile, gitClean,
-  gitReste, gitResteAusnahmen, gitRestePathspec, gleichzeitigFelder, hefteStoppGrund, hoechstePrueflaeufe, hefteStoppGrundAnLauf, lastCommitHash,
-  merkeHartenStopp, resteText, schrittBeginnen, schrittEnden, schrittOeffnen, schreibeErgebnisstand, vermerkeOhneArbeit } from "./grundlagen.mjs";
+  gitReste, gitResteAusnahmen, gitRestePathspec, gleichzeitigFelder, hefteStoppGrund, hoechstePrueflaeufe, hefteStoppGrundAnLauf, lastCommitHash, laufArt,
+  merkeHartenStopp, resteText, schrittBeginnen, schrittEnden, schrittOeffnen, schreibeErgebnisstand, vermerkeOhneArbeit, vorgangAbschliessen } from "./grundlagen.mjs";
 import { LAUF_KONTEXT, RECHNER, anhaltenLaeuft, anhaltenVermerken, exitText, hatSitzungsereignis,
   laufVermerken, standSetzen } from "./laufstand.mjs";
 import { abschlussDesLaufs, kartenpruefungAktiv, kartenpruefungStarten, umsetzungLockNehmen, kitStandAbgeben, kitStandInBaum, prozessLaeuft, worktreeAnlegen, worktreeEntfernen,
@@ -48,7 +48,8 @@ import { abhaengigkeitsBefund, abhaengigkeitsBlock, parseDeps, gateKarte, kreisL
 import { anmeldungGescheitert, frischeStufenFelder, KETTE_BUDGET_DEFAULTS, ladeKetteBudget, leseErgebnisText, leseKennzahlen, lesePruefung,
   neueKommentare, paketWahl, runSession, salvagePrompt, stufenEinstellung, SALVAGE_TIMEOUT_MS, umsetzungKostenbudget,
   verifyChecksForSalvage, vorpruefungFristMs } from "./session.mjs";
-import { bewertePruefung, verwerfeZusammenfassung, kommentareVon, zielUmsetzungMin } from "./bericht.mjs";
+import { bewertePruefung, verwerfeZusammenfassung, kommentareVon, paketUmfangMessen, umfangLesen, zielUmsetzungMin } from "./bericht.mjs";
+import { sichernNachPaket } from "./sicherung.mjs";
 import { anlassText, integrationFahren, integrationZeile, kartenpruefungStattText, mitReserve, nachholenEntfaelltText, nachholenNoetig, planGesperrtText, planVon, vorbereitungProText,
   vorbereitungStattText } from "./integration.mjs";
 
@@ -163,7 +164,7 @@ export { traegtLabel };
 
 const VORGABEN = Object.freeze({ board, boardRoh, leseKarte, gitClean, gitReste, lesePruefung,
   prozessLebt: prozessLaeuft, jetzt: () => new Date(), integration: integrationFahren, integrationNachholen: nachholenNoetig,
-  abschluss: abschlussDesLaufs, kartenpruefung: kartenpruefungStarten, kartenpruefungAktiv });
+  abschluss: abschlussDesLaufs, kartenpruefung: kartenpruefungStarten, kartenpruefungAktiv, runde: laufeRunde });
 const abh = { ...VORGABEN };
 
 /**
@@ -725,7 +726,7 @@ export function geschuetztAmBoardVermerken(karte, gate) {
  * Der Arbeitsbaum ist vor der regulaeren Runde sauber, ein neuer Commit ist damit die
  * einzige Spur, die die Salvage-Session sicher hinterlaesst.
  */
-async function versucheSalvage(top, args, sessionWahl, res, pruefung) {
+async function versucheSalvage(top, args, sessionWahl, res, pruefung, vorgang) {
   const minuten = Math.ceil(vorpruefungFristMs() / 60_000);
   log(t("vorpruefungStart", { id: top.id, minuten }));
   standSetzen(top.id, "laeuft", t("standVorpruefung", { zeit: new Date().toISOString(), minuten }));
@@ -744,7 +745,7 @@ async function versucheSalvage(top, args, sessionWahl, res, pruefung) {
   }
   log(t("salvageGestartet", { id: top.id }));
   const commitVorher = lastCommitHash();
-  await runSession(top.id, args, {
+  const rettung = await runSession(top.id, args, {
     prompt: salvagePrompt(top.id, checks.output, checks.formatFixCmd),
     timeoutMs: SALVAGE_TIMEOUT_MS,
     // Derselbe Weg wie die regulaere Runde (Issue #665, erweitert um #711): Der Salvage
@@ -759,10 +760,14 @@ async function versucheSalvage(top, args, sessionWahl, res, pruefung) {
     // Kennzahlen an einem Flag haengen.
     stream: true,
     ...sessionWahl,
+    // Der Rettungsversuch ist ein eigener Anlauf der Umsetzung (Issue #2488, E9): gelungen nur,
+    // wenn er die Karte sauber nach In review gebracht hat.
+    ...umsetzungsVorgang(top, vorgang),
     extraEnv: { NIGHT_SALVAGE: "1" },
   });
   const salvaged = abh.board("issue", "list", "--status", "in_review").some((i) => Number(i.id) === Number(top.id));
   const reste = abh.gitReste();
+  vorgangAbschliessen(rettung?.vorgang, { gelungen: salvaged && reste.length === 0 });
   if (salvaged && reste.length === 0) {
     log(t("salvageErfolg", { commit: lastCommitHash(), id: top.id }));
     SALVAGE_GELUNGEN = true;
@@ -812,6 +817,15 @@ async function versucheSalvage(top, args, sessionWahl, res, pruefung) {
   // auseinanderlaeuft. Der Rueckgabewert bleibt derselbe String wie bisher.
   merkeHartenStopp("harterStopp", grund);
   return "gescheitert";
+}
+
+/**
+ * Die Buchung eines Anlaufs der Umsetzung fuer `runSession` (Issue #2488, Plan #2481, E5, E7):
+ * Stufe `UMSETZUNG`, Karte das Paket, Einheit unter Variante B die der Kette (`vorgang.einheit`),
+ * sonst das Paket. Den Ausgang kennt erst der Aufrufer, er schliesst den Vorgang ab.
+ */
+function umsetzungsVorgang(top, vorgang) {
+  return { vorgangStufe: "UMSETZUNG", vorgangKarte: top.id, vorgangEinheit: vorgang?.einheit ?? top.id };
 }
 
 // Die Gruende einer Runde ohne Ergebnis (Issue #668).
@@ -1236,7 +1250,7 @@ function haltMitUnsauberemBaum(top, minutes, vorher) {
  * Den Ausschluss der angehaltenen Karte (Issue #572) prueft der Aufrufer vorher, seit
  * Issue #1050 in `haltMitUnsauberemBaum` — er braucht die Karte vor der Session.
  */
-async function behandleDirtyRunde(top, args, minutes, salvageAttempted, res, pruefung, sessionWahl) {
+async function behandleDirtyRunde(top, args, minutes, salvageAttempted, res, pruefung, sessionWahl, vorgang) {
   // Vor Salvage und Stash (Issue #1051, E20): Scheiterte die Session am Schutz einer Datei und
   // vermerkte keinen Halt, haelt der Runner das Paket selbst an.
   const auffang = geschuetztAuffangen(top, res, minutes);
@@ -1246,7 +1260,7 @@ async function behandleDirtyRunde(top, args, minutes, salvageAttempted, res, pru
   if (res?.festgefahren) return festgefahrenSichern(top, minutes, res);
   if (!salvageAttempted.has(String(top.id))) {
     salvageAttempted.add(String(top.id));
-    const salvage = await versucheSalvage(top, args, sessionWahl, res, pruefung);
+    const salvage = await versucheSalvage(top, args, sessionWahl, res, pruefung, vorgang);
     if (salvage === "erfolg") return "erfolg";
     // Klasse und Grund hat versucheSalvage bereits gemerkt — hier bleibt nur der Ausgang.
     // Ohne Commit (Issue #1089, E14) dieselben Vermerke, danach der Stash statt des Stopps.
@@ -1628,7 +1642,7 @@ const HALT_STAND_TEXT = { klaeren: "haltStandKlaeren", geschuetzt: "haltStandGes
  * Exportiert fuer die Tests: Mit eingesetztem Board und git pruefen sie die Auswertung im
  * selben Prozess (Plan #1199, E6).
  */
-export async function werteRunde({ top, res: sitzung, minutes, args, salvageAttempted, pruefung, vorher, sessionWahl }) {
+export async function werteRunde({ top, res: sitzung, minutes, args, salvageAttempted, pruefung, vorher, sessionWahl, vorgang }) {
   // Die Bremse (Issue #1390, Plan #1386, E7): aus dem Strom (`res.festgefahren`), sonst —
   // ohne Strom — aus der Zusammenfassung, die die Sitzung hinterliess.
   const res = sitzung?.festgefahren ? sitzung : { ...sitzung, festgefahren: bremseAusZusammenfassung(top.id) };
@@ -1684,7 +1698,7 @@ export async function werteRunde({ top, res: sitzung, minutes, args, salvageAtte
     return "hardStop";
   }
 
-  if (!abh.gitClean()) return haltMitUnsauberemBaum(top, minutes, vorher) ?? behandleDirtyRunde(top, args, minutes, salvageAttempted, res, pruefung, sessionWahl);
+  if (!abh.gitClean()) return haltMitUnsauberemBaum(top, minutes, vorher) ?? behandleDirtyRunde(top, args, minutes, salvageAttempted, res, pruefung, sessionWahl, vorgang);
 
   // Der Halt-Zweig (Issue #572) — NACH dem Infrastruktur- und dem Dirty-Guard und VOR
   // der Rueckstellung. Ein abgestuerztes CLI und ein unsauberer Baum sind auch dann
@@ -1893,19 +1907,23 @@ function ohneSessionGescheitert(top, einheit, modellStand, started) {
  * Vokabular des Ergebnisstands passiert hier drin, die Zaehler des Aufrufers bleiben
  * bei ihren alten Woertern.
  */
-export async function laufeRunde(top, args, salvageAttempted, pruefungen) {
+export async function laufeRunde(top, args, salvageAttempted, pruefungen, vorgang) {
   // Jede Runde ist ein Schritt ihres Pakets mit eigenem Protokoll (Issue #1090, E16) —
   // die Salvage-Session derselben Runde schreibt mit hinein.
   const vorherLog = schrittBeginnen(top.id, "umsetzung");
   try {
-    return await rundeLaufen(top, args, salvageAttempted, pruefungen);
+    return await rundeLaufen(top, args, salvageAttempted, pruefungen, vorgang);
   } finally {
     schrittEnden(vorherLog);
   }
 }
 
-/** Der Inhalt von `laufeRunde`, ganz im Protokoll ihres Schritts. */
-async function rundeLaufen(top, args, salvageAttempted, pruefungen) {
+/**
+ * Der Inhalt von `laufeRunde`, ganz im Protokoll ihres Schritts. `vorgang` (`{ einheit }`) nennt
+ * unter Variante B die Einheit der Kette, an der die Anlaeufe stehen (Issue #2488, Plan #2481, E5);
+ * ohne ihn stehen sie am Paket.
+ */
+async function rundeLaufen(top, args, salvageAttempted, pruefungen, vorgang) {
   // Die Einheit entsteht VOR der Session und wird sofort geschrieben: Bricht der Lauf
   // mitten in der Runde ab, steht das gezogene Paket trotzdem im Stand — mit ausgang
   // "unbekannt", was etwas anderes sagt als ein Fehlschlag.
@@ -1971,7 +1989,7 @@ async function rundeLaufen(top, args, salvageAttempted, pruefungen) {
   // macht, in genau den Laeufen unsichtbar, die mit `--verbose no` fahren. `vordergrundCheck`
   // sperrt `Monitor` und hebt die Bash-Zeitlimits; beides gilt nur fuer die
   // Implementierungs-Runde.
-  const res = await runSession(top.id, args, { stream: true, vordergrundCheck: true, ...sessionWahl });
+  const res = await runSession(top.id, args, { stream: true, vordergrundCheck: true, ...sessionWahl, ...umsetzungsVorgang(top, vorgang) });
   // Einmal lesen und durchreichen (Issue #471): Die Salvage-Session, die in
   // werteRunde laufen kann, wuerde die Datei sonst ueberschreiben, und der
   // zweite Lesevorgang bewertete ihren Lauf statt den der regulaeren Session.
@@ -1986,7 +2004,10 @@ async function rundeLaufen(top, args, salvageAttempted, pruefungen) {
   // Dauer der Implementierungs-Session und wird deshalb VOR werteRunde bestimmt.
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
 
-  const ausgang = await werteRunde({ top, res, minutes, args, salvageAttempted, pruefung, vorher, sessionWahl });
+  const ausgang = await werteRunde({ top, res, minutes, args, salvageAttempted, pruefung, vorher, sessionWahl, vorgang });
+  // Gelungen ist der Anlauf nur mit dem Ausgang `erfolg`, und nie, wenn erst der Rettungsversuch
+  // ihn gebracht hat (Issue #2488, E9) — der hat seinen eigenen Vorgang abgeschlossen.
+  vorgangAbschliessen(res.vorgang, { gelungen: ausgang === "erfolg" && !SALVAGE_GELUNGEN });
   // Die Rohdifferenz fuer den Ergebnisstand, NACH werteRunde (Issue #488, korrigiert im
   // Code-Review zu #924): In werteRunde kann eine Salvage-Session laufen, samt ihrer
   // Vorpruefungen. Vor dem Aufruf gemessen fehlte diese Zeit, und ein Paket mit langer
@@ -2006,6 +2027,11 @@ async function rundeLaufen(top, args, salvageAttempted, pruefungen) {
     endStatus: abh.board("issue", "get", String(top.id)).status,
     pruefung,
     kennzahlen: leseKennzahlen(res.stdout),
+    // Der Umfang des Pakets (Issue #2392); ohne eigenen Commit nicht gemessen.
+    umfang: {
+      zeilen: paketUmfangMessen(process.cwd(), commitVorher, commitNachher === commitVorher ? null : commitNachher),
+      schaetzung: umfangLesen(vorher?.body),
+    },
     // Ganz hinten (Issue #776): Neue Felder haengen an, die bestehenden behalten Namen und
     // Reihenfolge — sie sind der Vertrag mit den Auswertungen.
     ...wartendFelder(),
@@ -2125,11 +2151,18 @@ async function implementierungsSchleife(args, ctx, lauf) {
   // Schleife nimmt in diesem Lauf die naechste.
   const ausgelassen = new Set();
   Object.assign(LAUF_KONTEXT, { karte: null, kandidaten: () => umsetzungsKandidaten(ctx) });
-  while (lauf.sessions < args.max && iterations < MAX_ITERATIONS) {
+  while (sitzungsGrenzeFrei(args, lauf) && iterations < MAX_ITERATIONS) {
     iterations++;
     LAUF_KONTEXT.karte = null;
     const top = naechsteKarte(ctx, lauf, ausgelassen);
     if (!top) break;
+    // Jenseits der gewaehlten Zahl bleibt die Karte unberuehrt in Ready (Plan #2393, A2): vor den
+    // Gates, damit sie weder Kommentar noch Zug bekommt.
+    if (!aufgabeDarfBeginnen(args, lauf, top.id)) {
+      zahlErreichtMelden(lauf);
+      ausgelassen.add(String(top.id));
+      continue;
+    }
     // Ab hier ist es die Karte des Laufs: Ein Umgebungsfehler wird an ihr vermerkt (E13).
     LAUF_KONTEXT.karte = String(top.id);
 
@@ -2153,10 +2186,95 @@ async function implementierungsSchleife(args, ctx, lauf) {
     if (await gesperrtNachNachholen(lauf, top, ausgelassen)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein offener Integrationslauf geht dem Paket voraus; Pakete laufen einzeln
 
     lauf.sessions++;
-    log(t("session", { nummer: lauf.sessions, max: args.max, id: top.id, titel: top.title }));
-    const ausgang = await laufeRunde(top, args, lauf.salvageAttempted, lauf.pruefungen);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Pakete laufen einzeln in der Hauptkopie
-    if (laufEndetNachRunde(ausgang, args, lauf, top)) break;
+    aufgabeBegonnen(args, lauf, top.id);
+    log(t("session", { nummer: sessionNummer(args, lauf, top.id), max: args.max, id: top.id, titel: top.title }));
+    const ausgang = await abh.runde(top, args, lauf.salvageAttempted, lauf.pruefungen);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Pakete laufen einzeln in der Hauptkopie
+    if (await laufEndetNachRunde(ausgang, args, lauf, top)) break;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: das Sichern gehoert zum Paket, vor dem naechsten
   }
+}
+
+// --- Die Zahl der Aufgaben eines Starts (Issue #2397, Plan #2393, A2, E4 bis E7) ---
+
+/**
+ * Darf die Karte noch beginnen? Ohne `--max-tasks` immer; sonst, wenn sie in diesem Lauf schon
+ * begonnen hat — ein weiterer Anlauf zaehlt nicht neu —, oder noch Platz unter der Zahl ist.
+ */
+export function aufgabeDarfBeginnen(args, lauf, id) {
+  if (args.maxTasks == null) return true;
+  return lauf.begonnen.has(String(id)) || lauf.begonnen.size < args.maxTasks;
+}
+
+/**
+ * Darf der Lauf noch eine Sitzung starten? Ohne `--max-tasks` zaehlt `--max` die Sitzungen; mit
+ * ihr zaehlt allein `aufgabeDarfBeginnen`, und die Schleife endet, wenn keine Karte mehr bleibt.
+ */
+export function sitzungsGrenzeFrei(args, lauf) {
+  return args.maxTasks == null ? lauf.sessions < args.max : true;
+}
+
+/**
+ * Traegt die Karte beim Start ihrer Sitzung als begonnen ein und schreibt den Stand (E5): Eine
+ * ohne Sitzung gescheiterte zaehlt mit, sie scheitert erst hinter diesem Punkt.
+ */
+function aufgabeBegonnen(args, lauf, id) {
+  lauf.begonnen.add(String(id));
+  if (args.maxTasks == null || !ZUSTAND.LAUF?.aufgabenGrenze) return;
+  ZUSTAND.LAUF.aufgabenGrenze.begonnen = [...lauf.begonnen];
+  schreibeErgebnisstand();
+}
+
+/** Die Nummer der Zeile `Session <i>/<k>` (E4): mit gesetzter Zahl die Position der Karte in `lauf.begonnen`. */
+function sessionNummer(args, lauf, id) {
+  return args.maxTasks == null ? lauf.sessions : [...lauf.begonnen].indexOf(String(id)) + 1;
+}
+
+/** Die Protokollzeile zur erreichten Zahl, einmal je Lauf. */
+function zahlErreichtMelden(lauf) {
+  if (lauf.zahlGemeldet) return;
+  lauf.zahlGemeldet = true;
+  log(t("zahlErreichtLog", { anzahl: lauf.begonnen.size }));
+}
+
+/**
+ * Das Ende eines Laufs mit gewaehlter Zahl (E6): `angehalten` bei hartem Stopp, Sperre oder
+ * Anhalten, sonst `rahmen` bei erreichtem Kostenbudget oder Zeitgrenze, sonst `zahl`, wenn die
+ * Grenze erreicht ist und Aufgaben uebrig sind, sonst `leer` — mit uebrigen Aufgaben `angehalten`.
+ */
+export function aufgabenEnde({ angehalten, rahmen, begonnen, gewaehlt, uebrig }) {
+  if (angehalten) return "angehalten";
+  if (rahmen) return "rahmen";
+  if (begonnen >= gewaehlt && uebrig !== 0) return "zahl";
+  return uebrig > 0 ? "angehalten" : "leer";
+}
+
+/**
+ * Die Zahl der uebrigen Aufgaben (E7): Ready mit dem Label des Laufs ohne die begonnenen Karten,
+ * beim Lesefehler `null`. Ueber `boardRoh`: Ein Lesefehler am Ende beendet den Lauf nicht.
+ */
+function uebrigeAufgaben(ctx, lauf) {
+  const res = abh.boardRoh("issue", "list", "--status", "ready");
+  if (res?.status !== 0 || !Array.isArray(res.json)) return null;
+  return res.json
+    .filter((issue) => ctx.labelFilter === null || ctx.hasLabel(issue))
+    .filter((issue) => !lauf.begonnen.has(String(issue.id))).length;
+}
+
+/**
+ * Schreibt `ende` und `uebrig` an `aufgabenGrenze` (E6, E7), nach den Schleifen und vor dem
+ * Abschluss des Laufs. Ohne `--max-tasks` bleibt der Stand ohne das Feld.
+ */
+export function aufgabenGrenzeAbschliessen(args, ctx, lauf) {
+  const grenze = ZUSTAND.LAUF?.aufgabenGrenze;
+  if (args.maxTasks == null || !grenze) return;
+  const uebrig = uebrigeAufgaben(ctx, lauf);
+  grenze.begonnen = [...lauf.begonnen];
+  grenze.uebrig = uebrig;
+  grenze.ende = aufgabenEnde({
+    angehalten: lauf.hardStop || lauf.lock?.ok === false || anhaltenLaeuft(),
+    rahmen: Boolean(ZUSTAND.LAUF.kostenbudget?.erreicht || ZUSTAND.LAUF.zeitgrenzeErreicht),
+    begonnen: lauf.begonnen.size, gewaehlt: args.maxTasks, uebrig,
+  });
+  schreibeErgebnisstand();
 }
 
 /**
@@ -2182,16 +2300,20 @@ function naechsteKarte(ctx, lauf, ausgelassen) {
  * Zaehlt den Ausgang einer Runde und sagt, ob der Lauf danach endet. Kein Ende bei
  * Paketfehlern (Issue #1089, E14): Ein abgebrochenes Paket haelt nur sich und die von ihm
  * abhaengigen an. Es enden der harte Stopp, fuer Umgebung und Reste nach einem Erfolg, und
- * das erreichte Kostenbudget (Issue #1949).
+ * das erreichte Kostenbudget (Issue #1949). Ein umgesetztes Paket wird bei `backup.automatic`
+ * gesichert (Issue #2469, Plan #2461 E9); ein gescheitertes Sichern beendet den Lauf nicht.
  */
-function laufEndetNachRunde(ausgang, args, lauf, top) {
+async function laufEndetNachRunde(ausgang, args, lauf, top) {
   if (ausgang === "hardStop") {
     lauf.hardStop = true;
     return true;
   }
   lauf.zaehler[ausgang]++;
   // Fuer den Integrationslauf am Ende (Issue #1984): die umgesetzten Pakete dieses Laufs.
-  if (ausgang === "erfolg") lauf.umgesetzt.push(String(top.id));
+  if (ausgang === "erfolg") {
+    lauf.umgesetzt.push(String(top.id));
+    await sichernNachPaket(lauf, String(top.id));
+  }
   return kostenbudgetErreicht(args);
 }
 
@@ -2337,6 +2459,11 @@ async function neuePaketeStarten(args, ctx, lauf, nacht) {
       nacht.gruende.set(w.id, w.nacheinanderGrund);
       continue;
     }
+    if (!aufgabeDarfBeginnen(args, lauf, w.id)) {
+      zahlErreichtMelden(lauf);
+      nacht.ausgelassen.add(w.id);
+      continue;
+    }
     if (!darfBeginnen(args, lauf, nacht)) return;
     const naechstes = bereit.find((b) => String(b.top.id) === w.id);
     if (await gesperrtNachNachholen(lauf, naechstes.top, nacht.ausgelassen)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein offener Integrationslauf geht dem Start des Pakets voraus
@@ -2351,7 +2478,7 @@ async function neuePaketeStarten(args, ctx, lauf, nacht) {
  * des Integrationslaufs als Reserve zurueck (Issue #1984, Plan #1969, E9).
  */
 function darfBeginnen(args, lauf, nacht) {
-  if (lauf.sessions >= args.max) return false;
+  if (!sitzungsGrenzeFrei(args, lauf)) return false;
   const zeit = mitReserve(restzeitJetzt(args, nacht));
   if (!zeit.reicht) {
     nachtgrenzeErreicht(zeit, lauf, nacht);
@@ -2387,8 +2514,9 @@ function paketStarten({ top, karte }, args, lauf, nacht) {
   const id = String(top.id);
   const started = Date.now();
   lauf.sessions++;
+  aufgabeBegonnen(args, lauf, id);
   const schritt = schrittOeffnen(id, "umsetzung");
-  log(t("session", { nummer: lauf.sessions, max: args.max, id, titel: top.title }), schritt);
+  log(t("session", { nummer: sessionNummer(args, lauf, id), max: args.max, id, titel: top.title }), schritt);
   standSetzen(id, "laeuft", t("laeuftSeit", { zeit: new Date(started).toISOString() }));
   const vorher = abh.board("issue", "get", id);
   stufenFelderAuffrischen();
@@ -2435,7 +2563,7 @@ function paketStarten({ top, karte }, args, lauf, nacht) {
   // Mindestens zwei Pakete ueberlappten (Issue #1792, E17): der Lauf zaehlt als "mit".
   if (eintrag.gleichzeitig && ZUSTAND.LAUF) ZUSTAND.LAUF.gleichzeitigGelaufen = true;
   eintrag.promise = runSession(id, args, {
-    stream: true, vordergrundCheck: true, ...sessionWahl, cwd: arbeitskopie, schritt,
+    stream: true, vordergrundCheck: true, ...sessionWahl, ...umsetzungsVorgang(top), cwd: arbeitskopie, schritt,
     extraEnv: { KIT_PACKAGE_WORKTREE: "1", KIT_PACKAGE_BASE: basis },
   }).catch((err) => ({ status: null, error: err, stdout: "", stderr: err?.message ?? String(err) }))
     .then((res) => {
@@ -2520,8 +2648,13 @@ function arbeitskopieAbbauen(eintrag, nacht) {
  */
 function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {}, zusammenfuehrung = null }, lauf, nacht) {
   const { paket, top, einheit } = eintrag;
+  // Vor dem Abbau, danach ist die Arbeitskopie fort (Issue #2392). `basis` statt `start`: Nach
+  // einem Rebase laegen zwischen `start` und dem Ergebnis auch die Commits anderer Pakete.
+  const zeilen = zusammenfuehrung === "uebernommen" ? paketUmfangMessen(paket.arbeitskopie, paket.basis, paket.uebernommen?.kopf) : null;
   arbeitskopieAbbauen(eintrag, nacht);
   nacht.ausgelassen.add(paket.id);
+  // Der Anlauf des Pakets (Issue #2488, E9): gelungen nur mit dem Ausgang `erfolg`.
+  vorgangAbschliessen(eintrag.res?.vorgang, { gelungen: ausgang === "erfolg" });
   einheitErgaenzen(einheit, {
     ...paketAusgangsFelder(ausgang, grund, zusammenfuehrung),
     dauerMs: Date.now() - eintrag.started,
@@ -2529,6 +2662,7 @@ function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {}, zusamm
     endStatus: abh.board("issue", "get", paket.id).status,
     pruefung: paket.pruefung,
     kennzahlen: leseKennzahlen(paket.sitzung?.stdout),
+    umfang: { zeilen, schaetzung: umfangLesen(paket.vorher?.body) },
     ...felder,
     ...gleichzeitigFelder({
       gleichzeitig: eintrag.gleichzeitig,
@@ -2620,6 +2754,8 @@ async function paketUebernehmen(eintrag, args, lauf, nacht) {
   if (ergebnis.ausgang === "uebernommen") {
     abh.board("issue", "move", paket.id, "in_review");
     paketAbschliessen(eintrag, { ausgang: "erfolg", zusammenfuehrung: "uebernommen" }, lauf, nacht);
+    // Nach der Uebernahme auf den Hauptzweig (Issue #2469, Plan #2461 E9).
+    await sichernNachPaket(lauf, paket.id);
     return;
   }
   nacht.zurueckgestellt.add(paket.id);
@@ -2678,7 +2814,7 @@ async function gleichzeitigeSchleife(args, ctx, lauf) {
   log(t("gleichzeitigStart", { n: args.concurrentPackages }));
   try {
     for (let durchgang = 0; durchgang < MAX_ITERATIONS; durchgang++) {
-      if (!nacht.neueStoppen && !anhaltenLaeuft() && lauf.sessions < args.max) await neuePaketeStarten(args, ctx, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
+      if (!nacht.neueStoppen && !anhaltenLaeuft() && sitzungsGrenzeFrei(args, lauf)) await neuePaketeStarten(args, ctx, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
       const erledigt = await uebernahmenAbarbeiten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
       if (nacht.laufend.size === 0) {
         // Eine Uebernahme kann ein abhaengiges Paket freigeben — dann noch ein Durchgang.
@@ -2689,6 +2825,9 @@ async function gleichzeitigeSchleife(args, ctx, lauf) {
       await sessionsAuswerten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
     }
   } finally {
+    // Fuer die Karten aus dem Code-Review danach (Issue #2543): Hielt die Schleife neue Pakete an,
+    // ist der Rahmen des Laufs erschoepft.
+    lauf.rahmenErschoepft = nacht.neueStoppen;
     for (const eintrag of [...nacht.laufend.values(), ...nacht.fertig.values()]) arbeitskopieAbbauen(eintrag, nacht);
     belegungAmNachtende();
   }
@@ -2728,6 +2867,10 @@ function umsetzungsKandidaten(ctx) {
 export async function laufeImplementierung(args, ctx) {
   const lauf = {
     sessions: 0,
+    // Die Karten, deren Sitzung in diesem Lauf begonnen hat (Issue #2397, Plan #2393, A2) — je
+    // Karte einmal, gegen `--max-tasks` gezaehlt.
+    begonnen: new Set(),
+    zahlGemeldet: false,
     hardStop: false,
     // Die Ausgaenge von werteRunde als Zaehler, unter ihren eigenen Namen. Der
     // Ausgang indiziert direkt — eine if/else-Kette waere eine zweite Stelle, an der
@@ -2759,6 +2902,8 @@ export async function laufeImplementierung(args, ctx) {
     // Ohne den Pro-Teil `parallel` immer die Schleife von heute (Issue #2015).
     if (args.concurrentPackages > 1 && PARALLEL) await gleichzeitigeSchleife(args, ctx, lauf);
     else await implementierungsSchleife(args, ctx, lauf);
+    // Die Karten aus Funden des Code-Reviews nach den Paketen aus Ready (Issue #2543, Plan #2533 E7).
+    await reviewKartenAmEnde(args, lauf);
     // Vor der Freigabe des Locks: Kein anderer Lauf veraendert den Stand, den er misst.
     await integrationAmEnde(lauf);
   } finally {
@@ -2769,6 +2914,7 @@ export async function laufeImplementierung(args, ctx) {
   }
   // Nach der Freigabe: Die Vorbereitung wartet selbst, bis nichts mehr baut, und nimmt die Sperre.
   await vorbereitungAmEnde(lauf, args);
+  aufgabenGrenzeAbschliessen(args, ctx, lauf);
   const { sessions, hardStop } = lauf;
 
   // Die eine Stelle, die "gab es Arbeit?" beantwortet (Issue #887). Ein harter Stopp ist
@@ -2797,6 +2943,109 @@ export async function laufeImplementierung(args, ctx) {
     // Die Integrationslaeufe (Issue #1984) — nur, wenn einer lief.
     ...(lauf.integration.length > 0 ? { integration: lauf.integration } : {}),
   };
+}
+
+// --- Karten aus Funden des Code-Reviews (Issue #2543, Plan #2533 E7; Fachplan #2329, Kriterium 10) ---
+
+/**
+ * Darf dieser Lauf Karten mit `kit:review-finding` ohne Einzelfreigabe umsetzen? Allein der vom
+ * Menschen gestartete Lauf ueber Ready: kein Lauf des Taktgebers — er traegt nur `KIT_PACER_RUN`,
+ * das `parseArgs` als `pacer` liest, nicht den Schalter `--pacer` —, kein `--repair`, kein
+ * `--card-check`, keine Kette und kein Prueflauf.
+ */
+export function reviewKartenErlaubt(args) {
+  return laufArt(args) === "implementierung" && !args.pacer;
+}
+
+/** Die offenen Karten mit `kit:repair`: in Backlog, Ready oder In progress. */
+function offeneReparaturen() {
+  return ["backlog", "ready", "in_progress"]
+    .flatMap((spalte) => abh.board("issue", "list", "--status", spalte))
+    .filter((k) => traegtLabel(k.labels, "repair"))
+    .map((k) => String(k.id));
+}
+
+/**
+ * Reicht der Rahmen des Laufs fuer noch eine Karte? Dieselben Grenzen wie zwischen zwei Paketen:
+ * Sitzungen (`--max`) oder Aufgaben (`--max-tasks`), Kostenbudget, Laufgrenze der gleichzeitigen
+ * Umsetzung, harter Stopp und Anhalten.
+ */
+function reviewRahmenFrei(args, lauf, id) {
+  return !lauf.hardStop && !lauf.rahmenErschoepft && !anhaltenLaeuft()
+    && !ZUSTAND.LAUF?.kostenbudget?.erreicht && !ZUSTAND.LAUF?.zeitgrenzeErreicht
+    && sitzungsGrenzeFrei(args, lauf) && aufgabeDarfBeginnen(args, lauf, id);
+}
+
+/** Merkt sich den Stand der Karten aus dem Code-Review im Ergebnisstand, den der Laufbericht liest. */
+function reviewKartenVermerken(stand) {
+  if (!ZUSTAND.LAUF) return;
+  ZUSTAND.LAUF.reviewKarten = stand;
+  schreibeErgebnisstand();
+}
+
+/**
+ * Setzt am Ende des Laufs ueber Ready die Karten mit `kit:review-finding` aus dem Backlog um (E7):
+ * je Karte in Board-Reihenfolge nach Ready ziehen und wie ein Paket umsetzen, solange der Rahmen
+ * reicht; die uebrigen bleiben im Backlog und stehen im Laufbericht. Ist eine Karte mit `kit:repair`
+ * offen, zieht er keine. Das Routing-Label des Laufs gilt fuer sie nicht — der Runner zieht sie
+ * selbst —, die Gates schon: Eine Karte, die eines aufhaelt, bleibt ohne Kommentar im Backlog.
+ */
+async function reviewKartenAmEnde(args, lauf) {
+  if (!reviewKartenErlaubt(args) || lauf.hardStop || lauf.lock?.ok === false || anhaltenLaeuft()) return;
+  const karten = abh.board("issue", "list", "--status", "backlog").filter((k) => traegtLabel(k.labels, "reviewFinding"));
+  if (karten.length === 0) return;
+  const ids = (liste) => liste.map((id) => `#${id}`).join(", ");
+  const alle = karten.map((k) => String(k.id));
+  const reparaturen = offeneReparaturen();
+  if (reparaturen.length > 0) {
+    log(t("reviewKartenReparaturOffen", { ids: ids(alle), reparaturen: ids(reparaturen) }));
+    reviewKartenVermerken({ umgesetzt: [], liegen: alle, grund: "reparatur" });
+    return;
+  }
+  log(t("reviewKartenStart", { ids: ids(alle) }));
+  const stand = { umgesetzt: [], liegen: [], grund: null };
+  for (const top of karten) {
+    const id = String(top.id);
+    if (!reviewRahmenFrei(args, lauf, id)) {
+      stand.liegen.push(id);
+      continue;
+    }
+    if (await reviewKarteUmsetzen(args, lauf, { ...top, status: "ready" })) stand.umgesetzt.push(id);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Karten laufen einzeln in der Hauptkopie, jede im Rahmen nach der vorigen
+  }
+  if (stand.liegen.length > 0) {
+    stand.grund = "rahmen";
+    log(t("reviewKartenLiegen", { ids: ids(stand.liegen) }));
+  }
+  reviewKartenVermerken(stand);
+}
+
+/**
+ * Eine Karte aus dem Code-Review wie ein Paket der Schleife: Gates, Lock und Kit-Stand vor dem
+ * Zug nach Ready, damit eine Karte, die nicht beginnen kann, im Backlog bleibt. Liefert `true`,
+ * wenn ihre Sitzung begann; erschoepft die Runde den Rahmen, merkt `lauf` das.
+ */
+async function reviewKarteUmsetzen(args, lauf, top) {
+  LAUF_KONTEXT.karte = String(top.id);
+  const gate = pruefeIssueGates(top);
+  if (gate) {
+    log(gate.log);
+    return false;
+  }
+  lauf.lock ??= lockVorErsterSession();
+  if (!lauf.lock.ok) {
+    lockFehlschlagVermerken(lauf);
+    lauf.rahmenErschoepft = true;
+    return false;
+  }
+  kitStandInBaum(process.cwd());
+  if (await gesperrtNachNachholen(lauf, top, new Set())) return false;
+  abh.board("issue", "move", top.id, "ready");
+  lauf.sessions++;
+  aufgabeBegonnen(args, lauf, top.id);
+  log(t("session", { nummer: sessionNummer(args, lauf, top.id), max: args.max, id: top.id, titel: top.title }));
+  const ausgang = await abh.runde(top, args, lauf.salvageAttempted, lauf.pruefungen);
+  if (await laufEndetNachRunde(ausgang, args, lauf, top)) lauf.rahmenErschoepft = true;
+  return true;
 }
 
 // --- Der Integrationslauf (Issue #1984, Plan #1969, E7, E9) ---

@@ -222,7 +222,7 @@ export function versionierteDateien() {
  *
  * fachlich: F1 F2 F6 F7 F9 F11 aus CLAUDE-Fachplan.md. plan: P1 P2 P3 P6 P12 aus
  * CLAUDE-Plan.md (P4 braucht eine zweite Karte und bleibt Sache des Reviewers).
- * Arbeitspaket: I1 bis I9 — Abschnitte, Autor-Modell, Abhaengigkeiten als `#N`
+ * Arbeitspaket: I1 bis I10 — Abschnitte, Autor-Modell, Abhaengigkeiten als `#N`
  * oder `Keine.`, keine Herkunftszeile im Abhaengigkeiten-Abschnitt, bei verbindlicher
  * Vorlage ein Bildschirmfoto im Akzeptanzkriterium, keine Guetemessung im
  * Akzeptanzkriterium und keine Entscheidung im Kontext, die diese Konvention aufhebt;
@@ -254,15 +254,18 @@ export function versionierteDateien() {
  * Booleans; den dritten Wert der Pflicht (ohne Stichtag) loest der Aufrufer in `issue check-form` auf.
  *
  * Beim Plan reicht `config.vertragsRepos` an Gate P14 durch (Issue #1612, Plan #1611 E14).
+ *
+ * Der Schalter `umfang` sagt, ob Gate I10 am Arbeitspaket prueft (Issue #2391, Plan #2386, E12);
+ * wann er gilt, entscheidet der Aufrufer in `issue check-form`.
  */
-export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".", { szenarien = false, stichtagHinweis = false } = {}) {
+export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".", { szenarien = false, stichtagHinweis = false, umfang = false } = {}) {
   const stufe = stufeAusTitel(title);
   const { kopf, abschnitte } = zerlegeAbschnitte(body);
   const alleZeilen = [...kopf, ...abschnitte.flatMap((a) => a.zeilen)];
   let verstoesse;
   if (stufe === "fachlich") verstoesse = pruefeFachlich(abschnitte, alleZeilen, { szenarien });
   else if (stufe === "plan") verstoesse = pruefePlan(kopf, abschnitte, alleZeilen, { vertragsRepos: config?.vertragsRepos });
-  else verstoesse = pruefeIssue(abschnitte, config, title, wurzel);
+  else verstoesse = pruefeIssue(abschnitte, config, title, wurzel, { umfang });
   const ergebnis = { ok: verstoesse.length === 0, stufe, verstoesse };
   const hinweise = stufe === "plan" ? pruefeTestNennung(abschnitte, normalisiereZeilenenden(body), dateien, config) : [];
   const vorgeschichte = vorgeschichteHinweis(body, stufe, config);

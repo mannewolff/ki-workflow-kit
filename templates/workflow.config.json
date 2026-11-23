@@ -66,6 +66,15 @@
     "checkMin": 25,
     "costUsd": 25
   },
+  "pacer": {
+    "enabled": false,
+    "stage2": false,
+    "dailyCostUsd": 20,
+    "intervalMinutes": 60
+  },
+  "backup": {
+    "automatic": false
+  },
   "issueReview": {
     "requiredBeforeReady": false,
     "reviewers": [

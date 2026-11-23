@@ -7,15 +7,20 @@ user-invocable: true
 
 # Resolve Halt
 
+Kapitel interaktiv: runner
+Kapitel unbeaufsichtigt: runner, remote-operation
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, runner`, unbeaufsichtigt `Geladen: Kern, runner, remote-operation`.
+
 Hat ein automatischer Durchlauf an einer Frage angehalten und passt keine der angebotenen Möglichkeiten, oder will der Mensch erst mehr wissen, bespricht dieser Skill den Halt mit ihm. Er kennt Karte, Halt, Messung und Empfehlung von Beginn an, niemand muss etwas zusammensuchen. Am Ende steht ein Block `kit-entscheidung`, den die App als Vorschlag mit einer Schaltfläche zeigt.
 
-Der Skill entscheidet nichts und schreibt nichts: Erst der Klick des Menschen in der App ruft `app decide` auf und bringt die Entscheidung an die Karte.
+Der Skill entscheidet nichts und schreibt nichts: Erst der Klick des Menschen in der App ruft `app decide` auf und bringt die Entscheidung an die Karte. Nur im Board-Dialog ruft der Skill `app decide` selbst, mit der Entscheidung, die der Mensch an der Karte gegeben hat (Abschnitt „Board-Dialog“).
 
 ## Ablauf
 
 ### 1. Einstieg
 
-Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten, und entscheiden kann nur der Mensch.
+Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten, und entscheiden kann nur der Mensch. Ausgenommen ist die Betriebsart Board-Dialog (`KIT_DIALOG=board`): Dort spricht der Mensch über die Karte, und der Skill folgt dem Abschnitt „Board-Dialog“.
 
 `/resolve-halt #N` nimmt genau eine Karte: Aufgabe, Anforderung oder Umsetzungsplan, je nachdem, wo der Durchlauf angehalten hat. Ohne Nummer fragt der Skill nach ihr und tut sonst nichts.
 
@@ -37,7 +42,7 @@ Der Skill beginnt mit dem Stand in eigenen Worten: worum es geht, die Frage, die
 
 Danach folgt er dem Menschen: Er erklärt, rechnet nach, wägt ab und entwickelt mit ihm auch eine Antwort, die unter den Möglichkeiten nicht steht. Eine Empfehlung darf er geben, sie bleibt ein Vorschlag.
 
-Für Aufbau und Wortwahl gilt `CLAUDE-workflow.md`, Abschnitt „Meldungen an den PO“: Mit dem Menschen spricht der Skill in Alltagssprache, Maßstab ist das Feld `begriffe` aus `node .claude/kit/board.mjs names`. Fragt der Mensch selbst nach der technischen Begründung, erklärt der Skill sie.
+Für Aufbau und Wortwahl gilt Regel `R-po-messages`: Mit dem Menschen spricht der Skill in Alltagssprache, Maßstab ist das Feld `begriffe` aus `node .claude/kit/board.mjs names`. Fragt der Mensch selbst nach der technischen Begründung, erklärt der Skill sie.
 
 Hat der Halt mehrere offene Fragen, bespricht der Skill sie der Reihe nach, jede für sich.
 
@@ -67,12 +72,32 @@ Ein Block entsteht nur aus dem, was der Mensch gesagt hat. Seine eigene Empfehlu
 
 Verlässt der Mensch das Gespräch ohne Entscheidung, steht kein Block am Ende, und der Halt bleibt bestehen.
 
+## Board-Dialog
+
+**Pro.** Mit `KIT_DIALOG=board` (Regel `R-board-dialog-mode`) gibt es keine Sitzung, an deren Ende ein Block auf den Klick des Menschen wartet: Das Gespräch läuft als Faden `## Gespräch` an der Karte (Regel `R-board-conversation`), und die Schritte 2 und 3 lesen und antworten dort. Ohne die Variable gilt der Ablauf oben unverändert.
+
+Statt mit dem Block `kit-entscheidung` zu enden, schreibt der Skill die Entscheidung selbst an die Karte, mit denselben Angaben, die der Block trüge. Bei einer gewählten Möglichkeit:
+
+```bash
+node .claude/kit/board.mjs app decide <N> --question <n> --choice <n>
+```
+
+Bei einer eigenen Antwort steht `text` als `<tmpdir>/<N>-entscheidung.md` nach der Transportregel (Regel `R-board-text-via-file`):
+
+```bash
+node .claude/kit/board.mjs app decide <N> --question <n> --text-file <tmpdir>/<N>-entscheidung.md
+```
+
+Soll aus dem Halt eine fachliche Anforderung werden (`art: "anforderung"`), trägt der Aufruf zusätzlich `--kind requirement`. Je Aufruf entscheidet er genau eine Frage; eine weitere offene Frage folgt in einem späteren Zug des Gesprächs.
+
+Die Entscheidung entsteht nur aus dem, was der Mensch in seinem eigenen Zug als seine Entscheidung gesagt hat (Regel `R-only-human-decides`). Eine Empfehlung des Skills, der der Mensch nicht ausdrücklich zugestimmt hat, ruft `app decide` nicht auf; ohne Entscheidung schreibt der Skill seinen Zug ins Gespräch, und der Halt bleibt bestehen.
+
 ## Stop-Punkte
 
-- Nichts an die Karte schreiben — weder Kommentar noch Body, auch nicht über `issue comment`, `issue update` oder `issue stop-question`.
+- Nichts an die Karte schreiben — weder Kommentar noch Body, auch nicht über `issue comment`, `issue update` oder `issue stop-question`. Im Board-Dialog ausgenommen: der eigene Zug im Gespräch und `app decide`.
 - Kein Label setzen oder abnehmen — weder `kit:clarify` noch das Label, das einen Durchlauf fortsetzt.
 - Keine Bewegung der Karte auf dem Board und keine Freigabe.
-- `app decide` nie aufrufen — das tut allein der Klick des Menschen in der App.
+- `app decide` nie aufrufen — das tut allein der Klick des Menschen in der App. Ausgenommen ist der Board-Dialog, dort mit der Entscheidung des Menschen aus seinem Zug.
 - `/requirement` nicht selbst starten — daraus wird `art: "anforderung"` im Block.
 - Keinen Durchlauf starten oder fortsetzen und keine Datei im Projekt ändern.
-- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt): nicht beginnen.
+- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen.

@@ -7,9 +7,14 @@
  * Frist `night.protokollFristTage` (Vorgabe 14 Tage): die Tagesprotokolle
  * `.claude/night-run-<datum>.log` und die Laufordner unter `.claude/protokolle/`.
  *
+ * Unter `.claude/checks-protokolle/` gehen Laufordner und Einzeldateien nach der festen Frist
+ * von 7 Tagen, unabhaengig von `night.protokollFristTage` (Issue #2389, Plan #2386, E7): Die
+ * Ausgaben roter Laeufe bleiben mindestens so lange, auch bei einer kuerzeren Frist, und in einem
+ * Projekt, dessen Prueflaeufe in Arbeitskopien fahren, raeumt `checks.mjs` die Hauptkopie kaum auf.
+ *
  * Alles mit Kennzahlen bleibt: `night-run-*.json`, `ausfuehrungen.tsv`, `bewegungen.tsv`,
- * `befunde.tsv`. `.claude/checks-protokolle/` leert `checks.mjs` selbst, und eine Datei
- * unter `.claude/protokolle/` ausserhalb eines Laufordners gehoert keinem Lauf.
+ * `befunde.tsv`. Eine Datei unter `.claude/protokolle/` ausserhalb eines Laufordners gehoert
+ * keinem Lauf.
  *
  * Das Alter ist die Aenderungszeit, beim Laufordner die juengste einer Datei darin: Ein
  * Tagesprotokoll beschreiben mehrere Laeufe desselben Tages, und die Aenderungszeit trifft
@@ -48,6 +53,8 @@ function t(schluessel, werte = {}) {
 export const PROTOKOLL_FRIST_VORGABE = 14;
 const TAG_MS = 24 * 60 * 60 * 1000;
 const TAGESPROTOKOLL = /^night-run-\d{4}-\d{2}-\d{2}\.log$/;
+// SYNC: dieselbe Frist in `kit/checks.mjs` (PROTOKOLL_FRIST_MS).
+const AUSGABEN_FRIST_TAGE = 7;
 
 /** Die Frist in Tagen aus der Config; fehlt das Feld oder ist es keine ganze Zahl ab 1, gilt die Vorgabe. */
 export function protokollFrist(config) {
@@ -88,12 +95,21 @@ function kandidaten(claude) {
     liste.push({ pfad, mtimeMs: s.mtimeMs, bytes: s.size });
   }
   const protokolle = join(claude, "protokolle");
-  if (!existsSync(protokolle)) return liste;
-  for (const eintrag of readdirSync(protokolle, { withFileTypes: true })) {
-    if (!eintrag.isDirectory()) continue;
-    const pfad = join(protokolle, eintrag.name);
-    const stand = ordnerStand(pfad);
-    liste.push({ pfad, mtimeMs: stand.mtimeMs, bytes: stand.bytes });
+  if (existsSync(protokolle)) {
+    for (const eintrag of readdirSync(protokolle, { withFileTypes: true })) {
+      if (!eintrag.isDirectory()) continue;
+      const pfad = join(protokolle, eintrag.name);
+      const stand = ordnerStand(pfad);
+      liste.push({ pfad, mtimeMs: stand.mtimeMs, bytes: stand.bytes });
+    }
+  }
+  const ausgaben = join(claude, "checks-protokolle");
+  if (!existsSync(ausgaben)) return liste;
+  for (const eintrag of readdirSync(ausgaben, { withFileTypes: true })) {
+    const pfad = join(ausgaben, eintrag.name);
+    const s = statSync(pfad);
+    const stand = eintrag.isDirectory() ? ordnerStand(pfad) : { mtimeMs: s.mtimeMs, bytes: s.size };
+    liste.push({ pfad, mtimeMs: stand.mtimeMs, bytes: stand.bytes, fristTage: AUSGABEN_FRIST_TAGE });
   }
   return liste;
 }
@@ -112,7 +128,6 @@ export function protokolleAufraeumen(projekt, optionen = {}) {
   const jetzt = optionen.jetzt ?? Date.now();
   const dryRun = optionen.dryRun === true;
   const entfernen = optionen.entfernen ?? ((pfad) => rmSync(pfad, { recursive: true, force: true }));
-  const grenze = jetzt - fristTage * TAG_MS;
   const ergebnis = { anzahl: 0, bytes: 0, pfade: [], gescheitert: [], dryRun, fristTage };
 
   let liste;
@@ -122,8 +137,8 @@ export function protokolleAufraeumen(projekt, optionen = {}) {
     ergebnis.gescheitert.push({ pfad: join(projekt, ".claude"), grund: error.message });
     return ergebnis;
   }
-  for (const { pfad, mtimeMs, bytes } of liste) {
-    if (mtimeMs >= grenze) continue;
+  for (const { pfad, mtimeMs, bytes, fristTage: eigeneFrist } of liste) {
+    if (mtimeMs >= jetzt - (eigeneFrist ?? fristTage) * TAG_MS) continue;
     if (!dryRun) {
       try {
         entfernen(pfad);

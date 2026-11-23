@@ -31,9 +31,11 @@ const PRO_SEITE = Object.freeze({ de: "https://docs.mwolff.org/pro", en: "https:
  * `update` sind seit Issue #2014 Pro, das gleichzeitige Umsetzen `parallel` seit Issue #2015, die
  * Pruefplaetze je Rechner `check-slots` seit Issue #2016, die Uebernahme des Urteils des
  * Build-Diensts in `push main` `build-verdict` seit Issue #2017, `hotfix` und das Zurueckkehren
- * `rollback` seit Issue #2053 (Plan #2038 A5).
+ * `rollback` seit Issue #2053 (Plan #2038 A5), der Taktgeber `pacer` seit Issue #2439 (Plan #2427 A10),
+ * das selbsttaetige Code-Review `code-review-auto` seit Issue #2540 (Plan #2533 E11), der
+ * Fernbetrieb `hosting` mit dem Dialog ueber das Board seit Issue #2526 (Plan #2521 E20).
  */
-export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback"]);
+export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback", "pacer", "code-review-auto", "hosting"]);
 
 /**
  * Die Pro-Einstellungen (E3) mit englischem Namen, als Pfad in der Config oder als Name einer
@@ -41,10 +43,10 @@ export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "paralle
  * `KIT_PLAN_REVIEWER` sind seit Issue #2012 Community; `night.concurrentPackages` gehoert seit
  * Issue #2015 zum Pro-Teil `parallel`, `KIT_FULL_CHECKS_MAX` und `KIT_FULL_CHECKS_DIR` seit Issue
  * #2016 zum Pro-Teil `check-slots`, `hotfixMinutes` und `runsInstance` seit Issue #2050 zu Hotfix und
- * Zurueckkehren. Weitere Namen, die eine Pro-Erweiterung uebergeht, reicht der
- * Aufrufer als `zusaetzlich`.
+ * Zurueckkehren, `hosting` und `pacer.dialogMinutes` seit Issue #2524 zum Fernbetrieb (Plan #2521
+ * E20). Weitere Namen, die eine Pro-Erweiterung uebergeht, reicht der Aufrufer als `zusaetzlich`.
  */
-export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT_FULL_CHECKS_MAX", "KIT_FULL_CHECKS_DIR", "hotfixMinutes", "runsInstance"]);
+export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT_FULL_CHECKS_MAX", "KIT_FULL_CHECKS_DIR", "hotfixMinutes", "runsInstance", "pacer", "hosting", "pacer.dialogMinutes"]);
 
 /**
  * Die Pro-Teile (E1), Pfade relativ zum Repo des Kits. `dateien` sind feste Dateien, die erste
@@ -61,7 +63,8 @@ export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT
  * Plaetze fuer volle Prueflaeufe je Rechner seit Issue #2016 (A3, E1), das Urteil des
  * Build-Diensts ueber den vorbereiteten Stand seit Issue #2017 (A2, A3, E2), der Produktionsstand
  * fuer Hotfix und Zurueckkehren seit Issue #2052 (Plan #2038 A5), die Pruefung je Karte seit Issue
- * #2149 (Plan #2145).
+ * #2149 (Plan #2145), der Taktgeber seit Issue #2439 (Plan #2427 A10), der Fernbetrieb seit Issue
+ * #2526 (Plan #2521 E20).
  */
 export const PRO_TEILE = Object.freeze({
   settings: Object.freeze({
@@ -76,7 +79,7 @@ export const PRO_TEILE = Object.freeze({
   }),
   // Die Achse `app` fuer die Desktop-App (Issue #1898, Plan #1895 A11), installiert mit Pro.
   app: Object.freeze({
-    dateien: Object.freeze(["kit/board/app.mjs", "kit/texte/board-app.mjs"]),
+    dateien: Object.freeze(["kit/board/app.mjs", "kit/board/vorhaben.mjs", "kit/texte/board-app.mjs"]),
     muster: Object.freeze([]),
   }),
   // Die Achse `doctor` (Issue #2014, Plan #2008 A2).
@@ -106,12 +109,26 @@ export const PRO_TEILE = Object.freeze({
   }),
   // Die Achse `card-check`: die Pruefung je fertiger Karte (Issue #2149, Plan #2145 E2 bis E5), geladen
   // ueber `proLaden` wie `build-verdict`. Dazu der Beleg der Release-Ableitung (Issue #2248, Plan #2242
-  // E3), der `releaseCommit` der Pruefung je Karte mitbenutzt, und die Ableitung des Pruefstands (Issue #2315).
+  // E3), der `releaseCommit` der Pruefung je Karte mitbenutzt, die Ableitung des Pruefstands (Issue #2315)
+  // und das selbsttaetige Code-Review, das nur mit der Pruefung je Karte laeuft (Issue #2540, Plan #2533 E11).
   "card-check": Object.freeze({
     dateien: Object.freeze([
       "kit/night/kartenpruefung.mjs", "kit/texte/night-kartenpruefung.mjs", "kit/checks/release.mjs", "kit/texte/checks-release.mjs",
-      "kit/night/pruefanzeige.mjs", "kit/texte/night-pruefanzeige.mjs",
+      "kit/night/pruefanzeige.mjs", "kit/texte/night-pruefanzeige.mjs", "kit/night/codereview.mjs",
     ]),
+    muster: Object.freeze([]),
+  }),
+  // Die Achse `pacer`: der Taktgeber, der Pruefung und Planung von selbst anstoesst (Issue #2439, Plan #2427 A10),
+  // dazu sein Eintrag im Zeitplan des Betriebssystems, `board.mjs pacer` (Issue #2443, A8).
+  pacer: Object.freeze({
+    dateien: Object.freeze(["kit/night/taktgeber.mjs", "kit/texte/night-taktgeber.mjs", "kit/board/taktgeber-zeitplan.mjs"]),
+    muster: Object.freeze([]),
+  }),
+  // Die Achse `hosting`: der Fernbetrieb, zuerst der Dialog ueber das Board, `board.mjs issue dialog`
+  // (Issue #2526, Plan #2521 E3, E20), dazu das Postfach des Rechenzentrums, die Dialog-Sitzung des
+  // Taktgebers (Issue #2529, E5).
+  hosting: Object.freeze({
+    dateien: Object.freeze(["kit/board/dialog.mjs", "kit/texte/board-dialog.mjs", "kit/night/dialog.mjs", "kit/texte/night-dialog.mjs"]),
     muster: Object.freeze([]),
   }),
   // Der Produktionsstand fuer Hotfix und Zurueckkehren in `refs/kit/produktion` (Issue #2052, Plan #2038 A3, A5).
@@ -173,14 +190,17 @@ const UMGEBUNGS_NAME = /^[A-Z][A-Z0-9_]*$/;
 
 /**
  * Die Pro-Einstellungen, die in `config` (englische Namen) oder in `env` (die Umgebung) stehen,
- * in der Reihenfolge von `PRO_EINSTELLUNGEN`, danach `zusaetzlich`. Ob sie uebergangen werden,
- * sagt die Ausgabe; diese Funktion fragt sie nicht.
+ * in der Reihenfolge von `PRO_EINSTELLUNGEN`, danach `zusaetzlich`. Ein Pfad, dessen Block schon
+ * genannt ist (`pacer.dialogMinutes` unter `pacer`), steht nicht ein zweites Mal da. Ob sie
+ * uebergangen werden, sagt die Ausgabe; diese Funktion fragt sie nicht.
  */
 export function uebergangeneEinstellungen(config, { env = process.env, zusaetzlich = [] } = {}) {
   const wertAn = (pfad) => pfad.split(".").reduce((wert, teil) => (istObjekt(wert) ? wert[teil] : undefined), config);
   const ausUmgebung = (name) => (typeof env?.[name] === "string" ? env[name].trim() : undefined);
   const wert = (name) => (UMGEBUNGS_NAME.test(name) ? ausUmgebung(name) : wertAn(name));
-  return [...PRO_EINSTELLUNGEN.filter((name) => eingestellt(wert(name))), ...zusaetzlich];
+  const gesetzt = PRO_EINSTELLUNGEN.filter((name) => eingestellt(wert(name)));
+  const imBlock = (name) => gesetzt.some((block) => name.startsWith(`${block}.`));
+  return [...gesetzt.filter((name) => !imBlock(name)), ...zusaetzlich];
 }
 
 /** Die Zeile der uebergangenen Einstellungen (E9): ohne Namen keine, sonst Schluessel und Namen. */

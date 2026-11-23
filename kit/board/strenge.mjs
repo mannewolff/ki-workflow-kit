@@ -36,9 +36,10 @@ export const SCHALTER_WERTE = Object.freeze({
   mutation: Object.freeze(["aus", "bericht", "halt"]),
   guete: Object.freeze(["wie-eingerichtet", "pflicht"]),
   sicherheit: Object.freeze(["vor-auslieferung", "vor-push"]),
+  codeReview: Object.freeze(["aus", "an"]),
 });
 
-const SCHALTER = ["pushUmfang", "mutation", "guete", "sicherheit", "pruefer", "auslieferungNachholen"];
+const SCHALTER = ["pushUmfang", "mutation", "guete", "sicherheit", "codeReview", "pruefer", "auslieferungNachholen"];
 
 /** Die Pruefstufen, deren Prueferzahl die Strenge vorgeben kann. */
 const PRUEFER_STUFEN = ["fachlich", "plan"];
@@ -54,6 +55,7 @@ const VORGABEN = Object.freeze({
     mutation: "aus",
     guete: "wie-eingerichtet",
     sicherheit: "vor-auslieferung",
+    codeReview: "aus",
     pruefer: Object.freeze({ fachlich: 1, plan: 1 }),
     auslieferungNachholen: true,
   }),
@@ -62,6 +64,7 @@ const VORGABEN = Object.freeze({
     mutation: "bericht",
     guete: "wie-eingerichtet",
     sicherheit: "vor-push",
+    codeReview: "an",
     pruefer: null,
     auslieferungNachholen: false,
   }),
@@ -70,6 +73,7 @@ const VORGABEN = Object.freeze({
     mutation: "halt",
     guete: "pflicht",
     sicherheit: "vor-push",
+    codeReview: "an",
     pruefer: null,
     auslieferungNachholen: false,
   }),
@@ -93,14 +97,14 @@ function uebersteuert(name, wert, vorgabe) {
 
 /**
  * Die wirksamen Vorgaben der Strenge eines Projekts (A2): `strenge`, `quelle` (`datei` oder
- * `vorgabe`), die Schalter `pushUmfang`, `mutation`, `guete`, `sicherheit`, `pruefer`,
- * `auslieferungNachholen` und `abweichungen` — je Schalter, der von der Vorgabe der Strenge
+ * `vorgabe`), die Schalter `pushUmfang`, `mutation`, `guete`, `sicherheit`, `codeReview` (das
+ * selbsttaetige Code-Review, Plan #2533 E8), `pruefer`, `auslieferungNachholen` und `abweichungen` — je Schalter, der von der Vorgabe der Strenge
  * abweicht, `{ schalter, vorgabe, wert, quelle }`. Ein unbekannter Wert gilt als Normal und steht
  * in `unbekannt`.
  *
  * Uebersteuerung nach A3: Ein eigener Block `reviewStufen` laesst die Prueferzahl, wie das
  * Projekt sie besetzt; ein `guete`-Eintrag an einem buildCheck misst, wie er eingerichtet ist,
- * in jeder Strenge. Mutationstest und Sicherheitspruefung schaltet in Leicht allein ein Eintrag
+ * in jeder Strenge. Mutationstest, Sicherheitspruefung und Code-Review schaltet in Leicht allein ein Eintrag
  * in `strengeUebersteuerung` wieder ein, nicht schon ein eingerichteter `mutationCommand`. Ein
  * Eintrag in `strengeUebersteuerung` schlaegt jede andere Quelle; ein ungueltiger wirkt nicht.
  */

@@ -8,6 +8,11 @@ disable-model-invocation: true
 
 # Merge Production
 
+Kapitel interaktiv: release
+Kapitel unbeaufsichtigt: release, remote-operation
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release`, unbeaufsichtigt `Geladen: Kern, release, remote-operation`.
+
 Schritt 8 des 8-Schritt-Prozesses: Einen Pull Request von `mainBranch` nach `productionBranch` erstellen. Der Merge selbst ist Mannes Aufgabe.
 
 **Dieser Skill darf von Claude nicht autonom gezogen werden.** Er läuft nur auf die explizite Trigger-Phrase des Menschen.
@@ -16,7 +21,9 @@ Schritt 8 des 8-Schritt-Prozesses: Einen Pull Request von `mainBranch` nach `pro
 
 Der Mensch tippt: `merge production` (oder die in `.claude/workflow.config.json` unter `triggers.merge` konfigurierte Phrase).
 
-Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin merge production getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht gemerged. Siehe „Mitteilungen des Menschen" in `CLAUDE-workflow.md`.
+Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin merge production getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht gemerged. Siehe Regel `R-message-limits`.
+
+**Pro. Im Fernbetrieb** (`hosting.mode: "provider"` und `KIT_DIALOG=board`, Regel `R-remote-approval`) ersetzt dieselbe Freigabe des Kunden am Board, die `push main` ersetzt hat, auch diese Phrase, für denselben Commit. Fehlt die getippte Phrase, prüft der Skill sie nach Schritt 2 und vor Schritt 3: `<sha origin/<mainBranch>>` ist die Ausgabe von `git rev-parse origin/<mainBranch>` nach `git fetch origin <mainBranch>`, `<karten>` sind die Nummern der Commits aus Schritt 2, deren Betreff auf `(Issue #N)` endet, mit Komma getrennt; der Aufruf steht allein in der Zeile: `node .claude/kit/board.mjs issue dialog approval --commit <sha origin/<mainBranch>> --cards <karten>`. Nur mit `freigegeben: true` geht es weiter, und der Bericht nennt `karte` und `kommentar` der Freigabe. Sonst endet der Lauf mit dem `grund`, ohne Pull Request und mit `code delivery end … --outcome nicht-veroeffentlicht`; `kein-fernbetrieb` heißt, es gilt die getippte Phrase, und ein gescheiterter Aufruf gilt wie `keine-freigabe`. Den Pull Request legt der Skill an wie sonst; zusammengeführt wird er beim Anbieter, bis das Ziel `hosting.publish` die Auslieferung übernimmt.
 
 ## Ablauf
 

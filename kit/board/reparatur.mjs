@@ -221,10 +221,23 @@ function fundZeilen(g) {
   return zeilen;
 }
 
-/** Der Titel der Karte (A7): die Beschreibung der Pruefung, sonst ihr Kommando. */
+/** Die Laenge, auf die das Kit den Titel einer selbst angelegten Karte kuerzt (Issue #2498). */
+export const KARTENTITEL_MAX = 200;
+
+/**
+ * Der Titel `titel`, gekuerzt auf hoechstens `max` Zeichen samt `…` am Ende (Issue #2498). Fuer
+ * Karten, die das Kit selbst anlegt: Ein Pruefkommando kann laenger sein, als ein Tracker im Titel
+ * annimmt. Gezaehlt werden Zeichen, nicht UTF-16-Einheiten; das ganze Kommando steht im Body.
+ */
+export function kartentitelKuerzen(titel, max = KARTENTITEL_MAX) {
+  const zeichen = [...String(titel)];
+  return zeichen.length <= max ? String(titel) : `${zeichen.slice(0, max - 1).join("").trimEnd()}…`;
+}
+
+/** Der Titel der Karte (A7): die Beschreibung der Pruefung, sonst ihr Kommando, gekuerzt (Issue #2498). */
 function titelVon(g) {
   const was = g.beschreibung || g.cmd;
-  return g.plan ? t("titel", { was, plan: g.plan }) : t("titelOhnePlan", { was });
+  return kartentitelKuerzen(g.plan ? t("titel", { was, plan: g.plan }) : t("titelOhnePlan", { was }));
 }
 
 /**

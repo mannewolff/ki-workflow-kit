@@ -22,6 +22,8 @@ import { ABSCHNITT_ZEILE, CHECK_FORM_ABSCHNITTE, fenceLauf, istFachlich, istPlan
 import { erkenneLabel, erkenneMarker, erkenneUeberschrift, kanonischeUeberschrift, labelName, markerName,
   markerWerte, praefix, prozessSprache, text, ueberschriftName, ueberschriftZeile } from "./namen.mjs";
 
+import { ohneAufsichtGesperrt } from "./grundlagen.mjs";
+
 // Die Texte an den Menschen liegen unter kit/texte/board-grooming.mjs.
 import { TEXTE } from "../texte/board-grooming.mjs";
 import { szenarienLesen, szenarienPflicht, szenarienVerstoss } from "./szenarien.mjs";
@@ -161,9 +163,9 @@ const labelSachen = (labels) => new Set((labels ?? []).map((l) => erkenneLabel(t
 /**
  * Darf `/groom` an dieser Karte beginnen? `{ start, grund }`, bei einer Abweisung dazu
  * `meldung`, bei `nichts-offen` mit offener Frage unter dem Vermerk dazu `hinweis` (E13).
- * Die Gruende in dieser Reihenfolge: `kein-fachplan`, `unbeaufsichtigt` (E7), `ungeprueft`,
- * `nichts-offen`. `env` ist die Umgebung des Aufrufs, in der Regel `process.env`. Ein
- * Umsetzungsplan (`[Plan]`) gilt wie ein Fachplan, seine Fragen stehen unter `## Offene Fragen`
+ * Die Gruende in dieser Reihenfolge: `kein-fachplan`, `unbeaufsichtigt` (E7; entfaellt mit
+ * `KIT_DIALOG=board`, Plan #2521 E4), `ungeprueft`, `nichts-offen`. `env` ist die Umgebung
+ * des Aufrufs, in der Regel `process.env`. Ein Umsetzungsplan (`[Plan]`) gilt wie ein Fachplan, seine Fragen stehen unter `## Offene Fragen`
  * (Issue #1946, Plan #1939 A8a); Szenarien braucht er nicht.
  *
  * Steht der Vermerk, ist die Karte aber ab dem Stichtag `szenarienAb` aus `config` pflichtig
@@ -179,7 +181,7 @@ export function groomEinstieg(issue, env = {}, config = {}) {
   if (!istFachlich(title) && !plan) {
     return abweisung("kein-fachplan", t("keinFachplan", { id, praefix: praefix("fachlich", sprache), plan: praefix("plan", sprache) }));
   }
-  if (String(env?.KIT_AGENT_MODEL ?? "").trim() !== "") {
+  if (ohneAufsichtGesperrt(env)) {
     return abweisung("unbeaufsichtigt", t("unbeaufsichtigt"));
   }
   const sachen = labelSachen(issue.labels);

@@ -34,7 +34,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
 import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnlegen, einheitErgaenzen, ersteZeile,
-  schrittBeginnen, schrittEnden, vermerkeOhneArbeit } from "./grundlagen.mjs";
+  prueferVorgaengeBuchen, schrittBeginnen, schrittEnden, vermerkeOhneArbeit, vorgangAbschliessen } from "./grundlagen.mjs";
 import { standSetzen } from "./laufstand.mjs";
 import { befundeZurueckUndVorschlagen, kitStandInBaum, worktreeAnlegen, worktreeEntfernen,
   worktreesAufraeumen } from "./kitstand.mjs";
@@ -44,7 +44,7 @@ import { LOKALER_KOMMENTARKOPF, PRUEFLAUF_BUDGET_DEFAULTS, SESSION_ABHAENGIGKEIT
   runSession, kennzeichenName, kennzeichenNamen } from "./session.mjs";
 import { hatFachplanReviewMarker, hatPlanReviewMarker } from "./bericht.mjs";
 import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, hatKlaerenLabel, vermerkBauen, wartendeSession } from "./wartend.mjs";
-import { KETTE_ZUSATZ, REVIEW_FERTIG_LABEL, beanspruchtGrund, belegteWurzeln, budgetDefaultsZeile,
+import { KETTE_ZUSATZ, REVIEW_FERTIG_LABEL, auswahlMenge, beanspruchtGrund, belegteWurzeln, budgetDefaultsZeile,
   hatReviewFertigLabel, trackerImWorktreeUmleiten, vorabStandSetzen, wartendVermerken } from "./kette.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-tag.mjs (Issue #1525).
@@ -167,9 +167,12 @@ const pruefLaufBudgetText = () => ({ name: t("budgetName"), block: "pruefLauf", 
  * nicht zur Debatte), dann die Art der Karte (fachliche Anforderung oder Plandokument,
  * Issue #1943; ein Arbeitspaket gehoert nie hierher, auch nicht nach einer Antwort), zuletzt
  * `kit:klaeren` — wer die wartende Frage beantwortet, kommt weiter.
+ *
+ * `ohneKennzeichen` ueberspringt allein die Kennzeichen-Probe (Issue #2438, Plan #2427, A2): Die
+ * vom Taktgeber genannte Karte traegt keins, die uebrigen Gruende gelten unveraendert.
  */
-export function pruefLaufAusschluss(issue, label, sache = "pruefen") {
-  if (!kennzeichenName(issue?.labels, label, sache)) return t("ohneKennzeichen", { label });
+export function pruefLaufAusschluss(issue, label, sache = "pruefen", { ohneKennzeichen = false } = {}) {
+  if (!ohneKennzeichen && !kennzeichenName(issue?.labels, label, sache)) return t("ohneKennzeichen", { label });
   const titel = issue?.title ?? "";
   if (!isFachlich(titel) && !isPlan(titel)) {
     return t("artGrund", { art: t("ohneFachlich"), hinweis: t("nichtFachlich") });
@@ -195,16 +198,22 @@ export function pruefLaufAusschluss(issue, label, sache = "pruefen") {
  * Issue #1189): Eine gekennzeichnete fachliche Anforderung ist ihre eigene Wurzel, und
  * `belegt(F)` liefert ihren lebenden Halter `{ karte, laufId }` oder `null`. Auch sie
  * verbraucht keinen Platz.
+ *
+ * `karte` beschraenkt die Auswahl auf genau diese Karte wie `--card` bei der Kette, mit ihren
+ * Gruenden, wenn sie nicht am Board steht oder das Kennzeichen nicht traegt (Issue #2438).
+ * `ohneKennzeichen` nimmt die genannte Karte ohne Kennzeichen an — der Weg des Taktgebers.
  */
-export function waehlePruefLaufKandidaten(issues, label, max, { belegt = () => null, sache = "pruefen" } = {}) {
+export function waehlePruefLaufKandidaten(issues, label, max, { belegt = () => null, sache = "pruefen", karte = null, ohneKennzeichen = false } = {}) {
   // Der gesetzte Wert und beide Vorgabenamen (Issue #1425, Plan #1420 E7).
-  const alle = (issues || []).filter((i) => kennzeichenName(i?.labels, label, sache));
+  const gekennzeichnet = (issues || []).filter((i) => kennzeichenName(i?.labels, label, sache));
+  const genannt = karte !== null && ohneKennzeichen;
+  const { alle, fehlt } = auswahlMenge(issues || [], gekennzeichnet, karte, label, { pacer: genannt });
   const kandidaten = [];
-  const uebersprungen = [];
+  const uebersprungen = fehlt === null ? [] : [fehlt];
   const liegengeblieben = [];
   const deckel = Number.isFinite(max) ? max : Infinity;
   for (const issue of alle) {
-    const ausschluss = pruefLaufAusschluss(issue, label, sache);
+    const ausschluss = pruefLaufAusschluss(issue, label, sache, { ohneKennzeichen: genannt });
     const halter = ausschluss === null ? belegt(String(issue.id)) : null;
     const grund = halter ? beanspruchtGrund(halter.laufId) : ausschluss;
     if (grund !== null) uebersprungen.push({ id: String(issue.id), title: issue.title ?? "", grund });
@@ -372,6 +381,9 @@ const PRUEFLAUF_PRAEFIX = "pruefung";
 /** Die Stufe, unter der die Sessions des Prueflaufs laufen (NIGHT_KETTE_STUFE). */
 const PRUEFLAUF_STUFE = "pruefung";
 
+/** Die Stufe des Vorgangs einer Prueflauf-Session nach V1 (Plan #2481, E7). */
+const PRUEFLAUF_VORGANG_STUFE = "REVIEW";
+
 /**
  * Der Vorflug ist vor der ersten Pruefung gescheitert: jeder Kandidat bekommt den Kommentar
  * `Pruefung nicht gestartet` mit Grund, das Kennzeichen bleibt — die Geste ist nicht
@@ -398,22 +410,23 @@ function pruefungNichtGestartet(kandidaten, grund) {
  * ihr Zeitbudget ist `pruefungMin`, und Korrekturrunden kennt der Lauf nicht. Die Kosten
  * gehen auf den LAUF, nicht auf die Karte — der Deckel gilt dem Lauf.
  *
- * Rueckgabe: `{ dauerMs, kennzahlen, kosten }`, bei einem Abbruch dazu `abbruch` mit dem
- * Grund. Ob daraus `unvollstaendig` wird, entscheidet allein der Unterschied der Board-Spuren
+ * Rueckgabe: `{ dauerMs, kennzahlen, kosten, vorgang }`, bei einem Abbruch dazu `abbruch` mit dem
+ * Grund. `vorgang` ist der Griff des Vorgangs der Session an der geprueften Karte (Issue #2489,
+ * Plan #2481, E6, E7); sein Gelingen setzt `pruefeEineKarte` nach dem Ausgang. Ob daraus `unvollstaendig` wird, entscheidet allein der Unterschied der Board-Spuren
  * (`pruefLaufErgebnis`): Eine Session kann am Zeitlimit sterben, nachdem sie fertig war.
  */
 async function pruefLaufSession(lauf, id) {
   const budgetMs = lauf.budget.pruefungMin * 60 * 1000;
-  const t = abh.jetzt().getTime();
+  const beginn = abh.jetzt().getTime();
   const res = await runSession(id, lauf.args, {
     prompt: `/issue-review #${id}\n\n${KETTE_ZUSATZ}`,
-    cwd: lauf.wt, stream: true, stufe: PRUEFLAUF_STUFE, timeoutMs: budgetMs,
+    cwd: lauf.wt, stream: true, stufe: PRUEFLAUF_STUFE, timeoutMs: budgetMs, vorgangStufe: PRUEFLAUF_VORGANG_STUFE,
   }, { spawn: abh.spawn, spawnSync: abh.spawnSync });
-  const dauerMs = abh.jetzt().getTime() - t;
+  const dauerMs = abh.jetzt().getTime() - beginn;
   const kennzahlen = leseKennzahlen(res.stdout);
   // Dreimal dieselbe Kennzahl, drei verschiedene Empfaenger: die Karte (ihre Einheit), der
   // Lauf (sein Deckel) und der Lauf-Kopf (sein Verbrauch).
-  const messung = { dauerMs, kennzahlen, kosten: kostenAddieren({}, kennzahlen) };
+  const messung = { dauerMs, kennzahlen, kosten: kostenAddieren({}, kennzahlen), vorgang: res.vorgang ?? null };
   kostenAddieren(lauf.kosten, kennzahlen);
   if (ZUSTAND.LAUF) kostenAddieren(ZUSTAND.LAUF, kennzahlen);
 
@@ -462,10 +475,13 @@ async function pruefeEineKarte(lauf, issue, nummer) {
   // Das Kennzeichen ist mit dem Start verbraucht (E2): Ein Abbruch fuehrt zu einem Vermerk
   // mit Grund und einer neuen Geste, nicht zur stillen Wiederholung.
   // Abgenommen wird der Name, den die Karte traegt, jeder, wenn sie mehrere traegt (Issue #1425).
-  const kennzeichen = kennzeichenNamen(vorher?.labels, lauf.budget.label, "pruefen");
-  for (const label of kennzeichen.length > 0 ? kennzeichen : [lauf.budget.label]) {
-    abh.board("issue", "label", "remove", id, label);
-    log(t("kennzeichenEntfernt", { label }));
+  // Die vom Taktgeber genannte Karte traegt keins, und er nimmt keins ab (Issue #2438, Plan #2427, A4).
+  if (!lauf.args.pacer) {
+    const kennzeichen = kennzeichenNamen(vorher?.labels, lauf.budget.label, "pruefen");
+    for (const label of kennzeichen.length > 0 ? kennzeichen : [lauf.budget.label]) {
+      abh.board("issue", "label", "remove", id, label);
+      log(t("kennzeichenEntfernt", { label }));
+    }
   }
   // Und `review:fertig` gleich mit (E16): Nur so beantwortet der Nachher-Stand die Frage nach
   // DIESER Session und nicht die nach einem Vorlauf. `kit:klaeren` nimmt der Lauf nie ab —
@@ -486,6 +502,7 @@ async function pruefeEineKarte(lauf, issue, nummer) {
   }
   const nachher = leseKarte(id) ?? vorher;
   const ergebnis = pruefLaufErgebnis(vorher, nachher);
+  pruefLaufVorgaengeBuchen(id, s, ergebnis, vorher, nachher);
 
   if (s.wartend) {
     // Eine wartende Sitzung bekommt NUR diesen Vermerk und keinen zweiten: Zwei Kommentare
@@ -513,6 +530,19 @@ async function pruefeEineKarte(lauf, issue, nummer) {
   const zusatz = s.abbruch ? ` — ${s.abbruch}` : "";
   log(t("karteErgebnis", { id, ausgang: ergebnis.ausgang, zusatz, kosten: s.kosten.kostenSumme.toFixed(2) }));
   return { id, titel, fassung, ...ergebnis, ...(s.abbruch ? { grund: s.abbruch } : {}) };
+}
+
+/**
+ * Die Vorgaenge einer Pruefung an der geprueften Karte (Issue #2489, Plan #2481, E6-E9): Die
+ * Session ist gelungen mit dem Ausgang `geprueft` oder `klaeren` und ohne Abbruch, Zeitgrenze
+ * oder wartendes Ende; geschrieben hat sie die Karte nur, wenn sich ihr Body geaendert hat.
+ * Danach je Kopf des neuen Review-Kommentars ein Pruefer, nach derselben Regel wie in der Kette.
+ */
+function pruefLaufVorgaengeBuchen(id, s, ergebnis, vorher, nachher) {
+  const gelungen = !s.abbruch && (ergebnis.ausgang === "geprueft" || ergebnis.ausgang === "klaeren");
+  const geschrieben = String(nachher?.body ?? "") !== String(vorher?.body ?? "");
+  vorgangAbschliessen(s.vorgang, { gelungen, dokumente: geschrieben ? [id] : [] });
+  prueferVorgaengeBuchen(id, neueKommentare(vorher, nachher), id);
 }
 
 // Der Grund einer unvollstaendigen Pruefung, deren Session ohne Abbruch endete, ist
@@ -658,7 +688,9 @@ async function pruefLaufFahren(args) {
   for (const p of worktreesAufraeumen(repoRoot, PRUEFLAUF_PRAEFIX)) log(t("worktreeEntfernt", { pfad: p }));
 
   const alle = abh.board("issue", "list");
-  const gewaehlt = waehlePruefLaufKandidaten(alle, budget.label, args.max, { belegt: belegteWurzeln(alle, budget.label, "pruefen") });
+  const gewaehlt = waehlePruefLaufKandidaten(alle, budget.label, args.max, {
+    belegt: belegteWurzeln(alle, budget.label, "pruefen"), karte: args.karte ?? null, ohneKennzeichen: Boolean(args.pacer),
+  });
   // Direkt nach der Auswahl beanspruchen wie die Kette (Plan #1113, E8): Erst damit sieht
   // eine Kette oder ein zweiter Prueflauf, dass dieser Lauf die Wurzel haelt. Wer die
   // Bestaetigung verliert, weicht wie eine belegte Wurzel.

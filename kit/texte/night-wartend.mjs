@@ -187,6 +187,12 @@ export const TEXTE = Object.freeze({
     gleichzeitigSession: "  #{id} in {pfad} auf {basis}",
     nachtgrenzeLog: "Laufgrenze: Restzeit {rest} min, ein Paket samt Pruefung braucht {bedarf} min — kein neues Paket.",
     kostenbudgetLog: "Kostenbudget der Umsetzung erreicht: {summe} USD von {deckel} USD verbraucht — keine weitere Session.",
+    // Die gewaehlte Zahl der Aufgaben (Issue #2397, Plan #2393, A2): einmal je Lauf.
+    zahlErreichtLog: "Zahl erreicht: {anzahl} Aufgaben begonnen — keine weitere Aufgabe beginnt, die uebrigen bleiben in Ready.",
+    // Karten aus Funden des Code-Reviews am Ende des Laufs (Issue #2543, Plan #2533 E7).
+    reviewKartenStart: "Karten aus dem Code-Review: {ids} — der Lauf zieht sie einzeln nach Ready, solange sein Rahmen reicht.",
+    reviewKartenReparaturOffen: "Karten aus dem Code-Review bleiben im Backlog ({ids}): Reparatur offen ({reparaturen}).",
+    reviewKartenLiegen: "Rahmen des Laufs erschoepft — die Karten aus dem Code-Review {ids} bleiben im Backlog.",
     paketFertigLog: "  #{id} nach {minuten} min fertig (Commit {commit}), wartet auf die Uebernahme.",
     paketOhneErgebnisLog: "  #{id} nach {minuten} min ohne Ergebnis: {grund} — Issue ins Backlog, die Arbeitskopie wird verworfen.",
     paketOhneErgebnis: "{grund} Die Umsetzung in der Arbeitskopie wurde verworfen.",
@@ -393,6 +399,10 @@ export const TEXTE = Object.freeze({
     gleichzeitigSession: "  #{id} in {pfad} on {basis}",
     nachtgrenzeLog: "Run limit: {rest} min remaining, a package with its check needs {bedarf} min — no new package.",
     kostenbudgetLog: "Implementation cost budget reached: {summe} USD of {deckel} USD used — no further session.",
+    zahlErreichtLog: "Number reached: {anzahl} tasks started — no further task starts, the rest stay in Ready.",
+    reviewKartenStart: "Cards from the code review: {ids} — the run moves them to Ready one at a time while its limits allow.",
+    reviewKartenReparaturOffen: "Cards from the code review stay in Backlog ({ids}): repair open ({reparaturen}).",
+    reviewKartenLiegen: "Run limits exhausted — the cards from the code review {ids} stay in Backlog.",
     paketFertigLog: "  #{id} finished after {minuten} min (commit {commit}), waiting for the merge.",
     paketOhneErgebnisLog: "  #{id} without result after {minuten} min: {grund} — issue to Backlog, the worktree is discarded.",
     paketOhneErgebnis: "{grund} The implementation in the worktree was discarded.",

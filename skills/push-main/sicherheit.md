@@ -40,7 +40,7 @@ entfernten Zeile; jeder andere bleibt im Wortlaut stehen und wird als `blobsErha
 Blob nicht unbemerkt auf eine andere Projektdatei umgestellt wird (Issue #2127).
 
 Geprüft wird mit der Rolle `sicherheit` für den ganzen Push, mit der Rolle `code-review` nur
-je offenem Hotfix, ausgewertet mit `issue-review review-result` (Absatz unten). Den Prüfer
+je offenem Hotfix, ausgewertet mit `issue-review review-result` (`hotfix.md`, Absatz „Zu Schritt 5.“). Den Prüfer
 wählt das Feldpaar aus `/kit-review`, genau einer, kein weiterer:
 
 - **Bei gesetztem `reviewModel`** startet der Skill über das Agent-Tool einen Agenten mit
@@ -84,3 +84,10 @@ nennt sie mit ihrem Grund (Issue #2213). Gehandelt wird allein nach `ergebnis`:
   Commit, kein Push, weiter mit Schritt 8.
 
 Scheitert `security-result` selbst, ist das ein Ausfall mit seiner Meldung als Grund.
+
+**Zu Schritt 9.**
+
+**Sicherheitsprüfung.** Der Bericht nennt ihr `ergebnis` aus Schritt 5, jede angelegte und
+jede kommentierte Karte mit Nummer und Titel und die Befunde WICHTIG und HINWEIS. Hat der
+Mensch nach einem Ausfall mit `ja` geantwortet, steht dort „ohne Sicherheitsprüfung
+veröffentlicht“ mit dem Grund des Ausfalls.

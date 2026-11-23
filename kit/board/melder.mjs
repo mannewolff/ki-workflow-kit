@@ -55,10 +55,17 @@ const NACHTLAUF_EINHEITEN_MAX = 200;
 // Die Gegenstelle kuerzt `noWorkReason` nicht selbst und weist es ab, wenn es laenger
 // ist (Issue #744) — die Kuerzung passiert deshalb hier.
 const NACHTLAUF_NOWORKREASON_MAX = 300;
+// Die Grenzen der Vorgaenge je Item (Plan #2481, V1, E14): hoechstens 50 `attempts` und je
+// Vorgang 50 `writtenCards`, `model` bis 100 und `effort` bis 20 Zeichen.
+const NACHTLAUF_VORGAENGE_MAX = 50;
+const NACHTLAUF_KARTEN_MAX = 50;
+const NACHTLAUF_MODELL_MAX = 100;
+const NACHTLAUF_DENKTIEFE_MAX = 20;
 
 // Der Reparaturlauf des Kreislaufs der Pruefung je Karte meldet sich wie eine Umsetzung, kein neuer
 // Wert im Vertrag (Issue #2153, Plan #2145, V3).
-const NACHTLAUF_MODUS = { implementierung: "IMPLEMENTATION", kette: "CHAIN", reparatur: "IMPLEMENTATION" };
+// Der Prueflauf meldet als REVIEW (Plan #2481, E3).
+const NACHTLAUF_MODUS = { implementierung: "IMPLEMENTATION", kette: "CHAIN", reparatur: "IMPLEMENTATION", pruefung: "REVIEW" };
 
 // Die Art des Laufs im Vertrag (mannewolff/kanban-kit#1012). Der Endpunkt faellt ohne das
 // Feld auf `NIGHT` zurueck; ausgeschrieben steht es trotzdem hier, damit ein automatischer Lauf nicht
@@ -88,6 +95,10 @@ const NACHTLAUF_FEST = {
   // mit dem Zeitbudget als Unterscheidung (farbeAbgebrochen).
   verstummt: ["RED", "HARD_ABORT"],
   angehalten: ["RED", "AWAITING_DECISION"],
+  // Die beiden Ausgaenge des Prueflaufs (Plan #2481, E3): eine gepruefte Karte ist gruen,
+  // eine mit offener Frage wartet wie `angehalten` auf den Menschen.
+  geprueft: ["GREEN", null],
+  klaeren: ["RED", "AWAITING_DECISION"],
   // Der Vorgang lief durch und hat etwas Bestelltes nicht getan (Issue #862): die Kette,
   // deren Umsetzung an einer belegten Sperre ausblieb, und die Pruefung, deren Ergebnis
   // den Body nie erreichte. GELB, weil GRUEN das Fehlende verschwiege und ROT aus einem
@@ -309,6 +320,37 @@ function nachtlaufGleichzeitig(einheit) {
 }
 
 /**
+ * Die Vorgaenge einer Einheit als `attempts` der Meldung (Issue #2484, Plan #2481, V1, V2, E12,
+ * E14); `null` ohne Vorgaenge. Feldgleich aus `vorgaenge`: `verbrauch` steht dort schon in der
+ * Form des Vertrags (`vorgangVerbrauch`), `usage` ergaenzt ihn nur um `modelDurationMs` aus den
+ * Kennzahlen — darum ohne `nachtlaufUsage`, dessen Felder ohne Messung `null` statt fehlend
+ * waeren. Ein Feld ohne Wert fehlt. Gekappt wird auf die ersten 50 in Reihenfolge der
+ * Ausfuehrung; der Stand selbst bleibt unberuehrt und fuehrt alle.
+ */
+function nachtlaufAttempts(einheit) {
+  const vorgaenge = Array.isArray(einheit.vorgaenge) ? einheit.vorgaenge : [];
+  if (!vorgaenge.length) return null;
+  const gefuellt = (text) => typeof text === "string" && text !== "";
+  return vorgaenge.slice(0, NACHTLAUF_VORGAENGE_MAX).map((v) => {
+    const modelDurationMs = nachtlaufZahl(v.kennzahlen?.apiDauerMs);
+    const verbrauch = v.verbrauch && typeof v.verbrauch === "object" ? v.verbrauch : null;
+    const usage = verbrauch || modelDurationMs !== null
+      ? { ...verbrauch, ...(modelDurationMs !== null ? { modelDurationMs } : {}) }
+      : null;
+    const karten = Array.isArray(v.dokumente) ? v.dokumente.slice(0, NACHTLAUF_KARTEN_MAX) : [];
+    return {
+      stage: v.stufe,
+      cardNumber: v.karte,
+      ...(gefuellt(v.modell) ? { model: v.modell.slice(0, NACHTLAUF_MODELL_MAX) } : {}),
+      ...(gefuellt(v.denktiefe) ? { effort: v.denktiefe.slice(0, NACHTLAUF_DENKTIEFE_MAX) } : {}),
+      succeeded: v.gelungen === true,
+      ...(usage !== null ? { usage } : {}),
+      ...(karten.length ? { writtenCards: karten } : {}),
+    };
+  });
+}
+
+/**
  * Uebersetzt einen Ergebnisstand in die Meldung fuer `POST /api/kanban/night-runs`.
  * Reine Funktion; `jetzt` bestimmt die Dauer seit dem Start, weil der Stand fortschreibend
  * und damit vor seinem Ende gemeldet wird.
@@ -341,6 +383,7 @@ export function nachtlaufMeldung(stand, jetzt = new Date(), { pro = false } = {}
     .map((e) => {
       const [state, errorClass] = nachtlaufFarbe(e);
       const stages = nachtlaufStages(e);
+      const attempts = nachtlaufAttempts(e);
       return {
         cardNumber: Number(e.id),
         // @NotBlank im Vertrag: Ein leerer Titel faellt auf die Nummer zurueck.
@@ -357,6 +400,8 @@ export function nachtlaufMeldung(stand, jetzt = new Date(), { pro = false } = {}
         // Nur aus einem Lauf mit `concurrentPackages > 1` (Issue #1792, Plan #1404, E16, V1):
         // Mit der Vorgabe bleibt die Meldung byte-gleich.
         ...(gleichzeitig ? nachtlaufGleichzeitig(e) : {}),
+        // Nur, wo die Einheit Vorgaenge fuehrt (Issue #2484, V1) — kein Rueckfall bei 400 (E15).
+        ...(attempts !== null ? { attempts } : {}),
       };
     });
   const grau = items.filter((i) => i.state === "GREY").length;
@@ -366,6 +411,9 @@ export function nachtlaufMeldung(stand, jetzt = new Date(), { pro = false } = {}
   const budget = nachtlaufBudget(stand);
   const abortReason = nachtlaufAbbruchGrund(stand);
   const releasePreparation = pro ? null : nachtlaufVorbereitung(stand);
+  // Die Version des Kits, das den Lauf ausfuehrt (Issue #2484, Plan #2481, E1): `erzeugtVon`
+  // fuellt night.mjs mit seiner KIT_VERSION — nicht die des meldenden Board-Werkzeugs.
+  const kitVersion = typeof stand.erzeugtVon === "string" && stand.erzeugtVon !== "" ? stand.erzeugtVon : null;
   return {
     startedAt: stand.start,
     kind: NACHTLAUF_ART,
@@ -394,6 +442,10 @@ export function nachtlaufMeldung(stand, jetzt = new Date(), { pro = false } = {}
     ...(abortReason !== null ? { abortReason } : {}),
     // Nur, wo der Stand eine Vorbereitung der Veroeffentlichung fuehrt (Issue #1248, A7).
     ...(releasePreparation !== null ? { releasePreparation } : {}),
+    // Fehlt sie, stammt die Meldung von einem Kit vor Issue #2484.
+    ...(kitVersion !== null ? { kitVersion } : {}),
+    // Die Zahl der Plaetze unter derselben Bedingung wie die drei Angaben je Paket (E2).
+    ...(gleichzeitig ? { slotCount: stand.concurrentPackages } : {}),
   };
 }
 

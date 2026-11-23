@@ -22,6 +22,7 @@ export const TEXTE = Object.freeze({
     worktreeAddFehlgeschlagen: "git worktree add schlug fehl: {meldung}",
     kennungUnbekannt: "unbekannte Commit-Kennung: {commit}",
     befundeNichtZurueck: "Hinweis: Befunde aus dem Worktree nicht zurueckgeholt ({ziel}): {fehler} — der Abbau geht weiter.",
+    ausgabenNichtZurueck: "Hinweis: Abgelegte Ausgaben aus dem Worktree nicht zurueckgeholt ({ziel}): {fehler} — der Abbau geht weiter.",
     gitStatusFehler: "git status schlug fehl — bin ich im Projekt-Root eines git-Repos?",
   }),
   en: Object.freeze({
@@ -34,6 +35,7 @@ export const TEXTE = Object.freeze({
     worktreeAddFehlgeschlagen: "git worktree add failed: {meldung}",
     kennungUnbekannt: "unknown commit id: {commit}",
     befundeNichtZurueck: "Note: findings not brought back from the worktree ({ziel}): {fehler} — the teardown continues.",
+    ausgabenNichtZurueck: "Note: stored outputs not brought back from the worktree ({ziel}): {fehler} — the teardown continues.",
     gitStatusFehler: "git status failed — am I in the project root of a git repository?",
   }),
 });

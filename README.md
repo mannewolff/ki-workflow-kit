@@ -58,7 +58,8 @@ Gepflegt wird immer die **Quelle**, nie die Kopie unter `.claude/`:
 | Quelle im Repo | Kopie beim Nutzer |
 |---|---|
 | `skills/<name>/SKILL.md` | `.claude/skills/<name>/SKILL.md` |
-| `templates/CLAUDE-workflow.md` | `.claude/CLAUDE-workflow.md` |
+| `templates/CLAUDE-workflow.md` (Kern) | `.claude/CLAUDE-workflow.md` |
+| `templates/workflow/<name>.md` (Kapitel) | `.claude/workflow/<name>.md` |
 | `templates/CLAUDE-Fachplan.md` | `.claude/CLAUDE-Fachplan.md` |
 | `templates/CLAUDE-Plan.md` | `.claude/CLAUDE-Plan.md` |
 | `kit/board.mjs`, `kit/night.mjs` | `.claude/kit/` |

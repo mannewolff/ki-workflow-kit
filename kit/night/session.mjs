@@ -30,7 +30,7 @@ import { pathToFileURL } from "node:url";
 
 import { ZUSTAND, NACHBAR_CHECKS, NACHBAR_DIR, CHECKS_PATH, DEFAULT_MODEL, log,
   schrittZweiterVersuch, schrittZweiterVersuchIn, schrittProtokollieren, schrittSchreiben, fail, schreibeErgebnisstand, ladeConfigMitOverrides,
-  salvageSauberkeitsKommando } from "./grundlagen.mjs";
+  salvageSauberkeitsKommando, vorgangVerbrauch, vorgangBuchen, vorgangAbschliessen } from "./grundlagen.mjs";
 import { pulsSchreiben, zweiterVersuch, sitzungsStartGescheitert, exitText } from "./laufstand.mjs";
 import { kitStandUmgebung, laufKennungUmgebung } from "./kitstand.mjs";
 // Die Variablen, die der Runner seinen Sessions setzt (Issue #1282). Die Liste steht in einem
@@ -1819,6 +1819,26 @@ function programmFehlt(res, { kommando, cmd }) {
   res.startfehler = t("shellFehlt", { cmd });
 }
 
+/**
+ * Bucht den Vorgang einer beendeten Session (Issue #2483, E4, E12): Stufe, Karte als Zahl, das
+ * Modell der Selbstauskunft, die Denktiefe aus `opts.effort` und Verbrauch und Kennzahlen genau
+ * dieser Session. Ein Feld ohne Wert fehlt. Vorlaeufig gelungen ist die Session mit Exit 0 und
+ * einem Ergebnis-Ereignis im Strom. Der Griff aus `vorgangBuchen` steht danach in `res.vorgang`;
+ * ohne `opts.vorgangStufe` bucht sie nichts.
+ */
+function vorgangErfassen(issueId, opts, { res, kennzahlen, modell }) {
+  if (!opts.vorgangStufe) return;
+  const vorgang = { stufe: opts.vorgangStufe, karte: Number(opts.vorgangKarte ?? issueId) };
+  if (alsText(modell)) vorgang.modell = modell;
+  if (alsText(opts.effort)) vorgang.denktiefe = opts.effort;
+  vorgang.gelungen = res.status === 0 && !res.error && kennzahlen !== null;
+  const verbrauch = vorgangVerbrauch(kennzahlen, kennzahlen);
+  if (verbrauch) vorgang.verbrauch = verbrauch;
+  const apiDauerMs = endlicheZahl(kennzahlen?.apiDauerMs);
+  if (apiDauerMs !== null) vorgang.kennzahlen = { apiDauerMs };
+  res.vorgang = vorgangBuchen(opts.vorgangEinheit ?? issueId, vorgang);
+}
+
 // Exportiert fuer die Kette und ihre Tests. `abh` sind die Abhaengigkeiten aus
 // `SESSION_ABHAENGIGKEITEN` (Issue #1229, Plan #1199, E6); sie gehen unveraendert an
 // `runProcess`, und `jetzt` misst daneben die Session-Dauer.
@@ -1917,6 +1937,10 @@ export async function runSession(issueId, args, opts = {}, abh = {}) {
   zeitenErfassen(issueId, jetzt() - gestartet, kennzahlen, res.werkzeugzeit);
   prueflaeufeErfassen(issueId, res.prueflaeufe);
   auskunftErfassen(issueId, res.auskunft, prompt);
+  // Der Vorgang dieser Session (Issue #2483, Plan #2481, E4): nur mit gesetzter Stufe, an der
+  // Einheit `opts.vorgangEinheit` (Vorgabe die Karte der Session, E5). Gelungen ist er hier nur
+  // vorlaeufig; das endgueltige Urteil setzt die Stelle, die das Ergebnis der Stufe kennt.
+  vorgangErfassen(issueId, opts, { res, kennzahlen, modell: selbstauskunft });
   // Das wirksame Zeitlimit dieser Runde (Issue #976). Es wird hier oben gerechnet — aus
   // `NIGHT_TIMEOUT_MS`, `opts.timeoutMs` oder `args.timeoutMin` — und war bisher nach der
   // Rueckkehr nicht mehr zu erfahren. Der Zeitabbruch-Vermerk nennt die Grenze aber, und
@@ -1932,6 +1956,8 @@ export async function runSession(issueId, args, opts = {}, abh = {}) {
     zweiterVersuch(t("sitzungsstartGescheitert", { id: issueId, exit: exitText(res) }));
     if (opts.schritt) schrittZweiterVersuchIn(opts.schritt);
     else schrittZweiterVersuch();
+    // Der erste Versuch bleibt ein eigener Vorgang und gelang nicht; der zweite bucht seinen.
+    vorgangAbschliessen(res.vorgang, { gelungen: false });
     const zweiter = await runSession(issueId, args, { ...opts, zweiterVersuch: true }, abh);
     zweiter.zweiterVersuch = true;
     zweiter.umgebungGescheitert = sitzungsStartGescheitert(zweiter, kommando);

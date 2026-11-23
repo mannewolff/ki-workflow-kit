@@ -45,7 +45,8 @@ const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
 export const SCHUTZ_AUSGESETZT = TEXTE.de.schutzAusgesetzt;
 // A7: Ein Stand auf dem Hauptzweig ohne Nachweis des Build-Dienstes wird hiermit nachgeprueft.
 export const NACHPRUEFEN_KOMMANDO = "node .claude/kit/board.mjs code protection verify";
-// E8: Diese Aktionen pushen oder aendern den Code-Host — ein unbeaufsichtigter Lauf pusht nie.
+// E8: Diese Aktionen pushen oder aendern den Code-Host — ein unbeaufsichtigter Lauf pusht nur
+// zum Sichern auf `sicherung/<rechner>` (Plan #2461 E9).
 export const NACHT_GESPERRT = Object.freeze(["setup", "suspend", "verify"]);
 
 const ARTEN = Object.freeze(["haupt", "veroeffentlichung"]);

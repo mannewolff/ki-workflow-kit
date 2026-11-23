@@ -9,7 +9,8 @@ Sicherheit prüft die Rolle `sicherheit`.
 
 Für jeden Fund ein Block mit diesen Angaben:
 - Schweregrad KRITISCH / WICHTIG / HINWEIS als fette Kopfzeile
-- Datei und Zeile (wenn aus dem Material ableitbar), konkrete Beschreibung des Problems und ein Vorschlag zur Behebung
+- Fundstelle: <datei>[:<zeile>], die Zeile, wenn ableitbar
+- konkrete Beschreibung des Problems und ein Vorschlag zur Behebung
 - Gegenprobe: <Beobachtung, die den Fund widerlegen würde> — geprüft, bestätigt (hast du sie nicht angestellt: — nicht geprüft)
 - Art: <name> aus dieser Liste, nur der Name:
 {{ARTEN}}

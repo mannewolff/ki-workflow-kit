@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 
-import { BoardError } from "./grundlagen.mjs";
+import { BoardError, ohneAufsichtGesperrt } from "./grundlagen.mjs";
 import { fenceLauf, istIdee, normalisiereZeilenenden, zerlegeAbschnitte } from "./dokumente.mjs";
 import { fragenLesen } from "./grooming.mjs";
 import { kanonischeUeberschrift, leseMarker, praefix, prozessSprache, text, ueberschriftName,
@@ -44,15 +44,16 @@ const nummer = (id) => String(id ?? "").trim().replace(/^#/, "");
 /**
  * Darf `/triage` an dieser Karte beginnen? `{ start, grund, meldung }`. Die Gruende in dieser
  * Reihenfolge (A3): `keine-idee` (Titel ohne `[Idea]`, auch ohne den frueheren deutschen
- * Namen `[Idee]`), `unbeaufsichtigt` (gesetztes, nicht leeres `KIT_AGENT_MODEL`). `env` ist
- * die Umgebung des Aufrufs, in der Regel `process.env`.
+ * Namen `[Idee]`), `unbeaufsichtigt` (gesetztes, nicht leeres `KIT_AGENT_MODEL`, ausser mit
+ * `KIT_DIALOG=board`, Plan #2521 E4). `env` ist die Umgebung des Aufrufs, in der Regel
+ * `process.env`.
  */
 export function triageEinstieg(issue, env = {}) {
   const id = issue?.id ?? "?";
   if (!istIdee(issue?.title ?? "")) {
     return { start: false, grund: "keine-idee", meldung: t("keineIdee", { id, praefix: praefix("idee", prozessSprache()) }) };
   }
-  if (String(env?.KIT_AGENT_MODEL ?? "").trim() !== "") {
+  if (ohneAufsichtGesperrt(env)) {
     return { start: false, grund: "unbeaufsichtigt", meldung: t("unbeaufsichtigt") };
   }
   return { start: true, grund: null, meldung: null };

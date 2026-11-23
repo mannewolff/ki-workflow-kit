@@ -28,7 +28,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync, mkdirSync, rmSync, readdirSync, renameSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 
@@ -36,6 +36,7 @@ import { ZUSTAND, NACHBAR_CHECKS, log, boardRoh, vergleicheText } from "./grundl
 import { VORBEREITUNG_DATEI, pidAusInhalt, prozessLaeuft, kitStandZeile } from "./kitstand.mjs";
 import { abschnittLesen, leseKarte } from "./abhaengigkeiten.mjs";
 import { COLUMN_DEFAULTS } from "../board/grundlagen.mjs";
+import { UMFANG_WERT, paketGroesseMarke } from "../board/geschuetzt.mjs";
 import { meldungBauen } from "../board/meldung.mjs";
 import { pruefzweigOffenLesen } from "../board/arbeitskopie.mjs";
 // Die Marker in Body und Kommentaren gelten unter beiden Namen (Issue #1443, Plan #1420 E15).
@@ -373,7 +374,7 @@ function pruefSummenzeile(pruefungen) {
  */
 export function pruefBericht(pruefungen, einheiten = [], zielMin = undefined, lauf = null) {
   const zahlen = [...prueflaufZeilen(einheiten, zielMin), ...gleichzeitigZeilen(einheiten, lauf), ...kostenbudgetZeilen(lauf),
-    ...integrationZeilen(lauf)];
+    ...integrationZeilen(lauf), ...reviewKartenZeilen(lauf), ...sicherungZeilen(lauf)];
   if (pruefungen.length === 0) return [t("pruefKeineRunde"), ...zahlen];
   return [t("pruefKopf"), ...pruefungen.flatMap(pruefZeilen), pruefSummenzeile(pruefungen), ...zahlen];
 }
@@ -385,12 +386,39 @@ function kostenbudgetZeilen(lauf) {
   return [t("kostenbudgetZeile", { summe: stand.summeUsd.toFixed(2), deckel: stand.deckelUsd })];
 }
 
+/**
+ * Die Karten aus Funden des Code-Reviews am Ende des Laufs (Issue #2543, Plan #2533 E7): die
+ * umgesetzten und die liegengebliebenen mit ihrem Grund — nur, wenn der Lauf welche vorfand.
+ */
+function reviewKartenZeilen(lauf) {
+  const stand = lauf?.reviewKarten;
+  if (!stand) return [];
+  const ids = (liste) => liste.map((id) => `#${id}`).join(", ");
+  const liegen = stand.grund === "reparatur" ? "reviewKartenLiegenReparatur" : "reviewKartenLiegenRahmen";
+  return [...(stand.umgesetzt.length > 0 ? [t("reviewKartenUmgesetzt", { ids: ids(stand.umgesetzt) })] : []),
+    ...(stand.liegen.length > 0 ? [t(liegen, { ids: ids(stand.liegen) })] : [])];
+}
+
 /** Je Integrationslauf des Laufs eine Zeile (Issue #1984): Anlass, Ergebnis, Pakete und Karten. */
 function integrationZeilen(lauf) {
   const laeufe = Array.isArray(lauf?.integration) ? lauf.integration : [];
   // In Community nennt der Bericht die Vorbereitung als Pro-Funktion (Issue #2136, Plan #2131, A2).
   return laeufe.flatMap((e) => [t("integrationZeile", { anlass: anlassText(e.anlass), zeile: integrationZeile(e) }),
     ...(e.vorbereitungPro ? [`  ${vorbereitungProText(e.vorbereitungPro)}`] : [])]);
+}
+
+/**
+ * Das Sichern nach jedem Paket (Issue #2469, Plan #2461 E10): je Paket gesichert mit Stand und
+ * Zweig oder nicht gesichert mit Grund, eine Luecke mit Datei und Ausloeser — nur, wenn gesichert
+ * oder versucht wurde.
+ */
+function sicherungZeilen(lauf) {
+  const eintraege = Array.isArray(lauf?.sicherung) ? lauf.sicherung : [];
+  if (eintraege.length === 0) return [];
+  return [t("sicherungKopf"), ...eintraege.flatMap((e) => (e?.ergebnis === "gesichert"
+    ? [t("sicherungGesichert", { id: e.id, commit: String(e.commit ?? "").slice(0, 12), zweig: e.zweig })]
+    : [t("sicherungGescheitert", { id: e?.id, grund: e?.grund }),
+      ...(Array.isArray(e?.luecken) ? e.luecken : []).map((l) => t("sicherungLuecke", l))]))];
 }
 
 // --- Gleichzeitigkeit im Bericht (Issue #1792, Plan #1404, E15, E20, E22) ---
@@ -479,7 +507,7 @@ export function zielUmsetzungMin(wert) {
  * ihr Teil — dieselbe Haltung wie beim fehlenden Zaehler, und die Zeile bleibt kurz.
  */
 function prueflaufPaketZeile(einheit) {
-  return [prueflaufZahlenZeile(einheit), ...festgefahrenZeile(einheit)];
+  return [prueflaufZahlenZeile(einheit), ...umfangZeile(einheit), ...festgefahrenZeile(einheit)];
 }
 
 function prueflaufZahlenZeile(einheit) {
@@ -498,6 +526,24 @@ function prueflaufZahlenZeile(einheit) {
     kopf, anzahl: arbeit.anzahl ?? 0, volle: arbeit.volle ?? 0, gruppen: arbeit.volleNoetig ?? 0,
     abschluss: abschlussText, letzter: letzterText, summe: summeText,
   });
+}
+
+/**
+ * Die geaenderten Zeilen neben Schaetzung und Marke (Issue #2392, Plan #2386, E15). Ohne Feld
+ * `umfang` keine Zeile: Ein aelterer Lauf hat nichts zu messen versucht. `zeilen: null` heisst
+ * dagegen, dass kein Commit entstand, und eine 0 stuende dort fuer ein Paket ohne Aenderung.
+ */
+function umfangZeile(einheit) {
+  const umfang = einheit.umfang;
+  if (!umfang) return [];
+  const zeilen = endlicheZahl(umfang.zeilen);
+  const schaetzung = endlicheZahl(umfang.schaetzung);
+  return [t("umfangZeile", {
+    id: einheit.id,
+    zeilen: zeilen ?? t("umfangNichtGemessen"),
+    schaetzung: schaetzung === null ? t("umfangKeineSchaetzung") : t("umfangSchaetzung", { zeilen: schaetzung }),
+    marke: paketGroesseMarke(ZUSTAND.config),
+  })];
 }
 
 /**
@@ -575,6 +621,67 @@ function bereichsabgleichZeilen(pakete) {
   const luecken = pakete.flatMap((e) => (e.pruefung?.bereichsabgleich?.luecken ?? []).map((l) => ({ ...l, id: e.id })));
   if (luecken.length === 0) return [];
   return [t("bereichsabgleichKopf"), ...luecken.map((l) => t("bereichsabgleichLuecke", l))];
+}
+
+// Sperrdateien der Paketverwaltungen, in jedem Verzeichnis (Plan #2386, E14). Erzeugte Dateien
+// sonst benennt das Projekt ueber das Git-Attribut `linguist-generated`.
+const SPERRDATEIEN = new Set(["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock",
+  "Gemfile.lock", "composer.lock", "go.sum"]);
+
+/** `git <args>` in `wurzel`; die Ausgabe oder `null`, wenn git nicht antwortet. */
+function gitAusgabe(wurzel, args, input = undefined) {
+  // PATH-Aufloesung bewusst, siehe Begruendung ueber gitReste() (S4036, Issue #183).
+  const res = spawnSync("git", args, { encoding: "utf-8", cwd: wurzel, input });
+  return res.status === 0 ? res.stdout : null;
+}
+
+/**
+ * Die Eintraege von `git diff --numstat -z`: `-z`, weil Pfade sonst gequotet sind. Eine
+ * Umbenennung traegt statt des Pfads ein leeres Feld, dahinter alten und neuen Namen; gewertet
+ * wird der neue. Eine Binaerdatei (`-`) zaehlt 0.
+ */
+function numstatEintraege(ausgabe) {
+  const felder = ausgabe.split("\0");
+  const eintraege = [];
+  for (let i = 0; i < felder.length; i++) {
+    const m = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(felder[i]);
+    if (!m) continue;
+    let pfad = m[3];
+    if (pfad === "") {
+      pfad = felder[i + 2];
+      i += 2;
+    }
+    eintraege.push({ pfad, zeilen: (Number(m[1]) || 0) + (Number(m[2]) || 0) });
+  }
+  return eintraege;
+}
+
+/** Die Pfade unter `pfade`, die das Attribut `linguist-generated` setzen — `null`, wenn git nicht antwortet. */
+function erzeugtePfade(wurzel, pfade) {
+  if (pfade.length === 0) return new Set();
+  const ausgabe = gitAusgabe(wurzel, ["check-attr", "-z", "--stdin", "linguist-generated"], pfade.join("\0"));
+  if (ausgabe === null) return null;
+  const felder = ausgabe.split("\0");
+  const erzeugt = new Set();
+  for (let i = 0; i + 2 < felder.length; i += 3) {
+    if (felder[i + 2] === "set" || felder[i + 2] === "true") erzeugt.add(felder[i]);
+  }
+  return erzeugt;
+}
+
+/**
+ * Die tatsaechlich geaenderten Zeilen eines Pakets (Issue #2392, Plan #2386, E14): hinzugefuegte
+ * plus geloeschte Zeilen zwischen `von` und `bis`, ohne Sperrdateien und erzeugte Dateien.
+ * `null` heisst nicht gemessen — kein Ergebnis oder git antwortet nicht —, und nie 0.
+ */
+export function paketUmfangMessen(repoRoot, von, bis) {
+  if (!von || !bis) return null;
+  const ausgabe = gitAusgabe(repoRoot, ["diff", "--numstat", "-z", von, bis]);
+  if (ausgabe === null) return null;
+  const eintraege = numstatEintraege(ausgabe).filter((e) => !SPERRDATEIEN.has(basename(e.pfad)));
+  const erzeugt = erzeugtePfade(repoRoot, eintraege.map((e) => e.pfad));
+  if (erzeugt === null) return null;
+  return eintraege.reduce((summe, e) => (erzeugt.has(e.pfad) ? summe : summe + e.zeilen), 0);
 }
 
 /**
@@ -727,6 +834,23 @@ function sitzungsumfangVon(body) {
     const wert = m.rest.trim();
     if (/^rei(?:ss|ß)t\b/i.test(wert)) return "reisst";
     if (/^passt\b/i.test(wert)) return "passt";
+  }
+  return null;
+}
+
+/**
+ * Die Schaetzung aus der Zeile `Umfang: <n> Zeilen` im `## Kontext` eines Pakets (Issue #2392),
+ * in der Lesart des Gates I10 — sonst `null`.
+ */
+export function umfangLesen(body) {
+  const abschnitt = abschnittLesen(body, KONTEXT_UEBERSCHRIFT);
+  if (!abschnitt) return null;
+  for (let i = 0; i < abschnitt.zeilen.length; i++) {
+    if (!abschnitt.ausserhalb[i]) continue;
+    const m = leseMarker(abschnitt.zeilen[i].trim());
+    if (m?.sache !== "umfang") continue;
+    const treffer = UMFANG_WERT.exec(m.rest.trim());
+    return treffer ? Number(treffer[1]) : null;
   }
   return null;
 }

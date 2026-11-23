@@ -7,6 +7,11 @@ user-invocable: true
 
 # Document
 
+Kapitel interaktiv: keine
+Kapitel unbeaufsichtigt: keine
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und kein Kapitel. Die erste Ausgabe ist die Zeile `Geladen: Kern`.
+
 Werkzeug neben dem Prozess, am Session-Ende: Was in dieser Session gebaut, entschieden und gelernt wurde, in den Memory-Vault schreiben.
 
 ## Tragendes Prinzip: Eine Datei, ein Schreiber

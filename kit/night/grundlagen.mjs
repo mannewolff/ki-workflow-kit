@@ -221,6 +221,8 @@ export function grundlagenAnbinden(haken) {
 // Wert plausibel ist, entscheidet pruefeArgs — nicht diese Tabelle.
 const WERT_FLAGS = {
   "--max": (args, wert) => { args.max = Number(wert); },
+  // Die Zahl der Aufgaben eines Starts aus der App (Issue #2395, Plan #2393, A1): zaehlt anders als --max.
+  "--max-tasks": (args, wert) => { args.maxTasks = Number(wert); },
   "--model": (args, wert) => { args.model = wert; args.modelGesetzt = true; },
   "--label": (args, wert) => { args.label = wert; args.labelGesetzt = true; },
   "--timeout-min": (args, wert) => { args.timeoutMin = Number(wert); args.timeoutGesetzt = true; },
@@ -231,6 +233,10 @@ const WERT_FLAGS = {
   "--card": (args, wert) => { args.karte = wert === undefined ? "" : String(wert).replace(/^#/, ""); },
   // Der Reparaturlauf des Kreislaufs der Pruefung je Karte (Issue #2153, Plan #2145, E10).
   "--repair": (args, wert) => { args.reparatur = wert === undefined ? "" : String(wert).replace(/^#/, ""); },
+  // Der neue Versuch fuer eine gescheiterte Karte des Taktgebers (Issue #2441, Plan #2427, E3).
+  "--retry": (args, wert) => { args.taktgeberNochmal = wert === undefined ? "" : String(wert).replace(/^#/, ""); },
+  // Der Teil einer Dialog-Sitzung (Issue #2529, Plan #2521 E5): 1 legt die Rueckfrage ab, 2 nimmt die Antwort.
+  "--part": (args, wert) => { args.dialogTeil = wert === undefined ? "" : String(wert); },
 };
 
 // Schalter ohne Wert: Flag -> Feldname, immer auf true. Die Feldnamen `kette` und `pruefen`
@@ -246,6 +252,14 @@ const SCHALTER_FLAGS = {
   // Die Pruefung je fertiger Karte und ihre Wiederholung desselben Stands (Issue #2149, Plan #2145, E1, E2).
   "--card-check": "kartenpruefung",
   "--again": "nochmal",
+  // Der Start aus den Git-Hooks prueft nur bei einem Commit mit Karte (Issue #2509, Plan #2503, E2).
+  "--from-hook": "ausHook",
+  // Der Mensch bricht eine laufende Pruefung je Karte ab (Issue #2517, Plan #2503, E4, E9).
+  "--abort": "abbrechen",
+  // Ein Durchgang des Taktgebers (Issue #2440, Plan #2427, A1).
+  "--pacer": "taktgeber",
+  // Die Dialog-Sitzung im Fernbetrieb, mit --pacer der Dialog-Durchgang (Issue #2529, Plan #2521 E5).
+  "--dialog": "dialog",
 };
 
 // --verbose ist seit Issue #867 ein Flag mit OPTIONALEM Wert: Das Live-Verlaufsprotokoll
@@ -319,17 +333,36 @@ function liesArgument(args, argv, i) {
   fail(t("unbekanntesArgument", { argument: a }));
 }
 
-export function parseArgs(argv) {
+export function parseArgs(argv, env = process.env) {
   // max bleibt bewusst null: Der Default haengt am Modus, und der steht erst fest,
   // wenn alle Flags gelesen sind. Ein unbedingtes 10 hier machte einen modusabhaengigen
   // Wert von einem gesetzten ununterscheidbar (Issue #517). pruefeArgs loest ihn auf.
-  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, nochmal: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null };
+  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, nochmal: false, ausHook: false, abbrechen: false, taktgeber: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null, maxTasks: null, taktgeberNochmal: null, dialog: false, dialogTeil: null,
+    // Die Kennung eines Durchgangs des Taktgebers (Issue #2438, Plan #2427, A4): eine Variable,
+    // die ein Mensch nicht tippt. Mit ihr nehmen Prueflauf und Kette die mit --card genannte
+    // Karte ohne Kennzeichen an.
+    pacer: env?.KIT_PACER_RUN ? String(env.KIT_PACER_RUN) : null,
+    // Die Kennung eines Anstosses im Fernbetrieb (Issue #2531, Plan #2521 E18): Der Taktgeber
+    // startet Umsetzungslauf und Kette wie ein Mensch, ohne die Bedeutung von KIT_PACER_RUN; sie
+    // steht nur im Ergebnisstand, damit er Leben, Ausgang und Kosten des Laufs findet.
+    anstoss: env?.KIT_PACER_TRIGGER ? String(env.KIT_PACER_TRIGGER) : null };
   let i = 0;
   while (i < argv.length) {
     i = liesArgument(args, argv, i);
   }
   pruefeArgs(args);
   return args;
+}
+
+/**
+ * Das Feld `pacer` des Ergebnisstands (Issue #2438, Plan #2427, A5): die Kennung des Durchgangs,
+ * an der der Taktgeber Kosten, Leben und Ausgang seiner Laeufe findet; im Fernbetrieb ebenso die
+ * Kennung aus `KIT_PACER_TRIGGER` (Issue #2531). Ohne beide fehlt das Feld, wie jedes bedingte Feld
+ * der Schemafassung 1.
+ */
+export function pacerFeld(args) {
+  const kennung = args?.pacer ?? args?.anstoss;
+  return kennung ? { pacer: kennung } : {};
 }
 
 /**
@@ -353,7 +386,9 @@ export function loeseModusDefaults(args) {
     // ein Vorgabewert waere eine zweite, stille Grenze neben den Budgets.
     return { max: args.max ?? null, noChecksOk: true };
   }
-  return { max: args.max ?? DEFAULT_MAX_SESSIONS };
+  // Die gewaehlte Zahl der Aufgaben steht in `max` (Plan #2393, E4): Die Schleifen fragen sie
+  // dort, und neben --max kann sie nicht stehen (pruefeAufgabenGrenze).
+  return { max: args.maxTasks ?? args.max ?? DEFAULT_MAX_SESSIONS };
 }
 
 /**
@@ -385,6 +420,9 @@ function pruefeArgs(args) {
   if (args.pruefen && args.labelGesetzt) {
     fail(t("pruefenLabel"));
   }
+  pruefeAufgabenGrenze(args);
+  pruefeTaktgeber(args);
+  pruefeDialog(args);
   pruefeVorbereitung(args);
   pruefeKartenpruefung(args);
   pruefeReparatur(args);
@@ -401,6 +439,46 @@ function pruefeArgs(args) {
   pruefeNachtWerte(args);
 }
 
+// Die Zahl der Aufgaben gilt nur der Umsetzung aus Ready (Plan #2393, E3): neben --max waeren es zwei
+// Grenzen mit verschiedener Zaehlung, und die uebrigen Laeufe setzen keine Aufgaben aus Ready um.
+const OHNE_AUFGABEN_GRENZE = [["kette", "--chain"], ["pruefen", "--check"], ["kartenpruefung", "--card-check"], ["vorbereiten", "--prepare"]];
+
+function pruefeAufgabenGrenze(args) {
+  if (args.maxTasks === null) return;
+  if (args.max !== null) fail(t("maxTasksMitMax"));
+  for (const [feld, flag] of OHNE_AUFGABEN_GRENZE) {
+    if (args[feld]) fail(t("maxTasksNichtMit", { flag }));
+  }
+  if (args.reparatur !== null) fail(t("maxTasksNichtMit", { flag: "--repair" }));
+  if (!(Number.isInteger(args.maxTasks) && args.maxTasks >= 1)) fail(t("ganzeZahl", { flag: "--max-tasks" }));
+}
+
+// Ein Durchgang des Taktgebers ist ein eigener Lauf (Issue #2440, Plan #2427, A1): Er startet Prueflauf
+// oder Kette selbst, losgeloest, und faehrt keinen daneben; nur `--detach` darf dazu.
+function pruefeTaktgeber(args) {
+  if (args.taktgeber && (args.kette || args.pruefen || args.vorbereiten || args.kartenpruefung || args.reparatur !== null || args.dryRun)) {
+    fail(t("taktgeberAllein"));
+  }
+  // `--retry <N>` loescht den Fehlschlag einer Karte im Zustand des Taktgebers (E3) und gilt nur mit `--pacer`.
+  if (args.taktgeberNochmal === null) return;
+  if (!args.taktgeber) fail(t("retryOhnePacer"));
+  if (!/^\d+$/.test(args.taktgeberNochmal)) fail(t("retryNummer"));
+}
+
+// Die Dialog-Sitzung (Issue #2529, Plan #2521 E5) ist ein eigener Lauf: genau eine Karte und ihr Teil.
+// Mit --pacer ist sie der Dialog-Durchgang, der die Karte selbst waehlt.
+function pruefeDialog(args) {
+  if (args.dialogTeil !== null && !args.dialog) fail(t("teilOhneDialog"));
+  if (!args.dialog) return;
+  if (args.kette || args.pruefen || args.vorbereiten || args.kartenpruefung || args.reparatur !== null || args.dryRun
+    || args.taktgeberNochmal !== null) fail(t("dialogAllein"));
+  if (args.taktgeber) {
+    if (args.karte !== null || args.dialogTeil !== null) fail(t("dialogDurchgangKarte"));
+    return;
+  }
+  if (!/^\d+$/.test(args.karte ?? "") || !["1", "2", "gespraech", "veroeffentlichen"].includes(args.dialogTeil)) fail(t("dialogKarte"));
+}
+
 // Die Vorbereitung allein ist ein eigener Lauf (Issue #2139): keine Kette, kein Prueflauf, keine
 // Vorschau. Losgeloest startet nur, was laeuft — der Dry-Run startet nichts.
 function pruefeVorbereitung(args) {
@@ -409,10 +487,14 @@ function pruefeVorbereitung(args) {
 }
 
 // Die Pruefung je Karte ist ein eigener Lauf (Issue #2149): keine Kette, kein Prueflauf, keine
-// Vorbereitung, keine Vorschau; nur `--detach` darf dazu. `--again` gilt nur fuer sie.
+// Vorbereitung, keine Vorschau; nur `--detach` darf dazu. `--again`, `--from-hook` und `--abort` gelten nur fuer sie; der Abbruch laeuft
+// im Vordergrund und allein.
 function pruefeKartenpruefung(args) {
   if (args.kartenpruefung && (args.kette || args.pruefen || args.vorbereiten || args.dryRun)) fail(t("kartenpruefungAllein"));
   if (args.nochmal && !args.kartenpruefung) fail(t("nochmalOhneKartenpruefung"));
+  if (args.ausHook && !args.kartenpruefung) fail(t("ausHookOhneKartenpruefung"));
+  if (args.abbrechen && !args.kartenpruefung) fail(t("abbrechenOhneKartenpruefung"));
+  if (args.abbrechen && (args.nochmal || args.ausHook || args.losloesen)) fail(t("abbrechenAllein"));
 }
 
 // Der Reparaturlauf (Issue #2153) setzt genau eine Karte um, gestartet vom Kreislauf der Pruefung je
@@ -423,11 +505,12 @@ function pruefeReparatur(args) {
   if (!/^\d+$/.test(args.reparatur)) fail(t("reparaturNummer"));
 }
 
-// Genau eine Karte gibt es nur fuer die Kette (Issue #1942): Die App startet einen Durchlauf
-// je Anforderung; die Umsetzung waehlt ihre Pakete weiter ueber Ready.
+// Genau eine Karte gibt es fuer die Kette (Issue #1942) und den Prueflauf (Issue #2438): Die App
+// und der Taktgeber starten einen Durchlauf je Anforderung; die Umsetzung waehlt ihre Pakete
+// weiter ueber Ready.
 function pruefeKarte(args) {
   if (args.karte === null) return;
-  if (!args.kette) fail(t("karteOhneKette"));
+  if (!args.kette && !args.pruefen && !args.dialog) fail(t("karteOhneKette"));
   if (!/^\d+$/.test(args.karte)) fail(t("karteNummer"));
 }
 
@@ -924,6 +1007,93 @@ export function einheitErgaenzen(einheit, felder) {
   if (felder.ausgang !== undefined) laufMelden();
 }
 
+// --- Vorgaenge an einer Einheit (Issue #2483, Plan #2481, E4, E12, E13) ---
+
+function vorgangZahl(wert) {
+  return typeof wert === "number" && Number.isFinite(wert) ? wert : null;
+}
+
+/**
+ * Der Verbrauch eines Vorgangs in der Form, die kanban-kit aus der Ergebnisdatei liest (V2):
+ * `{ costUsd, inputTokens, outputTokens, cachedInputTokens, turns }`. Dieselbe Rechenregel wie
+ * `nachtlaufUsage` in kit/board/melder.mjs — Eingabe ist die eigene Eingabe plus beide
+ * Cache-Mengen. Ein Feld ohne Wert fehlt, ohne jede Messung ist die Antwort `null`.
+ */
+export function vorgangVerbrauch(verbrauch, kennzahlen) {
+  const eingaben = [verbrauch?.eingabeTokens, verbrauch?.cacheErzeugtTokens, verbrauch?.cacheGelesenTokens]
+    .map(vorgangZahl).filter((x) => x !== null);
+  const werte = {
+    costUsd: vorgangZahl(verbrauch?.kostenUsd),
+    inputTokens: eingaben.length ? eingaben.reduce((a, b) => a + b, 0) : null,
+    outputTokens: vorgangZahl(verbrauch?.ausgabeTokens),
+    cachedInputTokens: vorgangZahl(verbrauch?.cacheGelesenTokens),
+    turns: vorgangZahl(kennzahlen?.zuege),
+  };
+  const form = Object.fromEntries(Object.entries(werte).filter(([, wert]) => wert !== null));
+  return Object.keys(form).length ? form : null;
+}
+
+/**
+ * Haengt einen Vorgang an die juengste Einheit mit dieser id, wie `verbrauchErfassen` es mit
+ * dem Verbrauch tut. Das Feld `vorgaenge` entsteht beim ersten Vorgang ueber `einheitErgaenzen`
+ * und nicht in `einheitAnlegen`: Dessen Feldreihenfolge ist Vertrag, und eine Einheit ohne
+ * Vorgang traegt kein Feld. Der Griff ist das angehaengte Objekt selbst; ohne Lauf oder ohne
+ * Einheit ist er `null`.
+ */
+export function vorgangBuchen(einheitId, vorgang) {
+  const einheit = ZUSTAND.LAUF?.einheiten.findLast((e) => e.id === String(einheitId));
+  if (!einheit) return null;
+  if (Array.isArray(einheit.vorgaenge)) {
+    einheit.vorgaenge.push(vorgang);
+    schreibeErgebnisstand();
+  } else {
+    einheitErgaenzen(einheit, { vorgaenge: [vorgang] });
+  }
+  return vorgang;
+}
+
+/**
+ * Setzt das endgueltige Gelingen eines gebuchten Vorgangs und die Karten, die er angelegt oder
+ * neu geschrieben hat — als Zahlen, und nur, wenn es welche gibt. Ein Griff `null` (nichts
+ * gebucht) bleibt ohne Wirkung.
+ */
+export function vorgangAbschliessen(griff, { gelungen, dokumente } = {}) {
+  if (!griff) return;
+  if (gelungen !== undefined) griff.gelungen = Boolean(gelungen);
+  const karten = (dokumente ?? []).map(Number).filter(Number.isFinite);
+  if (karten.length) griff.dokumente = karten;
+  schreibeErgebnisstand();
+}
+
+// Der Leser der Reviewer-Koepfe, mit literalem Pfad und abgefangen wie das Register: Fehlt
+// board/reviewer-kopf.mjs neben night.mjs, bucht der Lauf keine Pruefer-Vorgaenge.
+const reviewerKopf = await import("../board/reviewer-kopf.mjs").catch(() => null);
+
+// Die erste Zeile des Review-Kommentars von /issue-review, unter beiden Namen (Issue #2487, E8).
+const REVIEW_KOMMENTAR_SACHEN = new Set(["planReviewRunde", "fachplanReviewRunde"]);
+
+/**
+ * Je Pruefer ein Vorgang der Stufe REVIEW an der Einheit `einheitId` (Issue #2487, #2489, Plan
+ * #2481, E8; Fachplan #1885, Kriterium 7, 8), geteilt von Kette und Prueflauf. Gelesen wird der
+ * juengste der neuen Kommentare `neue`, dessen erste Zeile `## Plan-Review, Runde` oder
+ * `## Fachplan-Review, Runde` ist, deutsch oder englisch; aeltere Runden stehen nicht unter den
+ * neuen. Jeder Kopf `### Reviewer <n>: <rolle>, <modell>` ist ein gelaufener Pruefer an der
+ * Karte `karte` und gelungen; ein ausgefallener steht nur in der freien Zeile 2, die nicht
+ * gelesen wird. Je Pruefer ist nichts gemessen, darum traegt kein Vorgang `verbrauch` oder
+ * `kennzahlen`.
+ */
+export function prueferVorgaengeBuchen(einheitId, neue, karte) {
+  if (!namen || !reviewerKopf) return;
+  const kommentar = (neue ?? []).map(String)
+    .findLast((k) => REVIEW_KOMMENTAR_SACHEN.has(namen.erkenneMarker(k.trimStart().split("\n", 1)[0])));
+  if (kommentar === undefined) return;
+  for (const kopf of reviewerKopf.reviewerKoepfe(kommentar)) {
+    vorgangBuchen(String(einheitId), {
+      stufe: "REVIEW", karte: Number(karte), ...(kopf.modell ? { modell: kopf.modell } : {}), gelungen: true,
+    });
+  }
+}
+
 // Die zuletzt protokollierte Einliefer-Meldung — dieselbe Zeile steht nur einmal im
 // Protokoll, auch wenn fortschreibend nach jeder Einheit gemeldet wird.
 let LETZTE_MELDEZEILE = null;
@@ -950,15 +1120,6 @@ function meldezeile(zeile) {
 // selben Prozess sieht.
 export function laufMelden({ budgetMs, datei = ZUSTAND.ERGEBNIS_FILE, stand = ZUSTAND.LAUF, spawn } = {}) {
   if (!datei || !stand) return;
-  // Die Art `pruefung` wird nicht eingeliefert (Plan #904, E15): `NACHTLAUF_MODUS` in
-  // kit/board.mjs kennt sie nicht und wirft dafuer — fortschreibend gemeldet waere das je
-  // Karte eine Fehlzeile im Protokoll, und der Ergebnisstand liegt ohnehin als Datei. Die
-  // Ausnahme steht HIER und nicht als Zweig in board.mjs: Die Schnittstelle beschreibt
-  // die Laeufe von Umsetzung, Kette und Reparatur, und der Prueflauf gehoert nicht dazu.
-  if (stand.art === "pruefung") {
-    meldezeile(t("einlieferungPruefung"));
-    return;
-  }
   const tracker = ZUSTAND.config?.issueTracker;
   if (tracker !== "toolbox" && !process.env.NIGHT_MELDEN_ERZWINGEN) {
     meldezeile(t("einlieferungTracker", { tracker }));

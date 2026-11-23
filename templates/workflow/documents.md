@@ -1,0 +1,92 @@
+<!-- SPDX-License-Identifier: MIT -->
+# Kapitel documents — Issue-Format und Titel-Präfixe
+
+Was nicht als Pro gekennzeichnet ist, gehört zu Community.
+
+## Issue-Format (Vier Abschnitte)
+
+<!-- rule: R-issue-format -->
+
+```markdown
+## Kontext
+Warum wird diese Aufgabe gemacht?
+
+## Aufgabe
+Was konkret ist zu tun?
+
+## Akzeptanzkriterium
+Wie wird verifiziert, dass die Aufgabe erledigt ist?
+Portabilitaets-Konvention: Wenn eine Datei als eigenstaendig portabel gedacht ist (Installer, kopierbares Script), muss hier stehen: "lauffaehig ohne weiteren Repo-Kontext".
+
+## Abhaengigkeiten
+Keine. (oder: Issue #N muss vorher fertig sein)
+```
+
+<!-- rule: R-dependency-convention -->
+
+Abhaengigkeits-Konvention: exakt "Keine." oder explizite Referenzen der Form `Issue #N`. Freitext zusaetzlich erlaubt, aber die `#N`-Referenz ist Pflicht, wenn ein anderes Issue gemeint ist — der Runner (`kit/night.mjs`) wertet nur `#N`-Referenzen aus. Fremde Repos als `owner/repo#N` referenzieren (zaehlt nicht als lokales Issue). Jede lokale `#N` im Abschnitt zaehlt als Abhaengigkeit, auch in Erlaeuterungen: „Nicht #N: …" haelt das Paket genauso fest wie `Issue #N`. Nur Verweise der Form `owner/repo#N` zaehlen nicht. Eine Verweiszeile beginnt nach optionalem Leerraum und optionalem Listenzeichen (`-`, `*`, `+`, `1.`) mit `Issue #N` und traegt keine weitere lokale Nummer; der Zusatz `(wartet auf Push)` dahinter sagt, dass das Paket das geaenderte Werkzeug, den Skill oder den Regeltext des anderen Pakets als Werkzeug braucht und erst nach dessen Push laufen kann — baut es nur auf dessen Code auf, entfaellt der Zusatz; jede andere Nummer stammt aus erlaeuterndem Text, auch eine im Codeblock des Abschnitts. Beim Schreiben melden `issue check-form`, `issue create` und `issue update` unter `hinweise` je Nummer aus Text einen Eintrag `schreibweise` und je Verweis auf ein Dokument (`[Plan]`, `[Requirement]`, `[Idea]`) einen Eintrag `dokument`, auch aus einer Verweiszeile, und je Nummer, die das Board nicht kennt, einen Eintrag `unbekannt` — ohne `ok` oder den Exit-Code zu beruehren. Unerfuellt ist eine Abhaengigkeit, solange ihre Karte in Backlog, Ready oder In progress liegt, und ein Arbeitspaket (ohne Praefix oder `[Task]`) in In review, solange kein Commit (`git log --all`) seinen Betreff auf `(Issue #N)` enden laesst — der Befund nennt dann „In review ohne Commit"; jede andere Lage — `[Human]`-Karte oder Dokument in In review, Done, archiviert, nicht auf dem Board — gilt als erfuellt, auch eine vertippte Nummer. Antwortet das Board nicht, bleibt das Paket liegen. Der Dokument-Hinweis sagt: Das Dokument ist kein Arbeitspaket und wird nicht durch Umsetzung erledigt, ein Plandokument nie, eine fachliche Anforderung oder Idee erst, wenn ihre Pakete fertig sind; der Runner wertet den Verweis trotzdem als Abhaengigkeit. Probelauf (`night.mjs --dry-run`) und Rueckstell-Kommentar nennen je Abhaengigkeit, erfuellt oder unerfuellt, ihre Herkunft (Verweiszeile oder erlaeuternder Text) mit der Textstelle. Halten sich Pakete gegenseitig fest, direkt oder ueber eine Kette, steht der Kreis-Befund als eigene Zeile `Kreis: #A -> #B -> #A`; ein Paket, das nicht selbst im Kreis steht, sondern ueber seine unerfuellten Abhaengigkeiten daran haengt, bekommt den Zusatz „dieses Paket wartet auf einen Kreis".
+
+<!-- rule: R-origin-convention -->
+
+Herkunfts-Konvention: `issue create --derived-from <nummer>` traegt die Kartennummer des naechsten Vorfahren zusaetzlich als Feld ans Board — `/requirement` und `/task` nur auf eine Idee als Eingang, sonst nie (Wurzel bzw. kein Vorfahr), `/techplan` auf das fachliche Issue oder auf die Idee, `/issues` auf das Plandokument. War eine Idee der Eingang, ist sie der Vorfahr; auf sie zeigt nur das Feld, keine Body-Zeile. Die Body-Zeilen `Plan:` und `Fachliche Quelle:` bleiben daneben stehen: Ein Projektwechsel loescht das Feld, der Text ueberlebt ihn. Nur beim Anlegen wirksam, Nachtragen gibt es nicht.
+
+### Vier Titel-Praefixe, vier Sonderfaelle
+
+<!-- rule: R-title-prefixes -->
+
+Ein Issue ohne Praefix ist ein Arbeitspaket im Vier-Abschnitt-Format oben. Vier Praefixe kennzeichnen Karten, die **keine Session umsetzt**; implement-Skills und Runner stellen sie mechanisch kommentiert ins Backlog zurueck, ohne eine Session zu starten. Die ersten drei sind Dokumente und gehen nie nach Ready; `[Human]` ist ein Arbeitspaket, das nur ein Mensch erledigen kann. **Das Kit schreibt englisch, erkennt beide.** Neue Karten tragen nur die englischen Praefixe, und das Kit setzt nur englische Labels, auch in einem deutschen Projekt; `issue create --art requirement|plan|idea|human|task` setzt das englische Praefix. Karten mit den frueheren deutschen Namen arbeiten weiter: Das Kit erkennt sie beim Lesen mit, behandelt sie gleich, auch bei den Freigaberechten, und raeumt ein deutsches Label ab, wo es das englische abraeumen wuerde. `[Plan]`, `[Task]`, `kit:night`, `kit:nightrun` und `planreview:1|2` heissen in beiden Sprachen gleich. Die vollstaendige Namenstabelle steht im Abschnitt „Labels und Titel-Präfixe“ der Kit-Dokumentation, mit den frueheren Namen.
+
+<!-- rule: R-prefix-table -->
+
+| Praefix | Was es ist | Weg nach vorn |
+|---------|-----------|---------------|
+| `[Requirement]` | fachliche Anforderung aus `/requirement`, Story-Format | mit dem PO groomen, dann `/techplan #N` |
+| `[Plan]` | Plandokument aus `/techplan`, verbindliches Plan-Format | `/issues #N` zerlegt es in Arbeitspakete |
+| `[Idea]` | rohe Idee, noch kein Dokument | `/triage #N` — direkt: Abwaegung noetig `/requirement #N`, sonst `/task #N` |
+| `[Human]` | Arbeitspaket, dessen Aufgabe ausserhalb des Repositories liegt | der Mensch handelt und zieht die Karte selbst weiter |
+
+<!-- rule: R-plan-documents -->
+
+**Plandokumente** (`[Plan]`) halten den freigegebenen Stand fest, statt ihn umzusetzen. Ein Plan beschreibt einen Weg, er ist keine Aufgabe: Er wird **nie implementiert**, geht **nie nach Ready** und wird zuerst mit `/issues #N` in Arbeitspakete zerlegt. Sein Format ist verbindlich — genau diese sechs Ueberschriften in dieser Reihenfolge:
+
+```markdown
+## Ziel
+## Betroffene Bereiche
+## Architektonische Entscheidungen
+## Geplante Änderungen
+## Offene Fragen
+## Verifizierung
+```
+
+<!-- rule: R-done-by-human -->
+
+**Done setzt der Mensch** — auch hier. Nach **In review** zieht das Kit Plandokument und fachliche Anforderung, sobald der Plan durch ist: mindestens eines seiner Arbeitspakete liegt feststellbar in In review oder Done, keines in Backlog, Ready oder In progress. Die fachliche Anforderung zieht es erst, wenn jeder ihrer nicht als ueberholt vermerkten Plaene durch ist. Was schon in In review oder Done liegt, bleibt dort. Das gilt gleich, welcher Weg das letzte Paket gebaut hat — Kette, Umsetzungslauf oder interaktive Sitzung. In review heisst fuer Ursprungsdokumente ausschliesslich: alles gebaut, Review dran.
+
+<!-- rule: R-ideas -->
+
+**Ideen** (`[Idea]`) sind eine rohe Anforderung, kein implementierbares Issue. Ihr Regelweg ist `/triage #N`: Der Skill spricht die Idee mit dem Menschen durch, schlaegt eine Bahn mit Begruendung vor, und der Mensch waehlt einen von vier Ausgaengen — `1` setzt die Kleinigkeit sofort um und schliesst die Idee mit Verweis auf den Commit, `2, fachlich` fuehrt per `/requirement #N` in eine fachliche Anforderung, `2, technisch` per `/techplan #N` direkt in einen technischen Plan, `3` per `/task #N` in genau ein Arbeitspaket. Wer schon weiss, was die Idee will, ruft zwei dieser Wege ohne `/triage` auf: Verlangt die Idee eine Abwaegung, ist `/requirement #N` der Weg und macht aus ihr eine fachliche Anforderung; ist nichts abzuwaegen oder hat der Mensch bereits entschieden, wird sie per `/task #N` genau ein Arbeitspaket. Den Weg waehlt der Mensch, in `/triage` oder mit dem Aufruf — ein Skill, der ihn sich selbst beantwortet, traefe die Entscheidung, die er abgeben soll. Direkt zum technischen Plan geht eine Idee nur nach `/triage` mit der gewaehlten Bahn `2, technisch`: Dort wird ueber das Ziel entschieden, und der Mensch waehlt die Bahn; ohne diese Stelle uebersprange der Weg sie. Ein solcher Plan hat keine fachliche Quelle und ist darum kein Eingang fuer die Kette — er laeuft interaktiv ueber `/issues #N` mit der Nummer des Plans. Ohne das Gate wuerde eine Session eine Idee in Ready zwar korrekt ablehnen, aber der Runner kann diese Ablehnung nicht von einem Fehlschlag unterscheiden — die Session ist verbrannt und der Kommentar am Board irrefuehrend.
+
+<!-- rule: R-human-steps -->
+
+**Menschenschritte** (`[Human]`) sind Arbeitspakete im Vier-Abschnitt-Format, aber ihre Aufgabe liegt ausserhalb des Repositories: eine Einstellung in einer Weboberflaeche, ein Konto, ein Zugang, eine Freigabe. Kein Zug einer Sitzung erledigt sie, deshalb startet keine. Bei der Formpruefung fallen sie in die Stufe `issue` wie jedes andere Paket. Der Rueckgabe-Kommentar sagt ausdruecklich, dass die Karte **wartet** und nicht gescheitert ist — im Backlog sieht sie sonst aus wie ein gescheitertes Paket, und wer beim naechsten Blick aufs Board die Spalten liest, findet sie nicht mehr da, wo er sie hingelegt hat. Ohne das Gate startete der Runner eine Session, die den Fall richtig erkennt und nichts tut; er kann diese richtige Untaetigkeit nicht von einem Fehlschlag unterscheiden.
+
+<!-- rule: R-task-prefix -->
+
+**`[Task]` ist das einzige Praefix, das ein implementierbares Arbeitspaket kennzeichnet**; es wird implementiert und nach Ready gezogen wie ein Paket ohne Praefix. Die vier Praefixe der Tabelle oben bezeichnen Karten, die keine Session umsetzt — `[Task]` gehoert ausdruecklich nicht dazu, und es in dieselbe Liste aufzunehmen kehrte seinen Zweck um. Auch `[Human]` ist ein Arbeitspaket, aber eines, das seine Aufgabe nicht im Repository hat; `[Task]` bleibt das einzige Praefix, dessen Paket eine Sitzung baut.
+
+---
+
+## Beispiele der Bahnen
+
+<!-- rule: R-lane-examples -->
+
+| Beispiel | Bahn |
+|----------|------|
+| Icon-/Favicon-Tausch | 1 |
+| Textkorrektur | 1 |
+| Config-Default | 1 |
+| Umbenennung ueber mehrere Dateien ohne Abwaegung | 3 |
+| Architekturaenderung an einer einzigen Datei (mehrere vertretbare Schnitte) | 2 |
+| Neue Tabelle | 2 |
+| Neuer Endpoint | 2 |
+| Neues UI-Feature | 2 |

@@ -7,6 +7,11 @@ user-invocable: true
 
 # Retro
 
+Kapitel interaktiv: maintenance
+Kapitel unbeaufsichtigt: maintenance
+
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, maintenance`.
+
 Werkzeug neben dem Prozess, alle ein bis zwei Wochen: KI-Retrospektive. Kein Team-Event — ein eigenes Format, das die Mensch-KI-Zusammenarbeit reflektiert, Workflow-Regeln schärft und den Prozess an Zahlen misst statt an Gefühlen.
 
 ## Vier Leitfragen
@@ -39,7 +44,7 @@ Identifiziere Anti-Patterns, die sich wiederholt haben:
 
 Fünf Kennzahlen für den Retro-Zeitraum, jede mit ihrer Quelle. Gezählt wird aus dem Board (`node .claude/kit/board.mjs issue list`, `issue get <N>` mit Kommentaren, `issue activity --ids <n,n,…>` wo der Tracker es kann) und aus `git log`. Eine Zahl, die sich nicht ermitteln lässt, steht als „nicht ermittelbar: <Grund>" — nie geschätzt.
 
-- **Gekippte Entscheidungen.** Zahl der Einträge unter `### Entscheidungen` in den Abschlussberichten, unter `### Entscheidungen des Laufs` / `### Decisions of the run` in den Berichten der Kette — ältere Berichte tragen dort noch die frühere Überschrift „`### Entscheidungen der Nacht`“ / „`### Decisions of the night`“ und zählen genauso — und unter `## Architektonische Entscheidungen` in den Plänen des Zeitraums (E-Einträge nach `CLAUDE-workflow.md`, „Entscheiden statt fragen"), und davon die Zahl, die der Mensch danach gekippt hat — erkennbar an einem Kommentar oder Commit, der die Entscheidung umkehrt. Die Quote ist die Kennzahl: Bleibt sie nahe null, trägt „Entscheiden statt fragen"; steigt sie, nennt die Retro die betroffene Entscheidungsklasse als Kandidat für die Stopp-Klasse.
+- **Gekippte Entscheidungen.** Zahl der Einträge unter `### Entscheidungen` in den Abschlussberichten, unter `### Entscheidungen des Laufs` / `### Decisions of the run` in den Berichten der Kette — ältere Berichte tragen dort noch die frühere Überschrift „`### Entscheidungen der Nacht`“ / „`### Decisions of the night`“ und zählen genauso — und unter `## Architektonische Entscheidungen` in den Plänen des Zeitraums (E-Einträge nach Regel `R-decision-format`), und davon die Zahl, die der Mensch danach gekippt hat — erkennbar an einem Kommentar oder Commit, der die Entscheidung umkehrt. Die Quote ist die Kennzahl: Bleibt sie nahe null, trägt „Entscheiden statt fragen"; steigt sie, nennt die Retro die betroffene Entscheidungsklasse als Kandidat für die Stopp-Klasse.
 - **Stopp-Fragen.** Zahl der Halte mit `kit:clarify` im Zeitraum und je Halt der Punkt der Stopp-Klasse.
 - **Anforderung bis GO.** Je Vorhaben die Kalendertage vom Anlegen des ersten Dokuments (`[Requirement]`, `[Plan]` oder `[Task]`) bis zum Ziehen nach Ready.
 - **GO bis Push.** Je Vorhaben die Kalendertage vom Ziehen nach Ready bis zum Push des letzten Commits.
@@ -53,7 +58,7 @@ Die Retro produziert konkrete Änderungen:
 - **Memory-Dateien aktualisieren** (direkt schreiben, kein Rückfragen)
 - **CLAUDE*.md oder Skill-Texte anpassen** (Regeln schärfen, Unklarheiten beseitigen)
 - **Neue Folge-Issues anlegen** wenn ein strukturelles Problem einen Fix braucht
-- **Eine Entscheidungsklasse als Vorschlag für die Stopp-Klasse ausweisen**, wenn sie wiederholt gekippt wurde — als Vorschlag in der Zusammenfassung, nicht selbst in `CLAUDE-workflow.md` eingetragen: Die Stopp-Klasse ist Prozess (W1 bis W4) und damit Sache des Menschen.
+- **Eine Entscheidungsklasse als Vorschlag für die Stopp-Klasse ausweisen**, wenn sie wiederholt gekippt wurde — als Vorschlag in der Zusammenfassung, nicht selbst in den Regeltext eingetragen: Die Stopp-Klasse (Regel `R-stop-class`) ist Prozess (W1 bis W4) und damit Sache des Menschen.
 
 Schreibe am Ende eine kurze Zusammenfassung:
 
