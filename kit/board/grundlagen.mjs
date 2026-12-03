@@ -16,7 +16,7 @@
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
 
-import { readFileSync, existsSync, accessSync, constants } from "node:fs";
+import { readFileSync, existsSync, accessSync, constants, realpathSync } from "node:fs";
 import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -209,12 +209,13 @@ function configRoot() {
 // Punkt-Pfade greifen am Blatt, nicht am Elternobjekt: `toolbox.tokenFile` darf nicht das
 // ganze toolbox-Objekt ersetzen. Genau dieser Fehler hat in Issue #188 den Mock-Host mit
 // weggeraeumt und zwanzig Tests still ohne Token laufen lassen.
-// SYNC: dieselbe Liste und Logik steckt in kit/night/grundlagen.mjs und kit/settings.mjs — Aenderungen dort nachziehen.
+// SYNC: dieselbe Liste und Logik steckt in kit/settings.mjs — Aenderungen dort nachziehen. Der Runner
+// importiert sie von hier (Issue #2793), statt eine eigene Kopie zu fuehren.
 // `pushPruefung.machine` (in der Datei `pushCheck.machine`, Issue #2146, Plan #2145 E3) ist die
 // Kennung dieses Rechners fuer seinen eigenen Pruefzweig und darum persoenlich. Ein Blatt greift
 // nur, wo der Teamwert ein Objekt ist oder fehlt: Neben `pushCheck: "local"` gibt es keinen
 // Pruefzweig, den die Kennung benennen koennte, und der Text bleibt, wie er ist.
-const LOCAL_OVERRIDE_ALLOWLIST = ["reviewModel", "reviewCommand", "reviewLesegrenze", "reviewScope", "triggers", "toolbox.tokenFile", "pushPruefung.machine"];
+export const LOCAL_OVERRIDE_ALLOWLIST = ["reviewModel", "reviewCommand", "reviewLesegrenze", "reviewEnv", "reviewScope", "toolbox.tokenFile", "pushPruefung.machine"];
 
 // Das Reviewer-Paar (Issue #432): genau eines von reviewModel und reviewCommand gilt.
 // Beide Felder sind persoenlich ueberschreibbar — waere nur eines davon in der Allowlist,
@@ -223,8 +224,14 @@ const LOCAL_OVERRIDE_ALLOWLIST = ["reviewModel", "reviewCommand", "reviewLesegre
 // reviewLesegrenze}. Eine Lesegrenze ohne Kommando ist bedeutungslos — wer persoenlich auf
 // Claude wechselt, nimmt die des Team-Kommandos nicht mit. Eine Lesegrenze allein verdraengt
 // reviewModel dagegen nicht: Sie waehlt keinen Reviewer, sie schraenkt einen ein.
-// SYNC: dieselbe Zuordnung steckt in kit/night/grundlagen.mjs und kit/settings.mjs.
-const REVIEWER_PAAR = { reviewModel: ["reviewCommand", "reviewLesegrenze"], reviewCommand: ["reviewModel"] };
+// SYNC: dieselbe Zuordnung steckt in kit/settings.mjs; kit/night/grundlagen.mjs importiert sie.
+// Die Freigabe in reviewEnv gehoert zum Werkzeug, fuer das das Team sie erteilt hat (Issue #2775):
+// Wer persoenlich ein anderes reviewCommand oder reviewModel waehlt, nimmt die Team-Schluessel nicht
+// mit; das Ersatzwerkzeug bekommt nur, was die persoenliche Datei selbst in reviewEnv freigibt.
+// Ebenso die Familie in reviewFamily (Issue #2792): Sie gaebe dem Ersatzwerkzeug die Anmeldedaten des
+// Team-Anbieters (prueferUmgebung), unabhaengig von reviewEnv. Das Ersatzwerkzeug bekommt seine Familie
+// neu aus Modell oder Programm; ist sie so nicht bestimmbar, startet es nicht (keine-familie).
+export const REVIEWER_PAAR = { reviewModel: ["reviewCommand", "reviewLesegrenze", "reviewEnv", "reviewFamily"], reviewCommand: ["reviewModel", "reviewEnv", "reviewFamily"] };
 
 /**
  * Mergt die persoenliche Config in die geteilte, aber nur an den erlaubten Pfaden.
@@ -238,7 +245,7 @@ const REVIEWER_PAAR = { reviewModel: ["reviewCommand", "reviewLesegrenze"], revi
  * Eigene Funktion, weil das eine andere Frage beantwortet als das Mischen darunter:
  * hier wird eine Schreibweise ausgewertet, dort eine Config zusammengefuehrt.
  */
-function zerlegeAllowlist(allowlist) {
+export function zerlegeAllowlist(allowlist) {
   const erlaubteBlaetter = new Map();
   const erlaubteFelder = new Set();
   for (const pfad of allowlist) {
@@ -266,9 +273,11 @@ function zerlegeAllowlist(allowlist) {
  * dann schon fuer sich ungueltig, und eines davon wegzuwerfen wuerde den Fehler
  * verstecken statt ihn der Schema-Pruefung zu ueberlassen.
  *
- * SYNC: strukturgleich in kit/night/grundlagen.mjs.
+ * Der Runner importiert die Funktion von hier (Issue #2793).
  */
-function setzePersoenlichesFeld(config, feld, wert, local) {
+export function setzePersoenlichesFeld(config, feld, wert, local) {
+  // Derselbe Wert wie im Team ist kein Wechsel: Das Gegenstueck bleibt (Issue #2775).
+  if (feld in config && JSON.stringify(config[feld]) === JSON.stringify(wert)) return;
   config[feld] = wert;
   for (const gegenstueck of REVIEWER_PAAR[feld] ?? []) {
     if (!(gegenstueck in local)) delete config[gegenstueck];
@@ -339,6 +348,86 @@ function readLocalOverrides(sharedPfad) {
 // kaputte Datei bleibt ein harter Fehler: Sie stillschweigend wie "keine Config" zu
 // behandeln, wuerde einen Tippfehler in einen unsichtbaren Verhaltenswechsel verwandeln.
 /**
+ * Die Umleitung des lokalen Boards neben der Config (Issue #2788): Im Worktree einer Session legt
+ * der Runner `board-umleitung.json` mit `{ issuesDir }` an, dem absoluten Pfad zum Board der
+ * Hauptkopie. Sie ist nicht versioniert, damit die Config des Worktrees unveraendert bleibt; ohne
+ * Datei, ohne lesbaren Pfad oder bei einem anderen Tracker bleibt die Config, wie sie ist.
+ *
+ * Die Datei liegt im Worktree und ist damit fuer die Sitzung schreibbar (Issue #2790). Ihr Inhalt
+ * bestimmt das Ziel deshalb nicht: Es kommt aus der Hauptkopie, zu der git den Worktree zaehlt, und
+ * deren eigener Config. Nennt die Datei etwas anderes, oder ist der Baum kein verknuepfter Worktree,
+ * wird sie mit Hinweis abgewiesen — sonst lenkte eine manipulierte Sitzung die Board-Kommandos auf
+ * das Board eines anderen Projekts.
+ * SYNC: derselbe Name steckt als BOARD_UMLEITUNG_DATEI in kit/board/arbeitskopie.mjs, wo der Runner sie anlegt.
+ */
+const BOARD_UMLEITUNG = "board-umleitung.json";
+
+/** Der Pfad ohne symbolische Links, soweit es ihn gibt; sonst nur aufgeloest. */
+function echterPfad(pfad) {
+  try {
+    return realpathSync(pfad);
+  } catch {
+    return resolve(pfad);
+  }
+}
+
+/**
+ * Die Hauptkopie des verknuepften Worktrees `wurzel`, oder null. Wie `hauptkopieVonWorktree` in
+ * kit/board/arbeitskopie.mjs, aber mit zwei Proben gegen einen umgebogenen `.git`-Verweis (Issue
+ * #2790): Das git-Verzeichnis des Worktrees muss unter `<common>/worktrees/` liegen, wohin die
+ * Sitzung nicht schreibt, und seine Datei `gitdir` muss auf genau diesen Worktree zurueckzeigen.
+ */
+function hauptkopieDesWorktrees(wurzel) {
+  const res = spawnSync("git", ["rev-parse", "--git-dir", "--git-common-dir"], { cwd: wurzel, encoding: "utf-8" });
+  if (res.status !== 0 || typeof res.stdout !== "string") return null;
+  const [gitDir, commonDir] = res.stdout.split("\n").map((zeile) => zeile.trim());
+  if (!gitDir || !commonDir) return null;
+  const git = echterPfad(resolve(wurzel, gitDir));
+  const common = echterPfad(resolve(wurzel, commonDir));
+  if (git === common || dirname(git) !== join(common, "worktrees")) return null;
+  let rueck;
+  try {
+    rueck = readFileSync(join(git, "gitdir"), "utf-8").trim();
+  } catch {
+    return null;
+  }
+  if (echterPfad(resolve(git, rueck)) !== echterPfad(join(wurzel, ".git"))) return null;
+  return dirname(common);
+}
+
+/** Das Board der Hauptkopie `haupt` nach ihrer eigenen Config, oder null ohne lokalen Tracker. */
+function boardDerHauptkopie(haupt) {
+  let config;
+  try {
+    ({ config } = normalisiereConfig(JSON.parse(readFileSync(join(haupt, ".claude", "workflow.config.json"), "utf-8"))));
+  } catch {
+    return null;
+  }
+  if ((config.issueTracker ?? config.provider) !== "local") return null;
+  return resolve(haupt, config.local?.issuesDir || "issues");
+}
+
+function boardUmleitungAnwenden(config, sharedPfad) {
+  if (config.issueTracker !== "local") return config;
+  const pfad = join(dirname(sharedPfad), BOARD_UMLEITUNG);
+  if (!existsSync(pfad)) return config;
+  let issuesDir;
+  try {
+    ({ issuesDir } = JSON.parse(readFileSync(pfad, "utf-8")) ?? {});
+  } catch {
+    return config;
+  }
+  if (typeof issuesDir !== "string" || issuesDir === "") return config;
+  const haupt = hauptkopieDesWorktrees(dirname(dirname(sharedPfad)));
+  const ziel = haupt && boardDerHauptkopie(haupt);
+  if (!ziel || echterPfad(issuesDir) !== echterPfad(ziel)) {
+    process.stderr.write(`${t("hinweis", { hinweis: t("umleitungAbgewiesen", { pfad, issuesDir }) })}\n`);
+    return config;
+  }
+  return { ...config, local: { ...config.local, issuesDir: ziel } };
+}
+
+/**
  * Liest eine konkrete Config-Datei und bringt sie auf den heutigen Stand (Issue #404).
  *
  * Getrennt von der Kandidatensuche, weil es eine andere Frage ist: readWorkflowConfig
@@ -358,7 +447,7 @@ export function ladeConfigDatei(p) {
   for (const feld of ignored) {
     process.stderr.write(`${t("hinweis", { hinweis: t("feldIgnoriert", { feld }) })}\n`);
   }
-  return config;
+  return boardUmleitungAnwenden(config, p);
 }
 
 /** Die Wurzeln, unter denen die Config gesucht wird: erst das cwd, dann der Ort des Kits. */

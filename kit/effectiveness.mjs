@@ -86,7 +86,7 @@ const { normalisiereConfig = (roh) => ({ config: roh, hinweise: [] }) } =
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.3.0";
+const KIT_VERSION = "6.4.0";
 
 const CLAUDE_DIR = ".claude";
 const STAND_DATEI = "wirksamkeit.json";
@@ -154,11 +154,11 @@ const VERSCHOBEN_PRAEFIX = "Verschoben nach ";
  * Werkzeugkastens erhaelt, ohne weitere Einrichtung. Jeder Wert aus dem Config-Block
  * `wirksamkeit` sticht seine Vorgabe.
  */
-const VORGABE_FENSTER_TAGE = 30;
-const VORGABE_NIE_BEANSTANDET_AB = 10;
-const VORGABE_KANDIDATEN_MAX = 200;
-const VORGABE_QUOTE_SCHWELLE = 0.2;
-const VORGABE_QUOTE_AB_PAKETEN = 10;
+export const VORGABE_FENSTER_TAGE = 30;
+export const VORGABE_NIE_BEANSTANDET_AB = 10;
+export const VORGABE_KANDIDATEN_MAX = 200;
+export const VORGABE_QUOTE_SCHWELLE = 0.2;
+export const VORGABE_QUOTE_AB_PAKETEN = 10;
 
 const TAG_MS = 24 * 60 * 60 * 1000;
 
@@ -509,15 +509,23 @@ function vergleicheText(a, b) {
  * kit/effort.mjs: Es steht nichts auf dem Spiel als die Abweichung von den Vorgaben,
  * und die Auswertung soll auch in einem halb eingerichteten Projekt lesbar bleiben.
  * Was ausfiel, steht im Bericht.
+ *
+ * `vorgaben` ersetzt einzelne Vorgaben (`fensterTage`, `nieBeanstandetAb`, `kandidatenMax`,
+ * `quoteSchwelle`, `quoteAbPaketen`) — ein Test reicht damit einen Wert am Leser vorbei
+ * (Plan #2593, E13); der Lauf ruft ohne.
  */
-function ladeEinstellungen(root) {
+function ladeEinstellungen(root, vorgaben = {}) {
   const pfad = join(root, CLAUDE_DIR, CONFIG_DATEI);
-  const vorgabe = {
+  const basis = {
     fensterTage: VORGABE_FENSTER_TAGE,
     nieBeanstandetAb: VORGABE_NIE_BEANSTANDET_AB,
     kandidatenMax: VORGABE_KANDIDATEN_MAX,
     quoteSchwelle: VORGABE_QUOTE_SCHWELLE,
     quoteAbPaketen: VORGABE_QUOTE_AB_PAKETEN,
+    ...vorgaben,
+  };
+  const vorgabe = {
+    ...basis,
     spalten: SPALTEN_VORGABE,
     issueTracker: null,
     buildCmds: [],
@@ -535,11 +543,11 @@ function ladeEinstellungen(root) {
   const { buildCmds, abschlussAusgelassen, hinweisCmds } = pruefungenAusConfig(config);
   const block = config?.wirksamkeit && typeof config.wirksamkeit === "object" ? config.wirksamkeit : {};
   return {
-    fensterTage: ganzzahl(block.fensterTage) ?? VORGABE_FENSTER_TAGE,
-    nieBeanstandetAb: ganzzahl(block.nieBeanstandetAbAusfuehrungen) ?? VORGABE_NIE_BEANSTANDET_AB,
-    kandidatenMax: ganzzahl(block.kandidatenMax) ?? VORGABE_KANDIDATEN_MAX,
-    quoteSchwelle: bruchzahl(block.quoteSchwelle) ?? VORGABE_QUOTE_SCHWELLE,
-    quoteAbPaketen: ganzzahl(block.quoteAbPaketen) ?? VORGABE_QUOTE_AB_PAKETEN,
+    fensterTage: ganzzahl(block.fensterTage) ?? basis.fensterTage,
+    nieBeanstandetAb: ganzzahl(block.nieBeanstandetAbAusfuehrungen) ?? basis.nieBeanstandetAb,
+    kandidatenMax: ganzzahl(block.kandidatenMax) ?? basis.kandidatenMax,
+    quoteSchwelle: bruchzahl(block.quoteSchwelle) ?? basis.quoteSchwelle,
+    quoteAbPaketen: ganzzahl(block.quoteAbPaketen) ?? basis.quoteAbPaketen,
     spalten: config?.columns && typeof config.columns === "object" ? config.columns : SPALTEN_VORGABE,
     issueTracker: typeof config?.issueTracker === "string" ? config.issueTracker : null,
     buildCmds,
@@ -1721,15 +1729,17 @@ function kitKommando(pfad) {
  *
  * `jetzt` ist die Uhr, an der das Fenster haengt; `board` und `checks` starten den
  * Board-Adapter und `checks.mjs` des Projekts (Issue #1213, Plan #1199 E6). Ihre
- * Vorgaben sind die Uhr des Rechners und die Kindprozesse unter `.claude/kit/`.
+ * Vorgaben sind die Uhr des Rechners und die Kindprozesse unter `.claude/kit/`. `vorgaben`
+ * geht an `ladeEinstellungen` (Plan #2593, E13).
  */
 export function auswerten(root, {
   fenster: fensterArg,
   jetzt = () => new Date(),
   board = kitKommando(BOARD_KOMMANDO),
   checks = kitKommando(CHECKS_KOMMANDO),
+  vorgaben,
 } = {}) {
-  const einstellungen = ladeEinstellungen(root);
+  const einstellungen = ladeEinstellungen(root, vorgaben);
   const fensterTage = fensterArg ?? einstellungen.fensterTage;
   const jetztMs = jetzt().getTime();
   const protokoll = protokollLesen(root);

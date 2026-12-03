@@ -182,6 +182,9 @@ export const MARKER = Object.freeze({
   // Das Ergebnis der Pruefung je Karte (Issue #2150, Plan #2145 E6): kit/night/kartenpruefung.mjs
   // ersetzt den Kommentar je Karte, statt einen zweiten anzulegen.
   kartenpruefung: eintrag("## Kartenprüfung", "## Card check"),
+  // Das Ergebnis des Code-Reviews vor dem Veroeffentlichen an den gelesenen Karten (Issue #2844,
+  // Plan #2837 E10): ein eigener Kommentar, nicht im Kommentar der Uebertragung, den kanban-kit liest.
+  codeReviewVorVeroeffentlichen: eintrag("## Code-Review vor dem Veröffentlichen", "## Code review before publishing"),
   // Der Eintrag des Taktgebers je Karte (Issue #2439, Plan #2427 A9): ersetzt statt gestapelt.
   taktgeber: eintrag("## Taktgeber", "## Pacer"),
   // Die Ursache einer Reparaturkarte der Kartenpruefung (Issue #2152, Plan #2145 E9): An ihr
@@ -193,6 +196,15 @@ export const MARKER = Object.freeze({
   // Die Abweisung eines Funds durch den Menschen (Issue #2539, Plan #2533 E6): Ein Kommentar,
   // der damit beginnt, an einer Karte in Done haelt denselben Fund kuenftig zurueck.
   abgewiesen: eintrag("Abgewiesen:", "Rejected:"),
+  // Eine Karte, die der Veroeffentlichungslauf aus dem Stand genommen hat (Issue #2701, Plan #2642
+  // E7): Grund und je Commit eine Patch-Kennung im Kommentar `## Veröffentlichungslauf`. Daran
+  // lassen kit/night/kartenpruefung.mjs und kit/worktree.mjs ihre Commits aus.
+  herausgenommen: eintrag("Herausgenommen:", "Removed:"),
+  herausgenommenPatch: eintrag("Herausgenommen-Patch:", "Removed-Patch:"),
+  // Die Abschlussmeldung und die Bestaetigung der Uebernahme des Veroeffentlichungslaufs (Issue #2703,
+  // Plan #2642 E2, E10, E14): kit/night/veroeffentlichungslauf.mjs ersetzt den Kommentar derselben
+  // Lauf-ID, statt einen zweiten anzulegen.
+  veroeffentlichungslauf: eintrag("## Veröffentlichungslauf", "## Publish run"),
   ketteUngeprueft: eintrag("## Kette nicht gestartet: Pruefung fehlt", "## Chain not started: check missing"),
   ketteZiel: eintrag("## Kette nicht gestartet: unpassende Einstellung", "## Chain not started: unsuitable setting"),
   issuesHalt: eintrag("Kein Eingang für /issues", "No input for /issues"),
@@ -211,6 +223,9 @@ export const MARKER = Object.freeze({
   fachplanReviewRunde: eintrag("## Fachplan-Review, Runde", "## Requirement-Review, Round"),
   issueReviewRunde: eintrag("## Issue-Review, Runde", "## Issue-Review, Round"),
   einarbeitungRunde: eintrag("## Einarbeitung, Runde", "## Incorporation, Round"),
+  // Der Hash des geprueften Bodys am Kommentar einer Pruefrunde (Issue #2688): Kein Adapter
+  // liefert den Zeitpunkt der letzten Body-Aenderung, `issue-review resume` vergleicht darum ihn.
+  gepruefterBody: eintrag("Geprüfter Body:", "Reviewed body:"),
   // Kopfzeilen in Body und Kontext der Dokumente.
   kontext: eintrag("## Kontext", "## Context"),
   autorModell: eintrag("Autor-Modell:", "Author-Model:"),

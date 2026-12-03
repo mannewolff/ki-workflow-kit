@@ -181,12 +181,15 @@ einen Eintrag; legt der Plan keine fest, die Zeile `- Kein Vertrag.`:
 - Ein offener Vertrag — `weicht ab`, `fehlt` oder `nicht prüfbar` ohne Zeile
   `Entschieden:` — steht in einer Frage unter `## Offene Fragen`, die alle offenen
   V-Nummern aufzählt; die erste Zeile dort ist dann nicht `- Keine.`. Damit haelt die
-  Kette nach der Pruefung des Plans an, bevor `/issues` Pakete schneidet. `Entschieden:` mit
-  `Plan angepasst`, `anderes Repo zieht nach` oder `Abweichung angenommen` schreibt nur,
-  wer die Antwort des Menschen hat — nie die Sitzung, die den Verstoss behebt.
+  Kette nach der Pruefung des Plans an, bevor `/issues` Pakete schneidet.
+- `Entschieden: Plan angepasst` darf die Sitzung selbst schreiben: Sie passt nur die eigene
+  Seite an, aendert das andere Repo nie und meldet die Entscheidung mit einer Zeile
+  `Gemeldet:` (Regel `R-only-stop-class-halts`); `issue check-form` nimmt den Vertrag damit
+  an. `Entschieden:` mit `anderes Repo zieht nach` oder `Abweichung angenommen` schreibt nur,
+  wer die Antwort des Menschen hat.
 
-`issue check-form` prueft die Form. Ob die Fundstelle stimmt und ob ein Mensch entschieden
-hat, ist Urteil (P10). Ohne `contractRepos` prueft P14 nichts.
+`issue check-form` prueft die Form. Ob die Fundstelle stimmt und ob die Entscheidung
+traegt, ist Urteil (P10). Ohne `contractRepos` prueft P14 nichts.
 
 *Warum Gate:* Eine Festlegung, die beide Repos verstehen muessen, sieht im Plan aus wie eine
 interne Namenswahl. In kanban-kit waehlte Plan #1423 einen Namen fuer die Laufkennung,

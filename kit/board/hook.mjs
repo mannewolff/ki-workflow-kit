@@ -379,7 +379,9 @@ function neuerInhalt(werkzeug, eingabe, vorher) {
   return alle === true ? vorher.replaceAll(alt, () => neu) : vorher.replace(alt, () => neu);
 }
 
-const alsConfig = (inhalt) => normalisiereConfig(JSON.parse(inhalt)).config;
+// Ohne Streichen (Plan #2593 E2, E5): Eine entfallene Uebersteuerung der Prueferzahl im alten Stand
+// zaehlt, sonst saehe ihr Umzug nach reviewStages wie eine Absenkung aus.
+const alsConfig = (inhalt) => normalisiereConfig(JSON.parse(inhalt), { streichen: false }).config;
 
 /**
  * Senkt das Schreibwerkzeug die Strenge der Config unter `datei`? Liefert `null` oder den

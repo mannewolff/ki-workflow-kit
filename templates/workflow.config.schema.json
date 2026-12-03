@@ -385,23 +385,6 @@
           ],
           "description": "Ob in Pro vor dem Veröffentlichen ein Modell den Code liest, das ihn nicht geschrieben hat: \"on\" es läuft von selbst mit der Prüfung je Karte, \"off\" es läuft nur, wenn jemand es von Hand anstößt."
         },
-        "pruefer": {
-          "type": "object",
-          "properties": {
-            "fachlich": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Zahl der Prüfer für eine Anforderung."
-            },
-            "plan": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Zahl der Prüfer für einen Plan."
-            }
-          },
-          "additionalProperties": false,
-          "description": "Zahl der Prüfer für Anforderung und Plan, unabhängig von der Strenge."
-        },
         "auslieferungNachholen": {
           "type": "boolean",
           "description": "Ob vor der Auslieferung der volle Prüflauf, der Mutationstest und die Sicherheitsprüfung nachgeholt werden."
@@ -451,12 +434,6 @@
       "minimum": 1,
       "default": 20,
       "description": "Zielmarke für einen Hotfix in Minuten: von der Phrase \"hotfix production\", bis der Fix markiert auf productionBranch liegt; Bauen und Starten beim Projekt zählen nicht mit. Die Marke ist ein Ziel, keine Abbruchgrenze: Wird sie überschritten, meldet das Kit den erreichten Stand und läuft weiter. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
-    },
-    "paketGroesseZeilen": {
-      "type": "integer",
-      "minimum": 1,
-      "default": 800,
-      "description": "Größenmarke für die geänderten Zeilen eines Arbeitspakets beim Schnitt eines Plans in Pakete. Ein Paket, dessen geschätzter Umfang darüber liegt, wird weiter geteilt, bevor es angelegt wird; lässt es sich fachlich nicht teilen, steht der Grund im Paket. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
     },
     "runsInstance": {
       "type": "boolean",
@@ -539,7 +516,7 @@
       "minLength": 1,
       "pattern": "^claude-",
       "description": "Die Claude-Variante des Reviewer-Paares reviewModel/reviewCommand: Modell-ID für den Reviewer-Subagent (Opus-Pin). Muss ein gültiger Claude-Modell-Identifier sein. Genau eines der beiden Felder ist gesetzt — eine fremde CLI gehört nach reviewCommand. Darf in workflow.config.local.json persönlich überschrieben werden.",
-      "default": "claude-opus-4-8"
+      "default": "claude-opus-5-5"
     },
     "reviewCommand": {
       "type": "string",
@@ -549,63 +526,19 @@
     "reviewFamily": {
       "type": "string",
       "minLength": 1,
-      "description": "Die Modellfamilie des Prüfers aus reviewCommand, etwa 'openai' oder 'claude'. Das selbsttätige Code-Review vergleicht sie mit den Autor-Modellen der gelesenen Karten und lässt einen Prüfer derselben Familie nicht lesen. Fehlt sie, leitet das Kit die Familie aus dem ersten Wort von reviewCommand ab. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+      "description": "Die Modellfamilie des Prüfers aus reviewCommand, etwa 'openai' oder 'claude'. Das selbsttätige Code-Review vergleicht sie mit den Autor-Modellen der gelesenen Karten und lässt einen Prüfer derselben Familie nicht lesen. Fehlt sie, leitet das Kit die Familie aus dem ersten Wort von reviewCommand ab. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert. Sie gilt dem reviewCommand, für das sie angegeben wurde: Setzt workflow.config.local.json ein anderes reviewCommand oder reviewModel, verfällt sie, und das Kit leitet die Familie des Ersatzwerkzeugs neu ab; ist sie so nicht bestimmbar, startet das Ersatzwerkzeug nicht."
+    },
+    "reviewEnv": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "description": "Gehört zu reviewCommand: die Namen weiterer Umgebungsvariablen, die der Prüfer erhält, etwa ['REVIEW_API_KEY'] für die Anmeldung eines Anbieters, den das Kit keiner Familie zuordnet. Ohne den Eintrag erhält der Prüfer nur die Grundvariablen und die Anmeldedaten des Anbieters seiner Familie, keine anderen Zugangsschlüssel. Die Freigabe gilt dem reviewCommand, für das sie erteilt wurde: Setzt workflow.config.local.json ein anderes reviewCommand oder reviewModel, verfällt die Freigabe des Teams, und nur ein reviewEnv der persönlichen Datei gibt dem Ersatzwerkzeug Variablen weiter."
     },
     "reviewLesegrenze": {
       "type": "string",
       "description": "Gehört zu reviewCommand: der Nur-Lese-Schalter der fremden CLI, den das Kit an die Kommandozeile hängt (z.B. '--sandbox read-only'), am Leerraum zerlegt wie reviewCommand. Für codex kennt das Kit den Schalter selbst; für jedes andere Werkzeug steht er hier. Darf in workflow.config.local.json persönlich überschrieben werden; setzt die persönliche Datei reviewModel, weicht reviewReadLimit mit reviewCommand."
-    },
-    "triggers": {
-      "type": "object",
-      "description": "Trigger-Phrasen für die menschlichen Stop-Punkte. Darf in workflow.config.local.json persönlich überschrieben werden.",
-      "properties": {
-        "go": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Phrase für das GO zur Implementierung.",
-          "default": "GO"
-        },
-        "push": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Phrase für Push auf mainBranch (Schritt 7).",
-          "default": "push main"
-        },
-        "merge": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Phrase für PR nach productionBranch (Schritt 8).",
-          "default": "merge production"
-        },
-        "hotfix": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Phrase für den Hotfix: setzt genau eine freigegebene Karte auf dem Stand der Produktion um und liefert sie verkürzt geprüft aus.",
-          "default": "hotfix production"
-        },
-        "rollback": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Phrase für das Zurückkehren zur Vorversion, ohne Karte.",
-          "default": "rollback production"
-        },
-        "sicherung": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Phrase für das Sichern: bringt den lokalen Stand ohne Prüfung auf den Sicherungszweig dieses Rechners. Vorgabe ist 'push sicherung' im deutschen und 'push backup' im englischen Projekt.",
-          "default": "push sicherung"
-        }
-      },
-      "required": [],
-      "additionalProperties": false,
-      "default": {
-        "go": "GO",
-        "push": "push main",
-        "merge": "merge production",
-        "hotfix": "hotfix production",
-        "rollback": "rollback production",
-        "sicherung": "push sicherung"
-      }
     },
     "local": {
       "type": "object",
@@ -741,7 +674,15 @@
               },
               "family": {
                 "type": "string",
-                "description": "Modellfamilie dieses Prüfers, zum Beispiel 'openai' oder 'claude'. Das selbsttätige Code-Review lässt keinen Prüfer aus der Familie eines Autor-Modells lesen. Fehlt das Feld, leitet das Kit die Familie aus model ab, sonst aus name."
+                "description": "Modellfamilie dieses Prüfers, zum Beispiel 'openai' oder 'claude'. Das selbsttätige Code-Review lässt keinen Prüfer aus der Familie eines Autor-Modells lesen. Fehlt das Feld, leitet das Kit die Familie aus model ab, sonst aus dem Programm von command; kennt es keines davon, ist das Feld Pflicht, und die Prüfung startet ohne es nicht."
+              },
+              "env": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                },
+                "description": "Nur bei kind 'command': die Namen weiterer Umgebungsvariablen, die dieser Prüfer erhält, etwa ['REVIEW_API_KEY'] für die Anmeldung eines Anbieters, den das Kit keiner Familie zuordnet. Ohne das Feld erhält er nur die Grundvariablen und die Anmeldedaten des Anbieters seiner Familie. Bei kind 'claude' ist das Feld ein Fehler."
               }
             },
             "required": [
@@ -764,7 +705,7 @@
     },
     "reviewStufen": {
       "type": "object",
-      "description": "Besetzung und Blickwinkel der drei Prüfstufen: das fachliche Anliegen, der Plan dorthin, das einzelne Arbeitspaket. Während issueReview beschreibt, WER überhaupt prüft, steht hier, wie viele und mit welchen Rollen je Stufe geprüft wird. 'roles' muss genau 'reviewer' verschiedene, nicht leere Namen enthalten — sonst harter Fehler. Fehlt der gesamte Block, gelten je Stufe die Rollen des Rollenkatalogs mit einem Reviewer je Rolle: requirement 'form-beobachtbarkeit' und 'abgrenzung', plan 'architektur-bestand' und 'schnitt-abhaengigkeiten', issue 'pruefbarkeit'; fehlt nur eine Stufe im vorhandenen Block, ist das ein Fehler. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "description": "Wie viele Prüfer je Prüfstufe prüfen: das fachliche Anliegen, der Plan dorthin, das einzelne Arbeitspaket. Während issueReview beschreibt, WER überhaupt prüft, steht hier, wie viele es je Stufe sind; die Rollen gibt das Kit vor. Je Stufe gilt die Zahl, die hier steht, sonst die der Strenge (Leicht: ein Prüfer für Anforderung und Plan), sonst die Vorgabe; der Block darf Stufen auslassen. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "properties": {
         "fachlich": {
           "type": "object",
@@ -775,21 +716,10 @@
               "minimum": 1,
               "default": 2,
               "description": "Wie viele Reviewer diese Stufe prüfen."
-            },
-            "rollen": {
-              "type": "array",
-              "minItems": 1,
-              "uniqueItems": true,
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "description": "Ein Rollenname je Reviewer, in der Reihenfolge der Zuteilung."
             }
           },
           "required": [
-            "reviewer",
-            "rollen"
+            "reviewer"
           ],
           "additionalProperties": false
         },
@@ -802,21 +732,10 @@
               "minimum": 1,
               "default": 2,
               "description": "Wie viele Reviewer diese Stufe prüfen."
-            },
-            "rollen": {
-              "type": "array",
-              "minItems": 1,
-              "uniqueItems": true,
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "description": "Ein Rollenname je Reviewer, in der Reihenfolge der Zuteilung."
             }
           },
           "required": [
-            "reviewer",
-            "rollen"
+            "reviewer"
           ],
           "additionalProperties": false
         },
@@ -829,50 +748,24 @@
               "minimum": 1,
               "default": 1,
               "description": "Wie viele Reviewer diese Stufe prüfen."
-            },
-            "rollen": {
-              "type": "array",
-              "minItems": 1,
-              "uniqueItems": true,
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "description": "Ein Rollenname je Reviewer, in der Reihenfolge der Zuteilung."
             }
           },
           "required": [
-            "reviewer",
-            "rollen"
+            "reviewer"
           ],
           "additionalProperties": false
         }
       },
-      "required": [
-        "fachlich",
-        "plan",
-        "issue"
-      ],
       "additionalProperties": false
     },
     "night": {
       "type": "object",
-      "description": "Der unbeaufsichtigte Betrieb. Die Kette unter chain, die Liste erlaubter Modellnamen unter models. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "description": "Der unbeaufsichtigte Betrieb, die Kette unter chain. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "properties": {
         "kette": {
           "type": "object",
-          "description": "Budgets und Kennzeichen der Kette (night.mjs --chain). Eine fachliche Anforderung oder ein Plandokument mit dem Label geht in die Kette; jede Zahl ist ein Abbruchgrund mit Grund im Bericht, kein Fehler des Prozesses.",
+          "description": "Budgets der Kette (night.mjs --chain). Eine fachliche Anforderung oder ein Plandokument mit dem Label kit:night geht in die Kette; jede Zahl ist ein Abbruchgrund mit Grund im Bericht, kein Fehler des Prozesses.",
           "properties": {
-            "label": {
-              "type": "string",
-              "default": "kit:night",
-              "description": "Das Kennzeichen an der fachlichen Anforderung oder am Plandokument, das die Kette startet. Jedes Setzen autorisiert genau eine Kette; der Start verbraucht es."
-            },
-            "varianteBLabel": {
-              "type": "string",
-              "default": "kit:carry-through",
-              "description": "Das Kennzeichen, das die gekennzeichnete Karte für die Umsetzungsstufe der Kette (Variante B) kennzeichnet."
-            },
             "planMin": {
               "type": "number",
               "exclusiveMinimum": 0,
@@ -921,35 +814,10 @@
               "default": 150,
               "description": "Kostenbudget je Kette in US-Dollar für die Umsetzungsstufe (Variante B), summiert über alle Sessions der Kette; geprüft nach jeder Session."
             },
-            "korrekturrunden": {
-              "type": "integer",
-              "minimum": 1,
-              "default": 2,
-              "description": "Höchstzahl der Korrektursessions je Dokument nach einer roten Formprüfung."
-            },
             "uebergaenge": {
               "type": "object",
-              "description": "Welche Übergänge der Kette automatisch folgen dürfen. Ein gesperrter Übergang endet mit run:waiting und 'wartet: Übergang <x> im Projekt nicht freigegeben — weiter mit kit:night'; ein neues kit:night setzt bei der wartenden Stufe an. Fehlt der Block oder ein Feld darin, gilt das Verhalten von vor der Einstellung: Die ersten drei Übergänge folgen, und eine Karte mit dem Variante-B-Label wird nach der Abdeckung umgesetzt.",
+              "description": "Ob nach der Umsetzung die Vorbereitung des Push automatisch folgen darf; die übrigen Übergänge der Kette gibt das Kit vor. Ein gesperrter Übergang endet mit run:waiting und 'wartet: Übergang <x> im Projekt nicht freigegeben — weiter mit kit:night'; ein neues kit:night setzt bei der wartenden Stufe an. Fehlt der Block oder das Feld darin, folgt die Vorbereitung.",
               "properties": {
-                "planReview": {
-                  "type": "boolean",
-                  "default": true,
-                  "description": "Nach dem Plan folgt die Prüfung des Plans automatisch."
-                },
-                "reviewPakete": {
-                  "type": "boolean",
-                  "default": true,
-                  "description": "Nach der Prüfung des Plans folgen die Arbeitspakete automatisch."
-                },
-                "paketeAbdeckung": {
-                  "type": "boolean",
-                  "default": true,
-                  "description": "Nach den Arbeitspaketen folgt die Abdeckung gegen die fachliche Anforderung oder gegen den Plan automatisch."
-                },
-                "abdeckungUmsetzung": {
-                  "type": "boolean",
-                  "description": "Nach der Abdeckung folgt die Umsetzung automatisch. Wirkt nur zusammen mit dem Variante-B-Label an der Karte: Das GO lässt sich nie projektweit erteilen. Ohne Eintrag gilt das Verhalten von vor der Einstellung: Eine Karte mit dem Variante-B-Label wird umgesetzt, eine ohne endet nach der Abdeckung. Mit true wartet eine Karte ohne das Label mit 'wartet: Karte ohne Freigabe zur Umsetzung', mit false wartet eine Karte mit dem Label mit 'wartet: Übergang abdeckungUmsetzung im Projekt nicht freigegeben — weiter mit kit:night'."
-                },
                 "umsetzungVorbereitung": {
                   "type": "boolean",
                   "default": true,
@@ -961,78 +829,27 @@
           },
           "additionalProperties": false
         },
-        "stand": {
-          "type": "object",
-          "description": "Der Laufstand: wie eine Karte einer Kette oder eines Umsetzungslaufs ihren Stand am Board zeigt (board.mjs issue run-state). Höchstens eines der drei Labels hängt, dazu genau ein Kommentar '## Laufstand'. Fehlt der Block oder ein Feld darin, gelten die Vorgaben.",
-          "properties": {
-            "labels": {
-              "type": "object",
-              "description": "Die Namen der drei Laufstand-Labels. Sie müssen am Board angelegt sein; ein fehlendes Label meldet der Adapter als Fehler.",
-              "properties": {
-                "laeuft": {
-                  "type": "string",
-                  "minLength": 1,
-                  "default": "run:running",
-                  "description": "Label einer Karte, an der ein Lauf gerade arbeitet."
-                },
-                "abgebrochen": {
-                  "type": "string",
-                  "minLength": 1,
-                  "default": "run:aborted",
-                  "description": "Label einer technisch abgebrochenen Karte: Wiederholen genügt."
-                },
-                "wartet": {
-                  "type": "string",
-                  "minLength": 1,
-                  "default": "run:waiting",
-                  "description": "Label einer wartenden Karte; worauf sie wartet, steht wörtlich im Laufstand."
-                }
-              },
-              "additionalProperties": false
-            },
-            "fristMin": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "default": 10,
-              "description": "Erkennungsfrist in Minuten ab dem letzten Lebenszeichen eines Laufs; danach zeigt seine Karte den letzten Stand mit dem Zusatz 'nicht beendet'."
-            },
-            "pauseMin": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "default": 5,
-              "description": "Pause in Minuten vor dem einen automatischen Versuch nach einem Umgebungsfehler des lebenden Laufs."
-            }
-          },
-          "additionalProperties": false
-        },
         "modell": {
           "type": "string",
           "minLength": 1,
           "pattern": "^claude-",
-          "description": "Das Modell des automatischen Laufs: Es startet jede Session ohne eigenes Modell — die Stufen Plan, Review und Abdeckung der Kette, die Korrekturrunden und jedes Paket ohne Aufgabenstufe. Vorrang: --model beim Aufruf, dann dieses Feld, dann die Vorgabe des Runners. Muss auch in night.models stehen, sonst endet der Runner vor dem Start. Gilt nur aus der geteilten Konfiguration, ein Wert in der persönlichen Datei wird ignoriert."
-        },
-        "modelle": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "^claude-"
-          },
-          "description": "Die Modellnamen, die der Runner starten darf — geordnet, absteigend nach Stärke: der erste Eintrag ist das stärkste, der letzte das schnellste Modell. Die Ordnung ist nicht Kosmetik: /issues leitet daraus ab, welches Modell es einem Arbeitspaket empfiehlt, und im unbeaufsichtigten Lauf fragt niemand nach. Das pattern ^claude- ist zugleich die Absicherung — ohne die Liste wanderte ein Wert aus einem Issue-Body unbesehen in argv, und ein Paket mit '--dangerously-skip-permissions' wäre ein Angriff über eine Karte. Fehlt das Feld oder ist die Liste leer, startet jede Session mit dem Modell des Laufs."
+          "description": "Das Modell des automatischen Laufs: Es startet jede Session ohne eigenes Modell — die Stufen Plan, Review und Abdeckung der Kette, die Korrekturrunden und jedes Paket ohne Aufgabenstufe. Vorrang: --model beim Aufruf, dann dieses Feld, dann die Vorgabe des Runners. Ein Modell, das das Kit nicht kennt, nennt der Runner beim Start in einer Zeile. Gilt nur aus der geteilten Konfiguration, ein Wert in der persönlichen Datei wird ignoriert.",
+          "default": "claude-opus-5-5"
         },
         "stufen": {
           "type": "object",
-          "description": "Modell oder Kommando je Schwierigkeitsstufe eines Arbeitspakets, geordnet hard/medium/easy. Fehlt eine Stufe, weicht der Lauf zur nächststärkeren aus, bis notfalls zum Modell des Laufs selbst. Wirkt nur im automatischen Lauf — interaktiv wählt der Mensch sein Modell selbst. Ein model muss auch in night.models stehen (sonst Fehler bei der Konfigurationsprüfung).",
+          "description": "Modell und Gründlichkeit je Schwierigkeitsstufe eines Arbeitspakets, geordnet hard/medium/easy. Fehlt eine Stufe, weicht der Lauf zur nächststärkeren aus, bis notfalls zum Modell des Laufs selbst. Wirkt nur im automatischen Lauf — interaktiv wählt der Mensch sein Modell selbst.",
           "properties": {
             "schwer": {
               "type": "object",
-              "description": "Modell oder Kommando für eine schwere Aufgabe. Genau eines der beiden Felder ist gesetzt.",
+              "description": "Modell und Gründlichkeit für eine schwere Aufgabe.",
               "properties": {
                 "modell": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^claude-",
-                  "description": "Modell-ID für diese Stufe. Muss auch in night.models stehen."
+                  "description": "Modell-ID für diese Stufe.",
+                  "default": "claude-opus-5-5"
                 },
                 "effort": {
                   "type": "string",
@@ -1043,54 +860,24 @@
                     "xhigh",
                     "max"
                   ],
-                  "description": "Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Ohne Feld gilt die Voreinstellung der CLI. Nur neben model erlaubt — einem fremden Programm neben command kann das Kit keine Gründlichkeit setzen."
-                },
-                "kommando": {
-                  "type": "string",
-                  "minLength": 1,
-                  "description": "Kommandozeile eines fremden Programms für diese Stufe — ein Projekt-Artefakt derselben Vertrauensstufe wie reviewCommand, das pattern ^claude- gilt hier nicht."
-                },
-                "name": {
-                  "type": "string",
-                  "description": "Selbstauskunft des Programms neben command."
+                  "description": "Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Ohne Feld gilt die Voreinstellung der CLI."
                 }
               },
               "additionalProperties": false,
-              "oneOf": [
-                {
-                  "required": [
-                    "modell"
-                  ],
-                  "not": {
-                    "required": [
-                      "kommando"
-                    ]
-                  }
-                },
-                {
-                  "required": [
-                    "kommando"
-                  ],
-                  "not": {
-                    "required": [
-                      "modell"
-                    ]
-                  },
-                  "properties": {
-                    "effort": false
-                  }
-                }
+              "required": [
+                "modell"
               ]
             },
             "mittel": {
               "type": "object",
-              "description": "Modell oder Kommando für eine mittelschwere Aufgabe. Genau eines der beiden Felder ist gesetzt.",
+              "description": "Modell und Gründlichkeit für eine mittelschwere Aufgabe.",
               "properties": {
                 "modell": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^claude-",
-                  "description": "Modell-ID für diese Stufe. Muss auch in night.models stehen."
+                  "description": "Modell-ID für diese Stufe.",
+                  "default": "claude-opus-5-5"
                 },
                 "effort": {
                   "type": "string",
@@ -1101,54 +888,24 @@
                     "xhigh",
                     "max"
                   ],
-                  "description": "Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Ohne Feld gilt die Voreinstellung der CLI. Nur neben model erlaubt — einem fremden Programm neben command kann das Kit keine Gründlichkeit setzen."
-                },
-                "kommando": {
-                  "type": "string",
-                  "minLength": 1,
-                  "description": "Kommandozeile eines fremden Programms für diese Stufe — ein Projekt-Artefakt derselben Vertrauensstufe wie reviewCommand, das pattern ^claude- gilt hier nicht."
-                },
-                "name": {
-                  "type": "string",
-                  "description": "Selbstauskunft des Programms neben command."
+                  "description": "Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Ohne Feld gilt die Voreinstellung der CLI."
                 }
               },
               "additionalProperties": false,
-              "oneOf": [
-                {
-                  "required": [
-                    "modell"
-                  ],
-                  "not": {
-                    "required": [
-                      "kommando"
-                    ]
-                  }
-                },
-                {
-                  "required": [
-                    "kommando"
-                  ],
-                  "not": {
-                    "required": [
-                      "modell"
-                    ]
-                  },
-                  "properties": {
-                    "effort": false
-                  }
-                }
+              "required": [
+                "modell"
               ]
             },
             "leicht": {
               "type": "object",
-              "description": "Modell oder Kommando für eine leichte Aufgabe. Genau eines der beiden Felder ist gesetzt.",
+              "description": "Modell und Gründlichkeit für eine leichte Aufgabe.",
               "properties": {
                 "modell": {
                   "type": "string",
                   "minLength": 1,
                   "pattern": "^claude-",
-                  "description": "Modell-ID für diese Stufe. Muss auch in night.models stehen."
+                  "description": "Modell-ID für diese Stufe.",
+                  "default": "claude-opus-5-5"
                 },
                 "effort": {
                   "type": "string",
@@ -1159,63 +916,16 @@
                     "xhigh",
                     "max"
                   ],
-                  "description": "Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Ohne Feld gilt die Voreinstellung der CLI. Nur neben model erlaubt — einem fremden Programm neben command kann das Kit keine Gründlichkeit setzen."
-                },
-                "kommando": {
-                  "type": "string",
-                  "minLength": 1,
-                  "description": "Kommandozeile eines fremden Programms für diese Stufe — ein Projekt-Artefakt derselben Vertrauensstufe wie reviewCommand, das pattern ^claude- gilt hier nicht."
-                },
-                "name": {
-                  "type": "string",
-                  "description": "Selbstauskunft des Programms neben command."
+                  "description": "Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Ohne Feld gilt die Voreinstellung der CLI."
                 }
               },
               "additionalProperties": false,
-              "oneOf": [
-                {
-                  "required": [
-                    "modell"
-                  ],
-                  "not": {
-                    "required": [
-                      "kommando"
-                    ]
-                  }
-                },
-                {
-                  "required": [
-                    "kommando"
-                  ],
-                  "not": {
-                    "required": [
-                      "modell"
-                    ]
-                  },
-                  "properties": {
-                    "effort": false
-                  }
-                }
+              "required": [
+                "modell"
               ]
             }
           },
           "additionalProperties": false
-        },
-        "stufenRegel": {
-          "type": "string",
-          "description": "Ersetzt die mitgelieferte Regel, nach der /issues und /task die Stufe eines Arbeitspakets bestimmen. Fehlt das Feld oder ist der Text leer, gilt die Regel des Kits."
-        },
-        "festgefahrenNach": {
-          "type": "integer",
-          "minimum": 2,
-          "default": 3,
-          "description": "Zahl gleich gescheiterter Läufe derselben Prüfung, nach der eine unbeaufsichtigte Sitzung beim nächsten Prüfaufruf gebremst wird; interaktiv gibt dieselbe Zahl nur einen Hinweis. Abschalten ist nicht vorgesehen — fehlt das Feld, gilt die Vorgabe."
-        },
-        "zielUmsetzungMin": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "default": 10,
-          "description": "Zielmarke für die Dauer einer Umsetzung in Minuten; der Bericht weist aus, wie viele Pakete darunter blieben. Die Marke gilt für die Umsetzungsstufe der Kette und für den Umsetzungslauf, darum steht sie neben night.chain und nicht darin. Abschalten ist nicht vorgesehen — fehlt das Feld, gilt die Vorgabe."
         },
         "concurrentPackages": {
           "type": "integer",
@@ -1233,12 +943,6 @@
           "exclusiveMinimum": 0,
           "default": 150,
           "description": "Kostenrahmen je gestarteter Umsetzung in US-Dollar, den die App vor dem Start nennt. Der Lauf über Ready prüft nach jeder Sitzung seine Kosten dagegen und startet nach dem Überschreiten keine weitere Sitzung."
-        },
-        "protokollFristTage": {
-          "type": "integer",
-          "minimum": 1,
-          "default": 14,
-          "description": "Frist in Tagen, nach der der Runner seine Protokolle löscht, einmal zu Beginn jedes Laufs: die Tagesprotokolle .claude/night-run-<datum>.log und die Laufordner unter .claude/protokolle/, gemessen an ihrer letzten Änderung. Die Dateien mit Kennzahlen — night-run-*.json und die .tsv-Dateien — bleiben. Abschalten ist nicht vorgesehen; wer länger aufbewahren will, setzt eine größere Zahl — fehlt das Feld, gilt die Vorgabe."
         }
       },
       "additionalProperties": false
@@ -1247,17 +951,6 @@
       "type": "object",
       "description": "Der Prüflauf: ein Lauf, der mehrere gekennzeichnete fachliche Anforderungen nacheinander prüfen lässt, ohne dass jemand zusieht. Er steht in einem eigenen Block und nicht unter `night`. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "properties": {
-        "label": {
-          "type": "string",
-          "default": "kit:check",
-          "description": "Das Kennzeichen an der fachlichen Anforderung, die der Lauf prüfen lässt. Jedes Setzen autorisiert genau eine Prüfung; der Lauf nimmt es unmittelbar vor der Session dieser Karte ab."
-        },
-        "pruefungMin": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "default": 25,
-          "description": "Zeitbudget der Prüfer-Session je Karte in Minuten. Es liegt über dem der Plan-Stufe, weil die fachliche Stufe zwei Reviewer fährt."
-        },
         "kostenUsd": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -1309,6 +1002,26 @@
       "required": [],
       "additionalProperties": false
     },
+    "veroeffentlichungsLauf": {
+      "type": "object",
+      "description": "Der Veröffentlichungslauf: Ohne Aufsicht prüft und repariert er, bis der freigegebene Stand veröffentlicht ist. Er endet vorher an der Endzeit oder am eigenen Kostendeckel. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "properties": {
+        "endzeit": {
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "default": "06:30",
+          "description": "Uhrzeit im Format HH:MM in der Zeitzone des laufenden Rechners, zu der der Veröffentlichungslauf spätestens endet. Liegt sie beim Start weniger als 60 Minuten entfernt, gilt die des Folgetags."
+        },
+        "kostenUsd": {
+          "type": "number",
+          "minimum": 0,
+          "default": 150,
+          "description": "Wie viel ein Veröffentlichungslauf höchstens ausgeben darf, in US-Dollar. Der Deckel gilt getrennt von der Kostengrenze je Tag des Taktgebers; ist er erreicht, endet der Lauf."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
     "fernbetrieb": {
       "type": "object",
       "description": "Der Fernbetrieb: Das Kit arbeitet beim Anbieter, und der Kunde arbeitet allein mit Leitstand und App. Optional — fehlt der Block, gilt kein Fernbetrieb, und alles bleibt, wie es ist. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
@@ -1337,126 +1050,25 @@
     },
     "pruefGrenzen": {
       "type": "object",
-      "description": "Die Zeitgrenzen, nach denen das Kit eine hängende Prüfung abbricht. Sie stehen in einem eigenen Block und nicht unter `night`, weil sie auch interaktiv gelten. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "description": "Die Zeitgrenzen der Prüfläufe: wann eine Prüfung als hängend abgebrochen wird und ab welcher Dauer das Kit eine lange Prüfung meldet. Sie stehen in einem eigenen Block und nicht unter `night`, weil sie auch interaktiv gelten. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "properties": {
         "arbeitMin": {
           "type": "integer",
           "minimum": 1,
           "default": 10,
-          "description": "Obergrenze in Minuten für einen Prüflauf während der Arbeit und beim Abschluss. Sie gilt auch, wenn die bisherigen Läufe länger waren; bricht sie einen Lauf ab, nennt die Abbruchmeldung diese Einstellung."
+          "description": "Obergrenze in Minuten für eine Prüfung während der Arbeit und beim Abschluss. Wer sie überschreitet, läuft zu Ende und behält sein Ergebnis; der Lauf trägt einen Eintrag mit Grenze, gemessener Dauer und den Wegen, die Prüfung zu beschleunigen oder diese Einstellung anzuheben."
         },
         "veroeffentlichenMin": {
           "type": "integer",
           "minimum": 1,
           "default": 20,
-          "description": "Obergrenze in Minuten für einen Prüflauf vor dem Veröffentlichen und für den Integrationslauf auf dem eigenen Rechner. Sie gilt auch, wenn die bisherigen Läufe länger waren; bricht sie einen Lauf ab, nennt die Abbruchmeldung diese Einstellung."
+          "description": "Obergrenze in Minuten für eine Prüfung vor dem Veröffentlichen und für den Integrationslauf auf dem eigenen Rechner. Eine einzelne Prüfung darüber läuft zu Ende und behält ihr Ergebnis; der Lauf trägt einen Eintrag mit Grenze, gemessener Dauer und den Wegen, die Prüfung zu beschleunigen oder diese Einstellung anzuheben. Der Integrationslauf als Ganzes endet an ihr weiterhin ohne Urteil."
         },
         "stilleMin": {
           "type": "integer",
           "minimum": 1,
-          "default": 5,
-          "description": "Minuten ohne Ausgabe, nach denen das Kit eine Mutationsprüfung abbricht. Die Obergrenzen gelten für sie nicht; eine Mutationsprüfung, die keinen Fortschritt ausgibt, endet nach dieser Stille."
-        }
-      },
-      "required": [],
-      "additionalProperties": false
-    },
-    "aufwand": {
-      "type": "object",
-      "description": "Der Aufwand des Prozesses (unbeaufsichtigte Läufe): wie viele Ergebnisstände die Auswertung betrachtet und ab welchen Schwellen sie einen Befund meldet. Der Befund ist kein Gate, er hält keinen Lauf und kein Veröffentlichen auf. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, damit ein bestehendes Projekt die Auswertung ohne weitere Einrichtung bekommt. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
-      "properties": {
-        "laeufe": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "default": 10,
-          "description": "Wie viele der jüngsten abgeschlossenen Ergebnisstände die Auswertung höchstens einbezieht, die jüngsten zuerst."
-        },
-        "schwellen": {
-          "type": "object",
-          "description": "Ab welchem Anteil die Auswertung einen Befund meldet.",
-          "properties": {
-            "pruefungAnteil": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1,
-              "default": 0.5,
-              "description": "Anteil, den die größte einzelne Pflichtprüfung an der gesamten Prüfzeit einnehmen darf, bevor ein Befund erscheint. Ein Wert zwischen 0 und 1."
-            },
-            "eingrenzungOhneWirkung": {
-              "type": "boolean",
-              "default": true,
-              "description": "Ob ein Befund erscheint, wenn die Eingrenzung der Prüfungen über Bereiche gemessen, aber nie gegriffen hat."
-            },
-            "werkzeugAnteil": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1,
-              "default": 0.5,
-              "description": "Anteil, den reine Werkzeugarbeit an der gesamten Laufzeit einnehmen darf, bevor ein Befund erscheint. Ein Wert zwischen 0 und 1."
-            },
-            "schreibkostenAnteil": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1,
-              "default": 0.75,
-              "description": "Anteil, den die Kosten des dritten Postens (Schreiben) an den Gesamtkosten einnehmen dürfen, bevor ein Befund erscheint. Ein Wert zwischen 0 und 1."
-            }
-          },
-          "required": [],
-          "additionalProperties": false
-        }
-      },
-      "required": [],
-      "additionalProperties": false
-    },
-    "wirksamkeit": {
-      "type": "object",
-      "description": "Die Wirksamkeit der Prüfungen: über welches Zeitfenster die Auswertung Ausführungen und Beanstandungen zählt und ab welchen Mengen und Schwellen sie einen Befund meldet. Der Befund ist kein Gate, er hält keinen Lauf und kein Veröffentlichen auf. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, damit ein bestehendes Projekt die Auswertung ohne weitere Einrichtung bekommt. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
-      "properties": {
-        "fensterTage": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "default": 30,
-          "description": "Wie viele Tage zurück die Auswertung zählt. Das Fenster wird am Beginn der Erhebung abgeschnitten, damit es nie weiter zurückreicht, als Daten vorliegen."
-        },
-        "nieBeanstandetAbAusfuehrungen": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "default": 10,
-          "description": "Ab wie vielen Ausführungen im Fenster eine Prüfung, die nie beanstandet hat, zum Befund wird. Darunter ist 'nichts gefunden' keine Aussage, sondern zu wenig Erfahrung."
-        },
-        "quoteSchwelle": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 1,
-          "default": 0.2,
-          "description": "Ab welcher Rückläuferquote ein Befund erscheint. Gezählt werden Rücklaufbewegungen je Karte mit Eintritt nach In review; eine Karte, die mehrfach zurückging, zählt mehrfach, und die Quote kann deshalb über 1 liegen. Die Schwelle selbst ist ein Wert zwischen 0 und 1."
-        },
-        "quoteAbPaketen": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "default": 10,
-          "description": "Ab wie vielen gewerteten Arbeitspaketen im Fenster die Rückläuferquote einen Befund auslösen darf. Darunter ist die Quote zu wenigen Karten abgelesen."
-        },
-        "kandidatenMax": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "default": 200,
-          "description": "Wie viele Karten die Rückläuferquote höchstens wertet, die jüngsten Eintritte in In review zuerst. Der Deckel hält die Auswertung auf einem großen Bewegungsprotokoll bezahlbar."
-        }
-      },
-      "required": [],
-      "additionalProperties": false
-    },
-    "befunde": {
-      "type": "object",
-      "description": "Wiederkehrende Funde der Modell-Prüfungen: ab wie vielen Vorkommen aus ihnen ein Vorschlag entsteht. Gilt für alle Prüfungen, die Funde buchen — den Issue-Review ebenso wie den Code-Review, der nicht unter issueReview hängt; deshalb ein eigener Block. Optional — fehlt der Block oder das Feld darin, gilt die eingebaute Vorgabe. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert, weil zwei Menschen mit verschiedenen Schwellen im selben Projekt verschiedene Vorschläge aus denselben Funden erzeugten. Eine nicht mehr auffindbare Vorschlagskarte gilt als erledigt: Gezählt wird dann ab ihrem Stand, und ein neuer Vorschlag trägt nur die Funde danach.",
-      "properties": {
-        "schwelle": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "default": 3,
-          "description": "Ab wie vielen Vorkommen desselben Fundes ein Vorschlag entsteht. Darunter ist ein Fund ein Einzelfall und keine Regel."
+          "default": 15,
+          "description": "Stille in Minuten, nach der eine Prüfung als hängend gilt: Gibt sie so lange nichts aus, bricht das Kit sie ab, und sie steht als hängend rot im Lauf. Eine Prüfung, die laufend etwas ausgibt, wird nie nach ihrer Dauer abgebrochen; im Build-Dienst gilt die Stille nicht."
         }
       },
       "required": [],
@@ -1505,7 +1117,7 @@
     },
     "app": {
       "type": "object",
-      "description": "Die Desktop-App: Marke des Kunden, die Sätze zum Veröffentlichen, die Adresse des Leitstands, der Rahmen für „Gleich erledigen“ und die Prioritäten der Karten. Die App liest sie über board.mjs app brand, app team und app inbox, nie aus der Datei. Optional — fehlt der Block oder ein Feld darin, zeigt die App das Standard-Thema und nennt nur den Schritt. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "description": "Die Desktop-App: Marke des Kunden, die Sätze zum Veröffentlichen, die Adresse des Leitstands und die Prioritäten der Karten. Die App liest sie über board.mjs app brand, app team und app inbox, nie aus der Datei. Optional — fehlt der Block oder ein Feld darin, zeigt die App das Standard-Thema und nennt nur den Schritt. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "properties": {
         "brand": {
           "type": "object",
@@ -1556,25 +1168,6 @@
           "type": "string",
           "minLength": 1,
           "description": "Leitstand: Adresse des Leitstands, die die App für „Im Leitstand ansehen“ öffnet, mit dem Pfad /boards/:boardId/leitstand, etwa https://leitstand.example/boards/7/leitstand. Fehlt sie, entfallen die Verweise auf den Leitstand."
-        },
-        "quickFix": {
-          "type": "object",
-          "description": "Rahmen für „Gleich erledigen“, den die App vor dem Start nennt: höchstens so viel Zeit und so viel Geld je Start.",
-          "properties": {
-            "timeMin": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "default": 30,
-              "description": "Zeitrahmen je „Gleich erledigen“ in Minuten."
-            },
-            "costUsd": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "default": 10,
-              "description": "Kostenrahmen je „Gleich erledigen“ in US-Dollar."
-            }
-          },
-          "additionalProperties": false
         },
         "priorities": {
           "type": "array",
@@ -1628,15 +1221,7 @@
     "productionBranch": "production",
     "pushPruefung": "lokal",
     "reviewScope": "diff",
-    "reviewModel": "claude-opus-4-8",
-    "triggers": {
-      "go": "GO",
-      "push": "push main",
-      "merge": "merge production",
-      "hotfix": "hotfix production",
-      "rollback": "rollback production",
-      "sicherung": "push sicherung"
-    },
+    "reviewModel": "claude-opus-5-5",
     "local": {
       "issuesDir": "issues"
     },

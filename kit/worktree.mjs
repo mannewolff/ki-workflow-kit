@@ -21,8 +21,12 @@
  *   node .claude/kit/worktree.mjs check-preparation [--discard]
  *   node .claude/kit/worktree.mjs attempt --base <sha> --commit <sha> --result <e> [--reason <text>]
  *   node .claude/kit/worktree.mjs clean-check-branch
- *   node .claude/kit/worktree.mjs publish-state
- *   node .claude/kit/worktree.mjs code-review-state --commit <sha>
+ *   node .claude/kit/worktree.mjs fetch
+ *   node .claude/kit/worktree.mjs push [--in <pfad>] [--commit <sha>] --to main|check-branch|full-check-branch
+ *   node .claude/kit/worktree.mjs push --delete check-branch|full-check-branch --lease <sha>
+ *   node .claude/kit/worktree.mjs publish-state [--no-fetch]
+ *   node .claude/kit/worktree.mjs publish-run --run <id>
+ *   node .claude/kit/worktree.mjs code-review-run --commit <sha> [--full | --published-with-yes]
  *   node .claude/kit/worktree.mjs card-check-state [--fetch]
  *   node .claude/kit/worktree.mjs in <pfad> -- <kommando> [argumente]
  *
@@ -44,6 +48,12 @@
  * ueber `board/arbeitskopie.mjs` und laeuft in Community und Pro. `night.mjs` seinerseits kennt
  * diese Datei nicht; der Runner bleibt ohne sie vollstaendig.
  *
+ * NETZ-SCHRITTE (Issue #2685, Plan #2579, E8, E9): `fetch`, `push` und `clean-check-branch` nimmt
+ * die Einrichtung von der Sandbox aus. Sie nehmen kein freies Argument, `push` kennt nur die Ziele
+ * `main`, `check-branch` und `full-check-branch`, kein `--force` und loescht nur mit Lease. Liegt im wirksamen
+ * Hook-Verzeichnis ein ausfuehrbarer `pre-push` oder `reference-transaction`, weisen sie ab, und der
+ * Abruf von `publish-state` nennt ihn als Ursache: Ein Hook des Projekts ist ein fremder Befehl.
+ *
  * AUSGABE: eine Zeile JSON auf stdout, immer als LETZTE Zeile — der Rueckweg kann ihr einen
  * Hinweis des Runners voranstellen (`befundeZurueck` protokolliert ein gescheitertes
  * Anhaengen, statt daran zu scheitern). Bei einem Fehler steht `{"ok":false,"fehler":…}`
@@ -51,33 +61,30 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, copyFileSync, mkdirSync, readFileSync, appendFileSync, realpathSync, statSync, rmSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { existsSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, appendFileSync, realpathSync, statSync, rmSync, renameSync, writeFileSync } from "node:fs";
+import { join, dirname, resolve, basename, delimiter, isAbsolute, sep } from "node:path";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 
-// Der Normalisierer der Einstellungsnamen aus dem Board-Teil config-namen (Issue #1436, Plan
-// #1420 E10): Er bildet eine englisch benannte Config auf die deutschen Namen ab, die dieses
-// Modul liest. Dynamisch und abgefangen, denn das Modul laeuft auch allein ohne den Board-Teil;
-// fehlt er, bleibt die Config, wie sie gelesen wurde.
-const { normalisiereConfig = (roh) => ({ config: roh, hinweise: [] }) } =
-  await import(new URL("./board/config-namen.mjs", import.meta.url).href).catch(() => ({}));
-
-// Die Ableitung der Strenge (Issue #2534), abgefangen wie oben: Ohne den Board-Teil gilt eine
+// Die Ableitung der Strenge (Issue #2534), dynamisch und abgefangen: Ohne den Board-Teil gilt eine
 // entfallene Sicherheitspruefung nicht als gruen.
 const { strengeVorgaben = () => ({}) } =
   await import(new URL("./board/strenge.mjs", import.meta.url).href).catch(() => ({}));
 
 import {
   worktreeAnlegen, worktreeEntfernen, worktreesAufraeumen, befundeZurueck, nachziehenPruefen, ohneVorbereitung,
-  configVonPlatte, pruefzweigOffenLesen, PRUEFZWEIG_OFFEN_DATEI, gitIm,
+  configVonPlatte, pruefzweigOffenLesen, PRUEFZWEIG_OFFEN_DATEI, gitIm, installiereIn as installiereInArbeitskopie,
 } from "./board/arbeitskopie.mjs";
-import { meldungBauen, TEXTE as TEXTE_MELDUNG } from "./board/meldung.mjs";
+import { versuchLesen } from "./board/auslieferung.mjs";
+import { ladeConfigDatei } from "./board/grundlagen.mjs";
+import { meldungBauen, prueferFuerBoard, TEXTE as TEXTE_MELDUNG } from "./board/meldung.mjs";
+import { rechnerErmitteln } from "./board/rechner.mjs";
 import { TEXTE } from "./texte/worktree.mjs";
 
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.3.0";
+const KIT_VERSION = "6.4.0";
 
 // Die Texttabelle liegt im Teil texte/ (Issue #1524); exportiert bleibt sie unter ihrem Namen.
 export { TEXTE };
@@ -104,14 +111,15 @@ const SUPPORT = "poSupportFragen";
  * A3, A9; Fachplan #1821, Kriterium 5): `satz` sagt, dass nichts veroeffentlicht wurde, `aussage`
  * ist genau eine der drei aus board/meldung.mjs. Der Support ist selbst die Handlung, die beiden
  * anderen stehen im Satz; ohne `handlung` ist nichts zu tun. Nennt der Support-Fall eine `handlung`
- * (Issue #2312), steht sie an seiner Stelle und bringt den Weg zum Support selbst mit.
+ * (Issue #2312), steht sie an seiner Stelle: den Weg zum Support bringt sie selbst mit, oder sie
+ * ersetzt ihn, wie der Neustart bei angehaltener Reparatur (Issue #2783).
  */
-function poMeldung({ satz, aussage, handlung, einzelheiten }) {
+function poMeldung({ satz, aussage, handlung, werte = {}, einzelheiten }) {
   const sagt = namen.text(TEXTE_MELDUNG, aussage);
   const beiSupport = aussage === SUPPORT;
   return meldungBauen({
     was: beiSupport ? t(satz) : `${t(satz)} ${sagt}`,
-    handlungen: beiSupport && !handlung ? [sagt] : [handlung && t(handlung)].filter(Boolean),
+    handlungen: beiSupport && !handlung ? [sagt] : [handlung && t(handlung, werte)].filter(Boolean),
     einzelheiten, ziel: "konsole",
   });
 }
@@ -212,53 +220,16 @@ function stempel() {
 }
 
 /**
- * Das Installationskommando der Hauptkopie — der Weg zu den Abhaengigkeiten (Issue #964).
- *
- * Gelesen wird NUR die geteilte `workflow.config.json`: Das Feld gilt teamweit, genau wie
- * `formatFixCommand`, und eine persoenliche Datei darf es nicht abweichend setzen. Keine
- * oder unlesbare Config ist ein normaler Zustand und heisst "nichts tun" — dieselbe Regel
- * wie in `configVonPlatte` (night.mjs).
+ * Stellt die Abhaengigkeiten im Worktree her (Issue #964). Der Schritt liegt seit Issue #2868 in
+ * board/arbeitskopie.mjs, damit auch die Paket-Arbeitskopie des Runners ihn faehrt; hier bekommt
+ * sein Fehlschlag die Meldung fuer den PO.
  */
-function installKommando(repoRoot) {
+async function installiereIn(pfad, repoRoot, configWurzel = repoRoot) {
   try {
-    const { config: cfg } = normalisiereConfig(JSON.parse(readFileSync(join(repoRoot, ".claude", "workflow.config.json"), "utf-8")));
-    return (cfg.installCommand || "").trim();
-  } catch {
-    return "";
+    return await installiereInArbeitskopie(pfad, repoRoot, configWurzel);
+  } catch (err) {
+    throw abbruch(err.message);
   }
-}
-
-/**
- * Stellt die Abhaengigkeiten IM Worktree her (Issue #964).
- *
- * Ein frischer Worktree traegt nur Versioniertes plus das gespiegelte `.claude/` — weder
- * `node_modules` noch `.venv` oder `vendor/`. Bis #964 stand nur als Text in zwei Skills,
- * dass sie herzustellen sind; am 2026-09-27 brach darum in einem Worktree ein Test nach
- * 43 ms mit ERR_MODULE_NOT_FOUND ab und die Messung war still zu niedrig. Der Schaden ist
- * nicht der rote Lauf, sondern der falsche Messwert — deshalb steht die Vorgabe jetzt hier
- * und nicht mehr nur im Text.
- *
- * Das Kommando kommt aus der Config und braucht deshalb die Shell der Plattform — derselbe
- * Weg, den `night.mjs` fuer `buildChecks` und `formatFixCommand` nimmt (Issue #199). Seine
- * Ausgabe geht VOR der JSON-Zeile auf stdout: Sie ist bei einem Fehlschlag die Diagnose,
- * und die letzte Zeile bleibt JSON.
- *
- * Ein roter Lauf laesst keinen halbfertigen Worktree zurueck — genau aus dem entstand der
- * stille Fehlmesswert.
- */
-function installiereIn(pfad, repoRoot, configWurzel = repoRoot) {
-  const kommando = installKommando(configWurzel);
-  if (!kommando) return null;
-
-  // PATH-Aufloesung bewusst, wie bei den uebrigen Config-Kommandos (S4036, Issue #183).
-  const res = spawnSync(kommando, { cwd: pfad, encoding: "utf-8", shell: true });
-  const ausgabe = `${res.stdout || ""}${res.stderr || ""}`;
-  if (ausgabe.trim() !== "") process.stdout.write(ausgabe.endsWith("\n") ? ausgabe : `${ausgabe}\n`);
-  if (res.status === 0) return kommando;
-
-  worktreeEntfernen(pfad, repoRoot);
-  const code = res.status === null ? t("signal", { signal: res.signal }) : t("exitCode", { status: res.status });
-  throw abbruch(t("installRot", { kommando, code }));
 }
 
 /**
@@ -277,7 +248,7 @@ function aufRefZuruecksetzen(pfad, repoRoot) {
   }
 }
 
-function anlegen(repoRoot, cliArgs) {
+async function anlegen(repoRoot, cliArgs) {
   const praefix = flagWert(cliArgs, "--prefix") ?? "release";
   const ref = flagWert(cliArgs, "--ref") ?? "HEAD";
   const issueId = flagWert(cliArgs, "--issue");
@@ -293,7 +264,7 @@ function anlegen(repoRoot, cliArgs) {
   const aufgeraeumt = worktreesAufraeumen(repoRoot, praefix);
   const pfad = worktreeAnlegen({ repoRoot, issueId, stempel: stempel(), praefix, ref });
   if (unberuehrt) aufRefZuruecksetzen(pfad, repoRoot);
-  const installation = installiereIn(pfad, repoRoot, unberuehrt ? pfad : repoRoot);
+  const installation = await installiereIn(pfad, repoRoot, unberuehrt ? pfad : repoRoot);
   return { ok: true, pfad, ref, praefix, aufgeraeumt, installation, unberuehrt };
 }
 
@@ -404,7 +375,7 @@ const PO_ANLAUF = Object.freeze({
  * auf den die Veroeffentlichung zielt; Anlaeufe mit derselben Basis zaehlt kit/effort.mjs zu
  * einer Veroeffentlichung zusammen. Angehaengt, nie ersetzt: Die Datei ist Buchhaltung.
  */
-function anlaufFesthalten(repoRoot, cliArgs) {
+export async function anlaufFesthalten(repoRoot, cliArgs, umgebung = {}) {
   const werte = Object.keys(ANLAUF_WERTE).join("|");
   const basis = flagWert(cliArgs, "--base");
   const kennung = flagWert(cliArgs, "--commit");
@@ -419,7 +390,55 @@ function anlaufFesthalten(repoRoot, cliArgs) {
   const meldung = Object.hasOwn(PO_ANLAUF, ausgang)
     ? poMeldung({ ...PO_ANLAUF[ausgang], einzelheiten: [t("anlaufEinzelStand", { commit: kurz(kennung) }), grund].filter(Boolean).join("\n") })
     : null;
-  return { ok: true, datei: VEROEFFENTLICHUNGEN, zeitpunkt, basis, commit: kennung, ausgang, grund, meldung };
+  const ergebnis = { ok: true, datei: VEROEFFENTLICHUNGEN, zeitpunkt, basis, commit: kennung, ausgang, grund, meldung };
+  if (ausgang !== ANLAUF_WERTE.pushed) return ergebnis;
+  const hinweise = await messungNachVeroeffentlichung(repoRoot, { basis, commit: kennung, zeitpunkt }, umgebung);
+  return hinweise.length > 0 ? { ...ergebnis, hinweise } : ergebnis;
+}
+
+/**
+ * Schliesst nach `attempt --result pushed` die Messung der Befunddichte ab (Issue #2771, Plan #2755,
+ * E7, E9, E12): nur in Pro mit Build-Dienst (`pushPruefung.ort` `buildDienst`), ueber den Pro-Teil
+ * `card-check`. Das Buch wird nach E7 geleert, die Messung kommt in die Warteliste, danach geht die
+ * Warteliste an den Leitstand. Liefert die Hinweise fuer die Ausgabe und wirft nie: Der Anlauf ist
+ * schon festgehalten, und die Messung haelt nichts an. `umgebung` ersetzt `teil` und `tracker` fuer Tests.
+ */
+async function messungNachVeroeffentlichung(repoRoot, { basis, commit, zeitpunkt }, umgebung) {
+  try {
+    const teil = umgebung.teil === undefined ? await kartenpruefungLaden(repoRoot) : umgebung.teil;
+    if (!teil?.messungAbschliessen) return [];
+    const config = configMitPersoenlichem(repoRoot);
+    if (config?.pushPruefung?.ort !== "buildDienst") return [];
+    const karteHatCommit = await kartenZwischen(repoRoot);
+    teil.messungAbschliessen(repoRoot, { publishedAt: zeitpunkt, publishedCommit: commit, baseCommit: basis, kitVersion: KIT_VERSION, karteHatCommit });
+    const tracker = umgebung.tracker === undefined ? await trackerFuer(config) : umgebung.tracker;
+    return await teil.wartelisteSenden(repoRoot, tracker);
+  } catch (err) {
+    return [t("anlaufMessungGescheitert", { commit: kurz(commit), fehler: err?.message ?? String(err) })];
+  }
+}
+
+/** Der Tracker des Projekts, `null` ohne `issueTracker`. */
+async function trackerFuer(config) {
+  if (!config?.issueTracker) return null;
+  return (await import(new URL("./board/adapter.mjs", import.meta.url).href)).resolveTracker(config);
+}
+
+/**
+ * `karteHatCommit(karte, von, bis)` fuer die Messung (E5): Nennt ein Commit zwischen `von` und `bis`
+ * die Karte (`(Issue #N)` im Betreff oder `Refs #N`)? Die Antwort je Bereich wird einmal gelesen.
+ */
+async function kartenZwischen(repoRoot) {
+  const { kartenJeCommit } = await import(new URL("./night/integration.mjs", import.meta.url).href);
+  const bereiche = new Map();
+  return (karte, von, bis) => {
+    const schluessel = `${von}..${bis}`;
+    if (!bereiche.has(schluessel)) {
+      const commits = gitOk(repoRoot, ["rev-list", schluessel]).split("\n").filter(Boolean);
+      bereiche.set(schluessel, new Set([...kartenJeCommit(repoRoot, commits).values()].flat()));
+    }
+    return bereiche.get(schluessel).has(String(karte));
+  };
 }
 
 /**
@@ -473,10 +492,10 @@ function gitOk(repoRoot, args) {
 
 const commitDa = (repoRoot, commit) => Boolean(commit) && gitIm(repoRoot, ["cat-file", "-e", `${commit}^{commit}`]).status === 0;
 
-/** Holt `origin` mit Zeitlimit und ohne Rueckfrage an das Terminal (E5); Rueckgabe, ob es gelang. */
-function abrufVersuchen(repoRoot) {
+/** Holt `origin` mit Zeitlimit in der Umgebung `env` aus `netzVorbereiten` (E5); Rueckgabe, ob es gelang. */
+function abrufVersuchen(repoRoot, env) {
   return spawnSync("git", ["fetch", "-q", "--prune", "origin"], {
-    encoding: "utf-8", cwd: repoRoot, timeout: ABRUF_VERSUCH_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    encoding: "utf-8", cwd: repoRoot, timeout: ABRUF_VERSUCH_MS, env,
   }).status === 0;
 }
 
@@ -486,25 +505,83 @@ function abrufVersuchen(repoRoot) {
  */
 function abrufFahren(repoRoot, u) {
   if (u.abruf === "ohne") return {};
-  if (u.abruf === "versuch") return abrufVersuchen(repoRoot) ? {} : { gescheitert: true };
+  // Ein Hook oder Hilfsprogramm des Projekts laeuft im ausgenommenen Abruf nicht (Issue #2685, E9;
+  // Issue #2749): `versuch` gilt als gescheitert, `pflicht` nennt den Befund als Ursache wie die Sandbox.
+  const netz = netzVorbereiten(repoRoot);
+  if (u.abruf === "versuch") return !netz.befund && abrufVersuchen(repoRoot, netz.env) ? {} : { gescheitert: true };
   if (u.env.SANDBOX_RUNTIME === "1") return { ursache: t("psSandbox") };
-  const abruf = gitIm(repoRoot, ["fetch", "-q", "--prune", "origin"]);
+  if (netz.befund) return { ursache: netz.befund };
+  const abruf = spawnSync("git", ["fetch", "-q", "--prune", "origin"], { cwd: repoRoot, encoding: "utf-8", env: netz.env });
   return abruf.status === 0 ? {} : { ursache: t("psAbruf", { fehler: (abruf.stderr || "").trim().split("\n").at(-1) }) };
 }
 
 /**
  * Die Commits von `ref`, deren Patch `oben` nicht traegt (`git cherry <oben> <ref>` mit `+`), ohne
- * Release-Commits (E5): `[{ commit, betreff }]`.
+ * Release-Commits (E5) und ohne die Commits herausgenommener Karten unter `aus` (Issue #2701):
+ * `[{ commit, betreff }]`.
  */
-function fehlendePatches(repoRoot, teil, oben, ref) {
+function fehlendePatches(repoRoot, teil, oben, ref, aus = new Set()) {
   const fehlend = [];
   for (const zeile of gitOk(repoRoot, ["cherry", oben, ref]).split("\n")) {
     if (!zeile.startsWith("+")) continue;
     const commit = zeile.slice(1).trim();
+    if (aus.has(commit)) continue;
     const nachricht = gitOk(repoRoot, ["show", "-s", "--format=%B", commit]);
     if (!teil.istReleaseCommit(nachricht)) fehlend.push({ commit, betreff: nachricht.split(/\r?\n/)[0].trim() });
   }
   return fehlend;
+}
+
+/**
+ * Die Commits seit `basis` auf `mainBranch` und den fremden Pruefzweigen, die `publish-state`
+ * auslaesst, weil der Veroeffentlichungslauf ihre Karte herausgenommen hat (Issue #2701, Plan #2642,
+ * E7). Das Board wird nur beim Abruf `pflicht` gelesen, einmal; die Anzeige (`nurStatus`), ein
+ * anderer Abruf, ein Projekt ohne Board und ein Board, das nicht antwortet, nehmen die Liste
+ * `herausgenommen` der Statusdatei, die die Pruefung je Karte nach jedem Board-Abruf schreibt.
+ * Rueckgabe ein `Set` der Commits.
+ */
+async function ausgelasseneCommits({ repoRoot, config, teil, basis, mainBranch, u, status }) {
+  const ausStatus = () => {
+    try {
+      return (status ?? teil.statusLesen(repoRoot)).herausgenommen ?? [];
+    } catch {
+      return [];
+    }
+  };
+  const vomBoard = u.abruf === "pflicht" && !u.nurStatus;
+  // Ohne Board-Abruf und ohne Liste bleibt die Anzeige ohne weiteren git-Aufruf (Plan #2309, E5).
+  if (!vomBoard && ausStatus().length === 0) return new Set();
+  const refs = [mainBranch, ...teil.fremdeZweige(repoRoot, config?.pushPruefung?.zweig, teil.eigenerPruefzweig(config, u.rechner ? { rechner: u.rechner } : {}))];
+  const kandidaten = [...new Set(refs.flatMap((ref) => gitOk(repoRoot, ["rev-list", "--no-merges", `${basis}..${ref}`]).split("\n").filter(Boolean)))];
+  if (kandidaten.length === 0) return new Set();
+  const h = await import(new URL("./night/integration.mjs", import.meta.url).href);
+  let liste = null;
+  if (vomBoard) {
+    try {
+      const board = await u.tracker(config);
+      if (board) liste = await h.herausgenommenLesen(board, [...new Set([...h.kartenJeCommit(repoRoot, kandidaten).values()].flat())]);
+    } catch {
+      liste = null;
+    }
+  }
+  return h.herausgenommeneCommits(repoRoot, kandidaten, liste ?? ausStatus());
+}
+
+/**
+ * Die Commits unter `aus`, deren Patch der gepruefte Stand `commit` seit `basis` schon traegt (Issue #2814):
+ * Ein Stand, der vor dem Herausnehmen geprueft wurde, enthaelt die Karte noch und ist nicht zu
+ * veroeffentlichen. Verglichen wird ueber die Patch-Kennung, wie beim Herausnehmen (E7), denn die
+ * Zusammenfuehrung uebernimmt Commits per cherry-pick. Rueckgabe `[{ commit, betreff }]`.
+ */
+async function enthalteneAusgelassene({ repoRoot, commit, basis, aus }) {
+  if (!commit || aus.size === 0) return [];
+  const geprueft = gitOk(repoRoot, ["rev-list", "--no-merges", `${basis}..${commit}`]).split("\n").filter(Boolean);
+  if (geprueft.length === 0) return [];
+  const { patchKennungen } = await import(new URL("./night/integration.mjs", import.meta.url).href);
+  const kennungen = patchKennungen(repoRoot, [...geprueft, ...aus]);
+  const imStand = new Set(geprueft.map((c) => kennungen.get(c)).filter(Boolean));
+  return [...aus].filter((c) => geprueft.includes(c) || imStand.has(kennungen.get(c)))
+    .map((c) => ({ commit: c, betreff: gitOk(repoRoot, ["show", "-s", "--format=%s", c]) }));
 }
 
 const commitListe = (fehlend) => fehlend.map(({ commit, betreff }) => `${kurz(commit)} ${betreff}`).join("; ");
@@ -609,7 +686,7 @@ function pushSchritt({ commit, mainBranch, sicherheit, codeReview }) {
   const push = t("psSchrittGruen", { commit, haupt: mainBranch });
   const ohneSicherheit = !SICHERHEIT_FREI.includes(sicherheit?.ergebnis);
   const ohneReview = !CODE_REVIEW_FREI.includes(codeReview?.ergebnis);
-  const werte = { push, sicherheit: sicherheit?.ergebnis ?? t("psKeineSicherheit"), codeReview: codeReviewText(codeReview) };
+  const werte = { push, sicherheit: sicherheitText(sicherheit), codeReview: codeReviewText(codeReview) };
   if (ohneSicherheit && ohneReview) return t("psSchrittOhneBeide", werte);
   if (ohneReview) return t("psSchrittOhneCodeReview", werte);
   if (ohneSicherheit) return t("psSchrittOhneSicherheit", werte);
@@ -634,12 +711,25 @@ function naechsterSchritt({ ergebnis, commit, mainBranch, sicherheit, codeReview
 }
 
 // Die Sicherheitsurteile, mit denen ein gruener Stand ohne Ja des Menschen veroeffentlicht: gruen, oder
-// entfallen, weil die Strenge die Pruefung vor die Auslieferung legt (Issue #2534).
+// entfallen, weil die Strenge die Pruefung vor die Auslieferung legt (Issue #2534). `nicht-gelaufen`
+// nach einem Ausfall der Pruefung gehoert nicht dazu (Issue #2731, Plan #2727 E8).
 const SICHERHEIT_FREI = Object.freeze(["gruen", "entfallen"]);
 
+/** Das Ergebnis von `publish-state` zum Code-Review: Es laeuft erst unmittelbar vor dem Push (Plan #2837 E11). */
+const CODE_REVIEW_VOR_PUSH = "vor-push";
+
 // Die Ergebnisse des Code-Reviews, mit denen ein gruener Stand ohne Ja des Menschen veroeffentlicht:
-// gruen, oder entfallen, weil die Strenge es ausschaltet (Issue #2541, Plan #2533 E8, E10).
-const CODE_REVIEW_FREI = Object.freeze(["gruen", "entfallen"]);
+// gruen, oder entfallen, weil die Strenge es ausschaltet (Issue #2541, Plan #2533 E8, E10); wie bei
+// der Sicherheitspruefung nicht `nicht-gelaufen` (Issue #2731). `vor-push` meldet `publish-state`:
+// Das Code-Review laeuft erst in `code-review-run`, und die Frage stellt allein der Schritt danach
+// (Issue #2844, Plan #2837 E11).
+const CODE_REVIEW_FREI = Object.freeze(["gruen", "entfallen", CODE_REVIEW_VOR_PUSH]);
+
+/** Das Sicherheitsurteil fuer den naechsten Schritt; `nicht-gelaufen` als „nicht gelaufen, Grund: Ausfall“ (Issue #2731). */
+function sicherheitText(sicherheit) {
+  if (sicherheit?.ergebnis === "nicht-gelaufen") return t("psNichtGelaufen");
+  return sicherheit?.ergebnis ?? t("psKeineSicherheit");
+}
 
 // Die Stufen eines Funds in der Zaehlung je Lauf (Plan #2533 E9), wie in kit/night/codereview.mjs.
 const FUND_STUFEN = Object.freeze(["KRITISCH", "WICHTIG", "HINWEIS"]);
@@ -651,26 +741,30 @@ function kritischeFunde(cr) {
     .map((b) => (b.fundstelle ? `${b.kennung} (${b.fundstelle})` : b.kennung));
 }
 
-/** Das Ergebnis des Code-Reviews fuer den naechsten Schritt: Ergebnis mit Fund oder Grund. */
+/** Das Ergebnis des Code-Reviews fuer den naechsten Schritt: Ergebnis mit Fund oder Grund; `nicht-gelaufen` wie bei der Sicherheitspruefung. */
 function codeReviewText(codeReview) {
   if (!codeReview?.ergebnis) return t("psKeinCodeReview");
+  if (codeReview.ergebnis === "nicht-gelaufen") return t("psNichtGelaufen");
   const was = codeReview.ergebnis === "rot" ? codeReview.kritisch?.join("; ") : codeReview.grund;
   return was ? `${codeReview.ergebnis}: ${was}` : codeReview.ergebnis;
 }
 
 /**
  * Die Laeufe des Code-Reviews seit dem letzten Veroeffentlichen (Plan #2533 E9): die Eintraege in
- * `codeReviewLaeufe`, deren `basis` der heutige `origin/<mainBranch>` ist. Ein entfallener Lauf ist
- * keiner und zaehlt nur unter `entfallen`.
+ * `codeReviewLaeufe`, deren `basis` der heutige `origin/<mainBranch>` ist; mit `anlauf` nur die
+ * dieses Anlaufs (Issue #2843). Ein entfallener Lauf ist keiner und zaehlt nur unter `entfallen`.
  */
-function codeReviewLaeufe(status, basisCommit) {
-  const alle = (Array.isArray(status.codeReviewLaeufe) ? status.codeReviewLaeufe : []).filter((l) => basisCommit && l?.basis === basisCommit);
+function codeReviewLaeufe(status, basisCommit, anlauf = null) {
+  const alle = (Array.isArray(status.codeReviewLaeufe) ? status.codeReviewLaeufe : [])
+    .filter((l) => basisCommit && l?.basis === basisCommit && (anlauf === null || l.anlauf === anlauf));
   const gelaufen = alle.filter((l) => l.ergebnis !== "entfallen");
   const summe = (feld) => gelaufen.reduce((n, l) => n + (Number.isFinite(l[feld]) ? l[feld] : 0), 0);
   return {
     anzahl: gelaufen.length,
-    je: gelaufen.map((l) => ({ commit: l.commit ?? null, pruefer: l.pruefer ?? null, autoren: l.autoren ?? [], funde: l.funde ?? {}, ergebnis: l.ergebnis ?? null })),
+    je: gelaufen.map((l) => ({ commit: l.commit ?? null, pruefer: prueferFuerBoard(l.pruefer), autoren: l.autoren ?? [], funde: l.funde ?? {}, ergebnis: l.ergebnis ?? null })),
     funde: Object.fromEntries(FUND_STUFEN.map((stufe) => [stufe, gelaufen.reduce((n, l) => n + (l.funde?.[stufe] ?? 0), 0)])),
+    // Die Funde der Auftragstreue je Stufe, getrennt von denen des Code-Reviews (Issue #2588).
+    treueFunde: Object.fromEntries(FUND_STUFEN.map((stufe) => [stufe, gelaufen.reduce((n, l) => n + (l.auftragstreue?.funde?.[stufe] ?? 0), 0)])),
     dauerMs: summe("dauerMs"),
     kostenUsd: Math.round(summe("kostenUsd") * 100) / 100,
     kostenNichtGemessen: gelaufen.filter((l) => typeof l.kostenUsd !== "number").length,
@@ -681,8 +775,15 @@ function codeReviewLaeufe(status, basisCommit) {
 /** Ein Text mit Zahl: `eins` fuer genau eins, sonst `mehr` mit `{n}`. */
 const mitZahl = (n, eins, mehr) => (n === 1 ? t(eins) : t(mehr, { n }));
 
-/** Die Zeile des Berichts zum Veroeffentlichen (Plan #2533 E9; Fachplan #2329, Kriterien 5 und 9). */
+/** Die Funde der Auftragstreue in der Zeile, ohne Funde leer, damit die Zeile wie heute lautet (Issue #2588). */
+function treueTeil(funde) {
+  if (!FUND_STUFEN.some((stufe) => funde[stufe] > 0)) return "";
+  return t("crTreue", { kritisch: funde.KRITISCH, wichtig: funde.WICHTIG, hinweis: funde.HINWEIS });
+}
+
+/** Die Zeile des Berichts zum Veroeffentlichen (Plan #2533 E9; Fachplan #2329, Kriterien 5 und 9; Issue #2588). */
 function codeReviewZeile(cr, laeufe) {
+  if (cr.ergebnis === CODE_REVIEW_VOR_PUSH) return t("crZeileVorPush");
   if (laeufe.anzahl === 0) return cr.ergebnis === "entfallen" ? t("crZeileEntfallen", { grund: cr.grund }) : t("crZeileKeiner");
   const n = laeufe.kostenNichtGemessen;
   const kosten = [
@@ -692,32 +793,39 @@ function codeReviewZeile(cr, laeufe) {
   return t("crZeile", {
     anzahl: mitZahl(laeufe.anzahl, "crLaufEins", "crLaeufe"),
     je: laeufe.je.map((l) => t("crJe", { pruefer: l.pruefer ?? "?", autoren: l.autoren.join(", ") || "?" })).join("; "),
-    kritisch: laeufe.funde.KRITISCH, wichtig: laeufe.funde.WICHTIG, hinweis: laeufe.funde.HINWEIS,
+    kritisch: laeufe.funde.KRITISCH, wichtig: laeufe.funde.WICHTIG, hinweis: laeufe.funde.HINWEIS, treue: treueTeil(laeufe.treueFunde),
     sekunden: Math.round(laeufe.dauerMs / 1000), kosten,
   });
 }
 
 /**
- * Das Feld `codeReview` von `publish-state` und `code-review-state` (Issue #2541, Plan #2533 E9, E10,
+ * Das Feld `codeReview` von `publish-state` und `code-review-run` (Issue #2541, Plan #2533 E9, E10,
  * E13): das Ergebnis fuer `commit` nur, wenn das der Statusdatei diesem Commit gilt, wie bei der
  * Sicherheitspruefung; `entfallen`, solange die Strenge das Code-Review ausschaltet, sonst nie. Dazu
- * die Funde KRITISCH, die Laeufe seit dem letzten Veroeffentlichen und die Zeile des Berichts.
+ * die Funde KRITISCH, die Laeufe seit dem letzten Veroeffentlichen — mit `anlauf` nur die dieses
+ * Anlaufs (Issue #2843) — und die Zeile des Berichts.
  */
-export function codeReviewFeld({ status, commit, config, basisCommit }) {
+export function codeReviewFeld({ status, commit, config, basisCommit, anlauf = null, vorPush = false }) {
   const s = status.codeReview?.commit === commit ? status.codeReview : null;
   const vorgaben = strengeVorgaben(config ?? {});
   const entfaellt = vorgaben.codeReview === "aus";
   const gilt = s && (s.ergebnis !== "entfallen" || entfaellt);
   let cr = { ergebnis: null, commit, grund: t("psKeinCodeReview"), befunde: [], pruefer: null };
   if (gilt) {
-    cr = { ergebnis: s.ergebnis, commit, grund: s.grund ?? null, befunde: s.befunde ?? [], pruefer: s.pruefer ?? null, ...(s.strenge ? { strenge: s.strenge } : {}) };
+    cr = {
+      ergebnis: s.ergebnis, commit, grund: s.grund ?? null, befunde: s.befunde ?? [], pruefer: prueferFuerBoard(s.pruefer), ...(s.strenge ? { strenge: s.strenge } : {}),
+      // Die Eintraege fuer die Sammelmeldung statt einer Frage (Issue #2894, Plan #2858 E10).
+      ...(Array.isArray(s.gemeldet) && s.gemeldet.length > 0 ? { gemeldet: s.gemeldet } : {}),
+    };
   } else if (entfaellt) {
     // Schaltet die Strenge das Code-Review aus, laeuft keines, auch ohne Eintrag fuer diesen Commit (E8).
     cr = { ...cr, ergebnis: "entfallen", strenge: vorgaben.strenge };
   }
   if (cr.ergebnis === "entfallen") cr.grund = t("crEntfallen", { strenge: cr.strenge ?? "?" });
-  cr.kritisch = gilt ? kritischeFunde(s) : [];
-  cr.laeufe = codeReviewLaeufe(status, basisCommit);
+  // In `publish-state` laeuft das Code-Review erst danach; ein Ergebnis aus der Statusdatei zaehlt nicht (Plan #2837 E11).
+  else if (vorPush) cr = { ergebnis: CODE_REVIEW_VOR_PUSH, commit, grund: t("crVorPush"), befunde: [], pruefer: null };
+  cr.kritisch = gilt && !vorPush ? kritischeFunde(s) : [];
+  cr.laeufe = codeReviewLaeufe(status, basisCommit, anlauf);
   cr.zeile = codeReviewZeile(cr, cr.laeufe);
   return cr;
 }
@@ -755,14 +863,18 @@ function wortAusgang({ sicherheit, codeReview }) {
  * Reparatur, wie in der Pruefung je Karte; ein Rot allein durch das Code-Review entscheidet der
  * Mensch wie einen gruenen Stand ohne gruenes Code-Review, auch nach drei Nachpruefungen (E10).
  */
-function poAusgang({ ergebnis, handgriff, reparatur, reparaturAngehalten, sicherheit, codeReview, nurCodeReview }) {
+function poAusgang({ ergebnis, handgriff, reparatur, reparaturAngehalten, reparaturMensch, sicherheit, codeReview, nurCodeReview }) {
   if (ergebnis === "gruen" || (nurCodeReview && !handgriff)) return wortAusgang({ sicherheit, codeReview });
   if (ergebnis === "nicht-lesbar") return { satz: "poNichtLesbar", aussage: SUPPORT, handlung: "poNichtLesbarHandlung" };
   if (ergebnis !== "rot" && !Object.hasOwn(PO_ERGEBNIS, ergebnis)) return null;
   if (handgriff) return { satz: "poUmgebung", aussage: SUPPORT };
   if (ergebnis !== "rot") return { satz: PO_ERGEBNIS[ergebnis], aussage: SUPPORT };
   if (!reparatur?.length) return { satz: "poRotOhne", aussage: SUPPORT };
-  return reparaturAngehalten ? { satz: "poRotAngehalten", aussage: SUPPORT } : { satz: "poRotSelbst", aussage: "poKitVersuchtSelbst" };
+  if (!reparaturAngehalten) return { satz: "poRotSelbst", aussage: "poKitVersuchtSelbst" };
+  // An [Human]-Karten uebergeben, hebt kein Neustart den Halt auf: Die Handlung nennt die Karten (Issue #2796).
+  if (reparaturMensch?.length) return { satz: "poRotAngehalten", aussage: SUPPORT, handlung: "poRotMenschHandlung", werte: { karten: reparaturMensch.map((k) => `#${k}`).join(", ") } };
+  // Angehalten ist der Neustart der Pruefung die Handlung, nicht der Support (Issue #2783).
+  return { satz: "poRotAngehalten", aussage: SUPPORT, handlung: "poRotAngehaltenHandlung" };
 }
 
 /** Die Meldung fuer den PO zu einem Stand; darunter Ursache, die roten Jobs mit Adresse und der naechste Schritt. */
@@ -775,15 +887,21 @@ function standMeldung(stand) {
   return poMeldung({ ...ausgang, einzelheiten: [stand.ursache, ...jobs, stand.naechsterSchritt].filter(Boolean).join("\n") });
 }
 
+/** Reparatur, ihr Halt und die [Human]-Karten der Pruefung, nur bei einem Rot (Issue #2783, #2796). */
+function reparaturFelder(ergebnis, pruefung) {
+  if (ergebnis !== "rot") return { reparatur: null, reparaturAngehalten: null, reparaturMensch: null };
+  return { reparatur: pruefung.reparatur, reparaturAngehalten: pruefung.reparaturAngehalten, reparaturMensch: pruefung.reparaturMensch ?? null };
+}
+
 /**
  * Beurteilt den geprueften Commit, der alle lokalen Commits schon enthaelt (E12): Konflikt, ein
  * Stand, der nie uebertragen wurde, fehlende fremde Koepfe, kein Fast-Forward, sonst das Urteil des
  * Build-Diensts. Rueckgabe `[ergebnis, felder]`.
  */
-async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, commit, fremde, basis, mainBranch, u }) {
+async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, commit, fremde, basis, mainBranch, u, aus }) {
   const pruefung = status.pruefung;
   const sicherheit = sicherheitFuer(status, commit, config);
-  const codeReview = codeReviewFeld({ status, commit, config, basisCommit: gitOk(repoRoot, ["rev-parse", basis]) });
+  const codeReview = codeReviewFeld({ status, commit, config, basisCommit: gitOk(repoRoot, ["rev-parse", basis]), vorPush: true });
   const kopf = { commit, karten: pruefung.karten ?? [], adresse: pruefung.adresse ?? null, sicherheit, codeReview, handgriff: pruefung.handgriff ?? null };
   if (pruefung.ergebnis === "konflikt" || pruefung.konflikt?.length) {
     const konflikte = (pruefung.konflikt ?? []).map(({ zweig, commit, dateien }) => {
@@ -797,11 +915,13 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
     const { ergebnis, ursache } = urteilLokal({ repoRoot, teil, pruefung, u });
     return [ergebnis, { ...kopf, ursache }];
   }
+  // Ein Ausfall vor dem Urteil (Issue #2731, Plan #2727 E8): nicht geprueft, auch wenn der Build-Dienst inzwischen urteilt.
+  if (pruefung.ergebnis === "nicht-geprueft" && pruefung.ausfall) return ["nicht-geprueft", { ...kopf, ursache: pruefung.ursache ?? t("psKeinePruefung") }];
   if (pruefung.ergebnis === "nicht-geprueft" && !pruefung.gepusht) {
     return ["nicht-geprueft", { ...kopf, ursache: pruefung.ursache ?? t("psKeinePruefung") }];
   }
   for (const ref of fremde) {
-    const fehlt = fehlendePatches(repoRoot, teil, commit, ref);
+    const fehlt = fehlendePatches(repoRoot, teil, commit, ref, aus);
     if (fehlt.length > 0) return ["unvollstaendig", { ...kopf, ursache: t("psFremdFehlt", { commit: kurz(commit), zweig: ref, commits: commitListe(fehlt) }) }];
   }
   if (gitIm(repoRoot, ["merge-base", "--is-ancestor", basis, commit]).status !== 0) {
@@ -813,8 +933,7 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
   return [urteil.ergebnis, {
     ...kopf, jobs: urteil.jobs, adresse: urteil.adresse ?? kopf.adresse, ursache: urteil.ursache,
     handgriff: urteil.ergebnis === "nicht-lesbar" ? null : kopf.handgriff,
-    reparatur: urteil.ergebnis === "rot" ? pruefung.reparatur : null,
-    reparaturAngehalten: urteil.ergebnis === "rot" ? pruefung.reparaturAngehalten : null,
+    ...reparaturFelder(urteil.ergebnis, pruefung),
     nurCodeReview: urteil.ergebnis === "rot" && urteil.rot?.length === 1 && urteil.rot[0] === teil.CODE_REVIEW_PRUEFUNG,
   }];
 }
@@ -848,12 +967,16 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
  * `grund: "ohne-karte"`, sonst ist `grund` `null`. `abbruch` ist der Abbruchstand aus der
  * Statusdatei, unveraendert, `null` ohne ihn (E11).
  *
+ * Commits herausgenommener Karten (Issue #2701, Plan #2642, E7) fehlen nicht: `ausgelasseneCommits`
+ * liest sie beim Abruf `pflicht` am Board, sonst aus der Statusdatei.
+ *
  * `teil` ist der Pro-Teil `card-check`, `kit` der Runner fuer den Kit-Stand (oder `null`);
- * `umgebung` ersetzt ausserdem Code-Host, Uhr, Lebenspruefung, Rechner und Umgebungsvariablen fuer Tests.
+ * `umgebung` ersetzt ausserdem Code-Host, Board (`tracker`), Uhr, Lebenspruefung, Rechner und Umgebungsvariablen fuer Tests.
  */
 export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = null, umgebung = {} }) {
   const u = {
     codeHost: async (cfg) => (await import(new URL("./board/adapter.mjs", import.meta.url).href)).resolveCodeHost(cfg),
+    tracker: async (cfg) => (cfg?.issueTracker ? (await import(new URL("./board/adapter.mjs", import.meta.url).href)).resolveTracker(cfg) : null),
     jetzt: Date.now, lebt: undefined, rechner: undefined, env: process.env, abruf: "pflicht", nurStatus: false, ...umgebung,
   };
   const mainBranch = config?.mainBranch || "main";
@@ -875,6 +998,7 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
     stand.meldung = standMeldung(stand);
     delete stand.reparatur;
     delete stand.reparaturAngehalten;
+    delete stand.reparaturMensch;
     delete stand.nurCodeReview;
     return stand;
   };
@@ -884,9 +1008,11 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
   if (abruf.ursache) return melden("nicht-lesbar", { ursache: abruf.ursache });
   if (gitIm(repoRoot, ["rev-parse", "--verify", "-q", basis]).status !== 0) return melden("nicht-geprueft", { ursache: t("psBasisFehlt", { haupt: mainBranch }) });
 
+  // Herausgenommene Karten fehlen nicht (Issue #2701, E7).
+  const aus = await ausgelasseneCommits({ repoRoot, config, teil, basis, mainBranch, u, status: anzeige.status });
   const fremde = teil.fremdeZweige(repoRoot, config?.pushPruefung?.zweig, zweig)
-    .filter((ref) => fehlendePatches(repoRoot, teil, basis, ref).length > 0);
-  const eigeneOffen = fehlendePatches(repoRoot, teil, basis, mainBranch);
+    .filter((ref) => fehlendePatches(repoRoot, teil, basis, ref, aus).length > 0);
+  const eigeneOffen = fehlendePatches(repoRoot, teil, basis, mainBranch, aus);
   const { karten, ohneKarte } = teil.buendelErmitteln(repoRoot, { basis, commit: mainBranch });
   const juengster = eigeneOffen.at(-1)?.commit;
   offen = {
@@ -899,17 +1025,22 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
   abbruch = status.abbruch ?? null;
   const pruefung = status.pruefung ?? null;
   const commit = commitDa(repoRoot, pruefung?.commit) ? pruefung.commit : null;
-  const eigeneFehlen = commit ? fehlendePatches(repoRoot, teil, commit, mainBranch) : eigeneOffen;
+  const eigeneFehlen = commit ? fehlendePatches(repoRoot, teil, commit, mainBranch, aus) : eigeneOffen;
   offen.ungeprueft = eigeneFehlen.length;
-  const { ohneKarte: ungeprueftOhneKarte, grund } = ungeprueftOhneKarteErmitteln({ repoRoot, teil, commit, eigeneFehlen, fremde, basis });
+  const { ohneKarte: ungeprueftOhneKarte, grund } = ungeprueftOhneKarteErmitteln({ repoRoot, teil, commit, eigeneFehlen, fremde, basis, aus });
   offen.ungeprueftOhneKarte = ungeprueftOhneKarte;
-  if (eigeneFehlen.length > 0) {
+  const neuPruefen = (commits, felder) => {
     const lauf = teil.pruefungLaeuft(repoRoot, { lebt: u.lebt });
-    if (lauf.laeuft) return melden("laeuft", { commit, karten, ursache: t("psNachlauf", { pid: lauf.pid, commits: commitListe(eigeneFehlen) }) });
-    return melden("nicht-geprueft", { commit, karten, grund, ursache: t("psUngeprueft", { commits: commitListe(eigeneFehlen) }) });
-  }
+    if (lauf.laeuft) return melden("laeuft", { commit, karten, ursache: t("psNachlauf", { pid: lauf.pid, commits: commitListe(commits) }) });
+    return melden("nicht-geprueft", { commit, karten, ...felder });
+  };
+  if (eigeneFehlen.length > 0) return neuPruefen(eigeneFehlen, { grund, ursache: t("psUngeprueft", { commits: commitListe(eigeneFehlen) }) });
 
-  const [ergebnis, felder] = await geprueftenCommitBeurteilen({ repoRoot, config, teil, status, commit, fremde, basis, mainBranch, u });
+  // Traegt der gepruefte Stand einen inzwischen herausgenommenen Patch, gilt er nicht mehr (Issue #2814).
+  const enthalten = await enthalteneAusgelassene({ repoRoot, commit, basis, aus });
+  if (enthalten.length > 0) return neuPruefen(enthalten, { ursache: t("psHerausgenommenEnthalten", { commit: kurz(commit), commits: commitListe(enthalten) }) });
+
+  const [ergebnis, felder] = await geprueftenCommitBeurteilen({ repoRoot, config, teil, status, commit, fremde, basis, mainBranch, u, aus });
   return melden(ergebnis, GRUND_ERGEBNISSE.includes(ergebnis) ? { ...felder, grund } : felder);
 }
 
@@ -921,13 +1052,13 @@ const GRUND_ERGEBNISSE = Object.freeze(["nicht-geprueft", "unvollstaendig"]);
  * `basis`, jeweils was der gepruefte `commit` nicht enthaelt (ohne ihn: was `basis` nicht enthaelt).
  * `grund` ist `"ohne-karte"`, wenn es ungepruefte Commits gibt und keiner eine Karte nennt.
  */
-function ungeprueftOhneKarteErmitteln({ repoRoot, teil, commit, eigeneFehlen, fremde, basis }) {
+function ungeprueftOhneKarteErmitteln({ repoRoot, teil, commit, eigeneFehlen, fremde, basis, aus }) {
   const oben = commit ?? basis;
   const alle = new Map();
   for (const c of [
     ...eigeneFehlen,
-    ...fremde.flatMap((ref) => fehlendePatches(repoRoot, teil, oben, ref)),
-    ...(commit ? fehlendePatches(repoRoot, teil, commit, basis) : []),
+    ...fremde.flatMap((ref) => fehlendePatches(repoRoot, teil, oben, ref, aus)),
+    ...(commit ? fehlendePatches(repoRoot, teil, commit, basis, aus) : []),
   ]) if (!alle.has(c.commit)) alle.set(c.commit, c);
   const ohneKarte = [...alle.values()].filter(({ betreff }) => teil.karteAusBetreff(betreff) === null);
   return { ohneKarte, grund: alle.size > 0 && ohneKarte.length === alle.size ? "ohne-karte" : null };
@@ -938,7 +1069,11 @@ function ungeprueftOhneKarteErmitteln({ repoRoot, teil, commit, eigeneFehlen, fr
  * In Community gibt es keinen geprueften Stand (`ergebnis: null`), und `push main` prueft selbst.
  * Den Kit-Stand nennt das Kommando zusaetzlich als Zeile vor der JSON-Zeile (E16).
  */
-async function veroeffentlichungsStandAufruf(repoRoot) {
+async function veroeffentlichungsStandAufruf(repoRoot, cliArgs = []) {
+  // `--no-fetch` (Issue #2686, Plan #2579, E9): Nach einem Hook des Projekts hat der Skill `origin`
+  // mit git in der Sandbox geholt; der Stand wird dann ohne eigenen Abruf gelesen.
+  if (cliArgs.some((a) => a !== "--no-fetch")) throw new Error(t("publishStateForm"));
+  const umgebung = cliArgs.includes("--no-fetch") ? { abruf: "ohne" } : {};
   const teil = await kartenpruefungLaden(repoRoot);
   if (!teil) {
     return {
@@ -947,27 +1082,275 @@ async function veroeffentlichungsStandAufruf(repoRoot) {
     };
   }
   const runner = await runnerLaden();
-  const stand = await veroeffentlichungsStand({ repoRoot, config: configVonPlatte(repoRoot) ?? {}, teil, kit: runner });
+  const stand = await veroeffentlichungsStand({ repoRoot, config: configMitPersoenlichem(repoRoot), teil, kit: runner, umgebung });
   if (stand.kitStand?.zeile) process.stdout.write(`${stand.kitStand.zeile}\n`);
   return stand;
 }
 
+// --- Das Code-Review vor dem Push (Issue #2843, Plan #2837 E2, E3, E13) ---
+
+/** Die Ablage von `code-review-run`; SYNC: CODE_REVIEW_DATEI in kit/night/codereview.mjs. */
+const CODE_REVIEW_ABLAGE = [".claude", "code-review.json"];
+
+/** `push main` samt Code-Review dauert hoechstens so lange (Fachplan #2834, Kriterium 12; #2142). */
+const PUSH_MAIN_FRIST_MS = 10 * 60_000;
+
+/** Die Reserve fuer Push und Folgeschritte, die das Code-Review in `push main` nicht verbraucht (E3). */
+const PUSH_RESERVE_MS = 60_000;
+
+/** Die eigene Frist des Code-Reviews auf dem vollen Weg (E3). */
+const VOLLER_WEG_FRIST_MS = 10 * 60_000;
+
+/** Der Inhalt der Ablage; fehlt sie oder ist sie unlesbar, ein leeres Objekt. */
+function codeReviewAblageLesen(pfad) {
+  try {
+    const daten = JSON.parse(readFileSync(pfad, "utf-8"));
+    return daten && typeof daten === "object" && !Array.isArray(daten) ? daten : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Setzt `anlauf` in der Ablage, die uebrigen Felder bleiben; ueber eine Zwischendatei geschrieben. */
+function anlaufSchreiben(pfad, anlauf) {
+  const neu = { ...codeReviewAblageLesen(pfad), anlauf };
+  mkdirSync(dirname(pfad), { recursive: true });
+  const zwischen = `${pfad}.${process.pid}.tmp`;
+  writeFileSync(zwischen, `${JSON.stringify(neu, null, 2)}\n`, "utf-8");
+  renameSync(zwischen, pfad);
+}
+
 /**
- * Der Aufruf `code-review-state --commit <sha>` (Issue #2541, Plan #2533 E13): das Feld `codeReview`
- * wie in `publish-state` fuer den Stand, den der volle Weg von `push main` veroeffentlicht (Pro ohne
- * Build-Dienst, `/push-main full`). Liest nur die Statusdatei und `origin/<mainBranch>`, ohne Abruf.
- * In Community `codeReview: null`.
+ * Der Anlauf dieses Aufrufs (E13): Ein Anlauf ist ein `code delivery begin` von `push main`; seine
+ * Kennung ist die der Freigabe. Traegt die Ablage schon einen Anlauf mit dieser Kennung, ist das ein
+ * weiterer Versuch desselben Anlaufs, mit dessen Beginn und Kosten; sonst beginnt ein neuer. Ohne
+ * Freigabe ist jeder Aufruf ein eigener Anlauf.
  */
-async function codeReviewStandAufruf(repoRoot, cliArgs) {
+function anlaufBestimmen({ vorher, versuch, jetzt }) {
+  const beginn = new Date(jetzt).toISOString();
+  const kennung = versuch?.versuch ?? `${beginn}-code-review`;
+  if (vorher?.kennung === kennung) return { ...vorher };
+  return { kennung, beginn, frist: null, kosten: 0, versuche: 0 };
+}
+
+/**
+ * Das Ende der Frist in Millisekunden (E3): mit `voll` 10 Minuten ab dem Beginn des Anlaufs; sonst
+ * 10 Minuten nach dem Zeitpunkt aus `code delivery begin`, abzueglich einer Minute fuer Push und
+ * Folgeschritte. Ohne lesbare Freigabe gilt der Beginn des Anlaufs als Beginn von `push main`.
+ */
+function fristEnde({ anlauf, versuch, voll }) {
+  if (voll) return Date.parse(anlauf.beginn) + VOLLER_WEG_FRIST_MS;
+  const begonnen = Date.parse(versuch?.zeitpunkt ?? "");
+  const bezug = Number.isNaN(begonnen) ? Date.parse(anlauf.beginn) : begonnen;
+  return bezug + PUSH_MAIN_FRIST_MS - PUSH_RESERVE_MS;
+}
+
+/** Board, Pruefer und Uhr des Code-Reviews; fuer Tests ersetzbar. */
+async function codeReviewUmgebung(teil, umgebung) {
+  return {
+    tracker: async (cfg) => (await import(new URL("./board/adapter.mjs", import.meta.url).href)).resolveTracker(cfg),
+    issueReview: teil?.issueReviewStarten,
+    sicherheitMaxZeichen: teil?.SICHERHEIT_MAX_ZEICHEN,
+    jetzt: Date.now,
+    melden: (zeile) => process.stderr.write(`${zeile}\n`),
+    ...umgebung,
+  };
+}
+
+/**
+ * Das Code-Review vor dem Push (Issue #2843, Plan #2837 E2, E3, E13): `codeReviewPruefen` auf
+ * `commit` ab dem Commit von `origin/<mainBranch>`, mit der Frist nach E3 und dem Kostenzaehler des
+ * Anlaufs gegen `night.chain.costUsd`. Ablage `.claude/code-review.json` mit `codeReview`, `anlauf`
+ * (`kennung`, `beginn`, `frist` als Zeitpunkt, `kosten`, `versuche`) und `laeufe`, jeder Eintrag mit
+ * der Kennung seines Anlaufs. Rueckgabe `{ ok, codeReview, anlauf }`; `codeReview` wie in
+ * `publish-state`, seine Laeufe nur die dieses Anlaufs.
+ */
+export async function codeReviewAnlauf({ repoRoot, config, commit, voll = false, mitJa = false, umgebung = {} }) {
+  const u = await codeReviewUmgebung(null, umgebung);
+  // Ein Pro-Teil: Fehlt er, gibt es kein Code-Review, wie in Community (test/kit-ohne-pro-importe.test.mjs).
+  const pro = await import(new URL("./night/codereview.mjs", import.meta.url).href).catch(() => null);
+  if (!pro) return { ok: true, codeReview: null };
+  const { codeReviewPruefen } = pro;
+  const mainBranch = config?.mainBranch || "main";
+  const basis = gitIm(repoRoot, ["rev-parse", "--verify", "-q", `origin/${mainBranch}^{commit}`]);
+  if (basis.status !== 0) throw new Error(t("crBasisFehlt", { haupt: mainBranch }));
+  const basisCommit = basis.stdout.trim();
+  const pfad = join(repoRoot, ...CODE_REVIEW_ABLAGE);
+  if (mitJa) return mitJaVermerken({ repoRoot, config, commit, basisCommit, pfad, u });
+  const versuch = versuchLesen(repoRoot);
+  const anlauf = anlaufBestimmen({ vorher: codeReviewAblageLesen(pfad).anlauf, versuch: versuch?.stage === "push" ? versuch : null, jetzt: u.jetzt() });
+  const ende = fristEnde({ anlauf, versuch: versuch?.stage === "push" ? versuch : null, voll });
+  anlauf.frist = new Date(ende).toISOString();
+  anlauf.versuche += 1;
+  anlaufSchreiben(pfad, anlauf);
+  const ergebnis = await codeReviewPruefen({
+    repoRoot, config, stand: { commit, basis: basisCommit }, melden: u.melden, u,
+    fristMs: ende - u.jetzt(), kosten: { verbraucht: anlauf.kosten }, ablage: CODE_REVIEW_ABLAGE.join("/"),
+    laufFeld: "laeufe", laufZusatz: { anlauf: anlauf.kennung },
+  });
+  anlauf.kosten = Math.round((ergebnis.kosten?.verbraucht ?? anlauf.kosten) * 1e6) / 1e6;
+  anlaufSchreiben(pfad, anlauf);
+  const ablage = codeReviewAblageLesen(pfad);
+  const status = { codeReview: ablage.codeReview, codeReviewLaeufe: ablage.laeufe };
+  const codeReview = codeReviewFeld({ status, commit, config, basisCommit, anlauf: anlauf.kennung });
+  const kommentar = await anKartenMelden({ repoRoot, config, commit, basisCommit, ablage, codeReview, u });
+  return { ok: true, codeReview, anlauf, ...kommentar, ...gemeldetSchreiben({ repoRoot, codeReview, u }) };
+}
+
+/**
+ * Schreibt die Eintraege `codeReview.gemeldet` in die Sammelmeldung des Laufs, ueber
+ * `node .claude/kit/board.mjs notice add --file <json>` (Issue #2894, Plan #2858 E10): Ein Fund
+ * KRITISCH, der nicht die Sicherheit betrifft, und ein Ausfall fragen nicht, sie werden gemeldet.
+ * Ein Fehler dabei haelt nichts an und wird gemeldet. `u.notieren` ersetzt den Aufruf in Tests.
+ * Rueckgabe `{ gemeldet }` mit der Zahl der geschriebenen Eintraege, ohne Eintraege `{}`.
+ */
+function gemeldetSchreiben({ repoRoot, codeReview, u }) {
+  const eintraege = Array.isArray(codeReview?.gemeldet) ? codeReview.gemeldet : [];
+  if (eintraege.length === 0) return {};
+  const notieren = u.notieren ?? ((liste) => noticeAdd(repoRoot, liste));
+  let r;
+  try {
+    r = notieren(eintraege);
+  } catch (err) {
+    r = { ok: false, zeile: ersteZeileVon(err.message) };
+  }
+  if (r?.ok) return { gemeldet: eintraege.length };
+  u.melden(t("crNoticeFehler", { n: eintraege.length, fehler: r?.zeile || "?" }));
+  return { gemeldet: 0 };
+}
+
+/** `board.mjs notice add` mit den Eintraegen in einer Datei ausserhalb des Projekts; Rueckgabe wie `kitKommando`. */
+function noticeAdd(repoRoot, eintraege) {
+  const ordner = mkdtempSync(join(tmpdir(), "kit-code-review-"));
+  try {
+    const datei = join(ordner, "eintraege.json");
+    writeFileSync(datei, `${JSON.stringify(eintraege, null, 2)}\n`, "utf-8");
+    return kitKommando(repoRoot, "board.mjs", ["notice", "add", "--file", datei]);
+  } finally {
+    rmSync(ordner, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Der Vermerk nach einem Veroeffentlichen mit `ja` (Issue #2844, Plan #2837 E10): `veroeffentlichtMitJa`
+ * in der Ablage mit dem Ergebnis, gegen das veroeffentlicht wurde, und der Kommentar an den gelesenen
+ * Karten mit dem Vermerk. Startet kein Code-Review.
+ */
+async function mitJaVermerken({ repoRoot, config, commit, basisCommit, pfad, u }) {
+  const vorher = codeReviewAblageLesen(pfad);
+  const status = { codeReview: vorher.codeReview, codeReviewLaeufe: vorher.laeufe };
+  const kennung = vorher.anlauf?.kennung ?? null;
+  const codeReview = codeReviewFeld({ status, commit, config, basisCommit, anlauf: kennung });
+  const vermerk = { ergebnis: codeReview.ergebnis, commit, anlauf: kennung, zeitpunkt: new Date(u.jetzt()).toISOString() };
+  const neu = { ...vorher, veroeffentlichtMitJa: vermerk };
+  mkdirSync(dirname(pfad), { recursive: true });
+  const zwischen = `${pfad}.${process.pid}.tmp`;
+  writeFileSync(zwischen, `${JSON.stringify(neu, null, 2)}\n`, "utf-8");
+  renameSync(zwischen, pfad);
+  const kommentar = await anKartenMelden({ repoRoot, config, commit, basisCommit, ablage: neu, codeReview, u, mitJa: vermerk });
+  return { ok: true, codeReview, anlauf: vorher.anlauf ?? null, veroeffentlichtMitJa: vermerk, ...kommentar };
+}
+
+/** Der Satz fuer den PO zum Ergebnis des Code-Reviews vor dem Veroeffentlichen. */
+const KOMMENTAR_SATZ = Object.freeze({ gruen: "ckGruen", rot: "ckRot", ausfall: "ckAusfall", entfallen: "ckEntfallen" });
+
+/**
+ * Der Kommentar `## Code-Review vor dem Veroeffentlichen` (Issue #2844, Plan #2837 E10; Fachplan
+ * #2834, Kriterium 5): fuer den PO das Ergebnis in einem Satz, nach einem `ja` der Vermerk dazu;
+ * in den Einzelheiten Ergebnis und Grund, Funde je Stufe, Pruefer, Autor-Modelle, Dauer und Kosten
+ * des juengsten Laufs dieses Anlaufs, fruehere Versuche des Anlaufs als Zahl und der gelesene Stand.
+ */
+export function codeReviewKommentar({ codeReview, lauf, anlauf, karten, basisCommit, mitJa = null }) {
+  const ergebnis = codeReview?.ergebnis ?? null;
+  const was = [t(KOMMENTAR_SATZ[ergebnis] ?? "ckKeines"), mitJa ? t("ckMitJa") : null].filter(Boolean).join(" ");
+  const funde = lauf?.funde ?? {};
+  const z = [
+    t("ckErgebnis", { ergebnis: ergebnis ?? t("ckKeinesErgebnis") }),
+    codeReview?.grund && ergebnis !== "gruen" ? t("ckGrund", { grund: codeReview.grund }) : null,
+    lauf ? t("ckFunde", { kritisch: funde.KRITISCH ?? 0, wichtig: funde.WICHTIG ?? 0, hinweis: funde.HINWEIS ?? 0 }) : null,
+    codeReview?.kritisch?.length ? t("ckKritisch", { funde: codeReview.kritisch.join("; ") }) : null,
+    ...(lauf ? laufZeilen(lauf) : []),
+    t("ckVersuche", { n: Math.max(0, (anlauf?.versuche ?? 1) - 1) }),
+    t("ckGelesen", { commit: kurz(codeReview?.commit), basis: kurz(basisCommit), karten: karten.map((k) => `#${k}`).join(", ") || "-" }),
+    mitJa ? t("ckVermerkMitJa", { ergebnis: mitJa.ergebnis ?? t("ckKeinesErgebnis") }) : null,
+  ].filter(Boolean);
+  const kopf = namen ? namen.markerName("codeReviewVorVeroeffentlichen", namen.prozessSprache()) : "## Code-Review vor dem Veröffentlichen";
+  return meldungBauen({ kopf, was, handlungen: [], einzelheiten: z.join("\n"), ziel: "board" });
+}
+
+/** Pruefer, Autor-Modelle, Dauer und Kosten eines Laufs fuer den Kommentar. */
+const laufZeilen = (lauf) => [
+  // Ein aelterer Eintrag der Ablage kann den Aufruf aus `reviewCommand` tragen (Issue #2853).
+  t("ckPruefer", { pruefer: prueferFuerBoard(lauf.pruefer) ?? "?" }),
+  t("ckAutoren", { autoren: (lauf.autoren ?? []).join(", ") || "?" }),
+  t("ckDauer", { sekunden: Math.round((lauf.dauerMs ?? 0) / 1000) }),
+  typeof lauf.kostenUsd === "number" ? t("ckKosten", { usd: lauf.kostenUsd.toFixed(2) }) : t("ckKostenOffen"),
+];
+
+/**
+ * Schreibt den Kommentar `## Code-Review vor dem Veroeffentlichen` an jede Karte, deren Stand das
+ * Code-Review gelesen hat: die Karten der Commits von `basisCommit` bis `commit`, wie im Auftrag des
+ * Pruefers. Ein Fehler am Board haelt nichts an; er steht in `kommentarFehler` und wird gemeldet.
+ * Rueckgabe `{ kommentiert, kommentarFehler }`.
+ */
+async function anKartenMelden({ repoRoot, config, commit, basisCommit, ablage, codeReview, u, mitJa = null }) {
+  const fehler = [];
+  const kommentiert = [];
+  const teil = await import(new URL("./night/kartenpruefung.mjs", import.meta.url).href).catch(() => null);
+  if (!teil) return { kommentiert, kommentarFehler: fehler };
+  let karten;
+  try {
+    karten = teil.buendelErmitteln(repoRoot, { basis: basisCommit, commit }).karten.map(String);
+  } catch (err) {
+    fehler.push({ karte: null, fehler: ersteZeileVon(err.message) });
+    return { kommentiert, kommentarFehler: fehler };
+  }
+  if (karten.length === 0) return { kommentiert, kommentarFehler: fehler };
+  const kennung = ablage.anlauf?.kennung ?? null;
+  const laeufe = (Array.isArray(ablage.laeufe) ? ablage.laeufe : []).filter((l) => l?.commit === commit && (kennung === null || l.anlauf === kennung));
+  const text = codeReviewKommentar({ codeReview, lauf: laeufe.at(-1) ?? null, anlauf: ablage.anlauf, karten, basisCommit, mitJa });
+  const kopf = text.split("\n")[0];
+  let tracker;
+  try {
+    tracker = await u.tracker(config);
+  } catch (err) {
+    tracker = null;
+    fehler.push({ karte: null, fehler: ersteZeileVon(err.message) });
+  }
+  for (const karte of karten) {
+    if (!tracker) break;
+    try {
+      await tracker.commentIssue(karte, text);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Schreibzugriffe nacheinander, die API drosselt
+      kommentiert.push(karte);
+    } catch (err) {
+      fehler.push({ karte, fehler: ersteZeileVon(err.message) });
+    }
+  }
+  for (const f of fehler) u.melden(t("ckBoard", { kopf, karte: f.karte ?? karten.join(", #"), fehler: f.fehler }));
+  return { kommentiert, kommentarFehler: fehler };
+}
+
+const ersteZeileVon = (text) => String(text ?? "").split("\n")[0];
+
+/**
+ * Der Aufruf `code-review-run --commit <sha> [--full]` (Issue #2843): laedt den Pro-Teil
+ * `card-check`, in Community `codeReview: null` ohne jeden Start. `--full` ist der volle Weg von
+ * `push main` mit eigenen 10 Minuten. Die Config traegt die erlaubten persoenlichen Felder aus
+ * `workflow.config.local.json`, darunter `toolbox.tokenFile` (Issue #2859). `ersatz` ersetzt Board,
+ * Pruefer und Uhr fuer Tests.
+ */
+export async function codeReviewAnlaufAufruf(repoRoot, cliArgs, ersatz = {}) {
   const angabe = flagWert(cliArgs, "--commit");
-  if (!angabe) throw new Error(t("crOhneCommit"));
+  if (!angabe || angabe.startsWith("--")) throw new Error(t("crOhneCommit"));
+  const rest = cliArgs.filter((a, i) => !["--full", "--published-with-yes", "--commit"].includes(a) && cliArgs[i - 1] !== "--commit");
+  if (rest.length > 0) throw new Error(t("crRunForm", { argumente: rest.join(" ") }));
   const teil = await kartenpruefungLaden(repoRoot);
   if (!teil) return { ok: true, codeReview: null };
-  const config = configVonPlatte(repoRoot) ?? {};
   const commit = gitOk(repoRoot, ["rev-parse", "--verify", `${angabe}^{commit}`]);
-  const basis = gitIm(repoRoot, ["rev-parse", "--verify", "-q", `origin/${config.mainBranch || "main"}`]);
-  const basisCommit = basis.status === 0 ? basis.stdout.trim() : null;
-  return { ok: true, codeReview: codeReviewFeld({ status: teil.statusLesen(repoRoot), commit, config, basisCommit }) };
+  const umgebung = await codeReviewUmgebung(teil, ersatz);
+  return codeReviewAnlauf({
+    repoRoot, config: configMitPersoenlichem(repoRoot), commit, voll: cliArgs.includes("--full"), mitJa: cliArgs.includes("--published-with-yes"), umgebung,
+  });
 }
 
 /**
@@ -981,7 +1364,7 @@ async function pruefstandAufruf(cliArgs) {
   const teil = await kartenpruefungLaden();
   if (!teil) return { ok: true, zustand: null };
   const repoRoot = repoWurzel();
-  const config = configVonPlatte(repoRoot) ?? {};
+  const config = configMitPersoenlichem(repoRoot);
   const jetzt = Date.now();
   try {
     const abruf = cliArgs.includes("--fetch") && !teil.pruefungLaeuft(repoRoot).laeuft ? "versuch" : "ohne";
@@ -1014,6 +1397,414 @@ function statusLesbar(teil, repoRoot) {
   }
 }
 
+// --- Netz-Schritte ausserhalb der Sandbox (Issue #2685, Plan #2579, E8, E9, E12) ---
+//
+// Die Einrichtung nimmt `fetch`, `push` und `clean-check-branch` von der Sandbox aus. Darum nimmt
+// keiner dieser Schritte ein freies Argument: Der Zweig kommt aus der Config, das Ziel ist nur
+// symbolisch (`main`, `check-branch` oder `full-check-branch`), `--force` gibt es nicht, geloescht
+// wird nur mit Lease.
+// Ein Hook des Projekts ist ein fremder Befehl; ihn ausserhalb der Sandbox laufen zu lassen oder zu
+// umgehen verletzte W2. Darum weist jeder dieser Schritte ab, wenn git ihn ausfuehren wuerde.
+
+/** Die Hooks, die git beim Holen oder Uebertragen ausfuehrt (E9). */
+const NETZ_HOOKS = Object.freeze(["pre-push", "reference-transaction"]);
+
+/**
+ * Die symbolischen Ziele von `push --to` (E8): `main`, der eigene Pruefzweig `check-branch` der
+ * Pruefung je Karte und `full-check-branch`, der Pruefzweig `pushCheck.branch` des vollen Laufs
+ * (Issue #2754).
+ */
+const PUSH_ZIELE = Object.freeze(["main", "check-branch", "full-check-branch"]);
+
+/** Die Pruefzweige, die `push --delete` mit Lease loescht (E8, Issue #2754). */
+const LOESCH_ZIELE = Object.freeze(["check-branch", "full-check-branch"]);
+
+/** Ob `pfad` eine Datei ist, die git als Hook ausfuehrt; unter Windows zaehlt das Ausfuehrungsrecht nicht. */
+function alsHookAusfuehrbar(pfad) {
+  try {
+    const s = statSync(pfad);
+    return s.isFile() && (process.platform === "win32" || (s.mode & 0o111) !== 0);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Der erste ausfuehrbare `pre-push` oder `reference-transaction` im wirksamen Hook-Verzeichnis von
+ * `cwd` (`git rev-parse --git-path hooks`, also auch `core.hooksPath`), sonst `null`. Scheitert git
+ * hier, ist `cwd` kein Repo, und der Netz-Schritt danach scheitert an derselben Stelle.
+ */
+export function netzHookFinden(cwd) {
+  const res = gitIm(cwd, ["rev-parse", "--git-path", "hooks"]);
+  if (res.status !== 0) return null;
+  const verzeichnis = resolve(cwd, String(res.stdout ?? "").trim());
+  return NETZ_HOOKS.map((name) => join(verzeichnis, name)).find(alsHookAusfuehrbar) ?? null;
+}
+
+// --- Hilfsprogramme von git (Issue #2749) ---
+//
+// Ausser Hooks startet git beim Holen und Uebertragen Programme, die Config und Umgebung benennen
+// (`core.sshCommand`, `credential.helper`, `GIT_SSH_COMMAND`, ein `ssh` aus `PATH`). Setzt das
+// Projekt so ein Programm selbst (Config des Repos) oder liegt es im Projekt, liefe Projektcode
+// ausserhalb der Sandbox. Zugelassen sind nur Hilfsprogramme ausserhalb des Projekts aus der Config
+// des Rechners (global, system); alles Uebrige setzt der Netz-Schritt selbst fest. Ein Programm aus
+// der Umgebung reicht er nie an git weiter (Issue #2929): Wer die Aufrufumgebung beeinflusst, setzte
+// sonst einen Shell-Befehl mit Pfaden nur ausserhalb des Projekts, und git startete ihn.
+
+/** Config-Schluessel (klein, wie `git config --list` sie nennt), ueber die git ein Programm startet. */
+const NETZ_PROGRAMM_SCHLUESSEL = Object.freeze([
+  /^core\.(sshcommand|gitproxy|askpass)$/,
+  /^credential\.(.+\.)?helper$/,
+  /^remote\..+\.(uploadpack|receivepack|vcs)$/,
+]);
+
+/**
+ * Umgebungsvariablen, die ein Programm fuer git benennen. Der Netz-Schritt laesst sie fallen
+ * (Issue #2929); nennt eine davon ein Programm im Projekt, weist er zusaetzlich mit ihrem Namen ab.
+ */
+const NETZ_PROGRAMM_UMGEBUNG = Object.freeze(["GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_EXEC_PATH"]);
+
+/** Umgebungsvariablen, die Config, Repo, Protokolle oder Ausgaben von git umlenken; der Netz-Schritt laesst sie fallen. */
+const NETZ_UMLENKUNG = Object.freeze(new Set([
+  "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_TEMPLATE_DIR",
+  "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_ALLOW_PROTOCOL", "GIT_PROTOCOL_FROM_USER",
+]));
+
+/**
+ * Umgebungsvariablen, ueber die git die Dateien seiner globalen und System-Config findet (Issue #2935).
+ * Kaemen sie aus der Aufrufumgebung, schoebe eine Datei ausserhalb des Projekts ein `core.sshCommand`
+ * als Config des Rechners unter. Der Netz-Schritt laesst sie fallen und setzt `HOME` selbst auf das
+ * Heimatverzeichnis, das das Betriebssystem fuer den Benutzer fuehrt (`vertrauensHeim`).
+ */
+const NETZ_CONFIG_QUELLEN = Object.freeze(["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "XDG_CONFIG_HOME", "HOME"]);
+
+/**
+ * Das Heimatverzeichnis des Benutzers laut Betriebssystem (Benutzerdatenbank, nicht `HOME`), sonst
+ * `null`: Ohne es liest git keine globale Config.
+ */
+function vertrauensHeim() {
+  try {
+    const heim = userInfo().homedir;
+    return typeof heim === "string" && isAbsolute(heim) ? heim : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ob git die Umgebungsvariable `name` als Umlenkung liest: aus `NETZ_UMLENKUNG`, Config-Paare, Spuren und Umleitungen. */
+const umlenkung = (name) => NETZ_UMLENKUNG.has(name) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name) || /^GIT_(TRACE|REDIRECT_)/.test(name);
+
+/**
+ * Config, die der Netz-Schritt fest setzt: keine Untermodule (sie laesen ihre eigene Config), keine
+ * Signatur (`gpg.program`), keine Wartung nach dem Holen (`pre-auto-gc`), kein `core.fsmonitor`.
+ */
+const NETZ_FESTE_CONFIG = Object.freeze([
+  ["submodule.recurse", "false"], ["fetch.recurseSubmodules", "false"], ["push.recurseSubmodules", "no"],
+  ["push.gpgSign", "false"], ["core.fsmonitor", "false"], ["maintenance.auto", "false"], ["gc.auto", "0"],
+]);
+
+/** Die Transporte, die der Netz-Schritt zulaesst; `ext::` und fremde Remote-Helfer starten Programme. */
+const NETZ_PROTOKOLLE = Object.freeze(["file", "git", "http", "https", "ssh"]);
+
+/** `pfad` ohne Symlinks; existiert er nicht, wenigstens sein Verzeichnis. */
+function echterPfad(pfad) {
+  try {
+    return realpathSync(pfad);
+  } catch {
+    try {
+      return join(realpathSync(dirname(pfad)), basename(pfad));
+    } catch {
+      return pfad;
+    }
+  }
+}
+
+/** Die Wurzeln des Projekts von `cwd`: Arbeitsbaum und gemeinsames Git-Verzeichnis samt Hauptkopie. */
+function projektWurzeln(cwd, env) {
+  const lesen = (args) => {
+    const res = spawnSync("git", args, { cwd, env, encoding: "utf-8" });
+    return res.status === 0 ? String(res.stdout).trim() : "";
+  };
+  const wurzeln = new Set([echterPfad(resolve(cwd))]);
+  const top = lesen(["rev-parse", "--show-toplevel"]);
+  if (top) wurzeln.add(echterPfad(top));
+  const gemeinsam = lesen(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (gemeinsam) {
+    wurzeln.add(echterPfad(gemeinsam));
+    if (basename(gemeinsam) === ".git") wurzeln.add(echterPfad(dirname(gemeinsam)));
+  }
+  return [...wurzeln];
+}
+
+/** Ob `pfad` (absolut) in einer der `wurzeln` liegt. */
+function imProjekt(pfad, wurzeln) {
+  const echt = echterPfad(pfad);
+  return wurzeln.some((w) => echt === w || echt.startsWith(w.endsWith(sep) ? w : w + sep));
+}
+
+/**
+ * Ob der Befehlstext `wert` einen Pfad ins Projekt nennt: jedes Wort mit `/` oder `.` vorn,
+ * aufgeloest gegen `cwd` (dort startet git das Programm), `~/` gegen `heim`, das `HOME` des Netz-Schritts.
+ * Ein Wort ohne `/` sucht die Shell in `PATH`, und den setzt der Netz-Schritt selbst.
+ */
+function verweistInsProjekt(wert, cwd, wurzeln, heim) {
+  for (const roh of String(wert).split(/[\s"'`;|&()<>=,:]+/)) {
+    let wort = roh.replace(/^!+/, "");
+    if (wort.startsWith("~/")) wort = join(heim ?? homedir(), wort.slice(2));
+    if (!wort.includes("/") && !wort.startsWith(".")) continue;
+    if (imProjekt(resolve(cwd, wort), wurzeln)) return true;
+  }
+  return false;
+}
+
+/**
+ * Die Umgebung des Netz-Schritts: ohne Umlenkungen, ohne Hilfsprogramme aus `NETZ_PROGRAMM_UMGEBUNG`, `PATH` ohne relative Eintraege und ohne
+ * Eintraege im Projekt, die Config-Quellen aus `NETZ_CONFIG_QUELLEN` nur aus `heim` (ohne `heim` keine
+ * globale Config), nur die Transporte aus `NETZ_PROTOKOLLE`, die feste Config ueber
+ * `GIT_CONFIG_COUNT` (gilt auch fuer git, das ein Code-Host-Adapter startet) und ohne Rueckfrage
+ * an das Terminal.
+ */
+function netzUmgebung(basis, wurzeln, heim) {
+  const env = {};
+  for (const [name, wert] of Object.entries(basis)) {
+    if (umlenkung(name) || NETZ_PROGRAMM_UMGEBUNG.includes(name) || NETZ_CONFIG_QUELLEN.includes(name.toUpperCase())) continue;
+    env[name] = /^path$/i.test(name)
+      ? String(wert ?? "").split(delimiter).filter((e) => isAbsolute(e) && !imProjekt(e, wurzeln)).join(delimiter)
+      : wert;
+  }
+  const erlaubt = basis.GIT_ALLOW_PROTOCOL === undefined ? NETZ_PROTOKOLLE : NETZ_PROTOKOLLE.filter((p) => String(basis.GIT_ALLOW_PROTOCOL).split(":").includes(p));
+  env.GIT_ALLOW_PROTOCOL = erlaubt.join(":");
+  if (heim) env.HOME = heim;
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GIT_CONFIG_COUNT = String(NETZ_FESTE_CONFIG.length);
+  NETZ_FESTE_CONFIG.forEach(([schluessel, wert], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = schluessel;
+    env[`GIT_CONFIG_VALUE_${i}`] = wert;
+  });
+  return env;
+}
+
+/**
+ * Der erste Config-Eintrag, ueber den git ein Programm des Projekts starten wuerde, als
+ * `<schluessel> (<herkunft>)`, sonst `null`. Vom Projekt gesetzt ist ein Eintrag aus der Config
+ * des Repos oder des Arbeitsbaums, von der Befehlszeile oder aus einer Datei im Projekt; ein
+ * Eintrag aus der Config des Rechners zaehlt, wenn sein Befehl ein Programm im Projekt nennt.
+ * Ein leerer Wert leert nur die Liste der Helfer. Ist die Config nicht lesbar, wirft der Aufruf.
+ */
+function netzConfigBefund(cwd, env, wurzeln, heim) {
+  const res = spawnSync("git", ["config", "--list", "--show-scope", "--show-origin", "-z"], { cwd, env, encoding: "utf-8" });
+  if (res.status !== 0) throw new Error(t("netzConfigUnlesbar", { meldung: (res.stderr || res.error?.message || "").trim() }));
+  const teile = String(res.stdout).split("\0");
+  for (let i = 0; i + 2 < teile.length; i += 3) {
+    const [bereich, herkunft, eintrag] = [teile[i], teile[i + 1], teile[i + 2]];
+    const umbruch = eintrag.indexOf("\n");
+    const schluessel = umbruch < 0 ? eintrag : eintrag.slice(0, umbruch);
+    const wert = umbruch < 0 ? "" : eintrag.slice(umbruch + 1);
+    if (wert.trim() === "" || !NETZ_PROGRAMM_SCHLUESSEL.some((m) => m.test(schluessel.toLowerCase()))) continue;
+    const datei = herkunft.startsWith("file:") ? resolve(cwd, herkunft.slice("file:".length)) : null;
+    const vomProjekt = ["local", "worktree", "command"].includes(bereich) || (datei !== null && imProjekt(datei, wurzeln));
+    if (vomProjekt || verweistInsProjekt(wert, cwd, wurzeln, heim)) return `${schluessel} (${herkunft})`;
+  }
+  return null;
+}
+
+/**
+ * Prueft einen Netz-Schritt in `cwd`, bevor git ein Programm startet (Issue #2685, E9; Issue #2749):
+ * Hook, Hilfsprogramme aus Umgebung und Config. Die Config des Rechners kommt nur aus `heim`, nie aus
+ * der Aufrufumgebung (Issue #2935). Rueckgabe `{ befund }` mit der Meldung, sonst `{ env }`, die
+ * Umgebung fuer jeden git-Aufruf des Schritts.
+ */
+export function netzVorbereiten(cwd, basis = process.env, heim = vertrauensHeim()) {
+  const hook = netzHookFinden(cwd);
+  if (hook) return { befund: t("netzHook", { hook }) };
+  const wurzeln = projektWurzeln(cwd, netzUmgebung(basis, [], heim));
+  const name = NETZ_PROGRAMM_UMGEBUNG.find((n) => basis[n] && verweistInsProjekt(basis[n], cwd, wurzeln, heim));
+  if (name) return { befund: t("netzHilfsprogramm", { quelle: name }) };
+  const env = netzUmgebung(basis, wurzeln, heim);
+  try {
+    const quelle = netzConfigBefund(cwd, env, wurzeln, heim);
+    return quelle ? { befund: t("netzHilfsprogramm", { quelle }) } : { env };
+  } catch (err) {
+    return { befund: err.message };
+  }
+}
+
+/** Wirft die Abweisung nach `netzVorbereiten`; Rueckgabe die Umgebung fuer git. */
+function netzAbsichern(cwd) {
+  const { befund, env } = netzVorbereiten(cwd);
+  if (befund) throw new Error(befund);
+  return env;
+}
+
+/**
+ * Der eine Git-Aufruf von `fetch` und `push` (E12): erst die Pruefung nach `netzVorbereiten`,
+ * dann git in deren Umgebung. Ein Scheitern wirft mit der Meldung von git.
+ */
+function netzGit(cwd, args) {
+  const env = netzAbsichern(cwd);
+  const res = spawnSync("git", args, { cwd, encoding: "utf-8", env });
+  if (res.status !== 0) {
+    throw new Error(t("netzGitRot", { befehl: `git ${args.join(" ")}`, meldung: (res.stderr || res.stdout || res.error?.message || "").trim() }));
+  }
+}
+
+/** Wirft, wenn `zweig` kein Zweigname ist, den git annimmt; ein Name mit `-` vorn waere eine Option. */
+function zweignamePruefen(repoRoot, zweig) {
+  if (typeof zweig !== "string" || zweig === "" || zweig.startsWith("-")
+    || gitIm(repoRoot, ["check-ref-format", `refs/heads/${zweig}`]).status !== 0) {
+    throw new Error(t("pushZweigname", { zweig: String(zweig) }));
+  }
+}
+
+/** `<mainBranch>` aus der Config, als Zweigname geprueft. */
+function hauptzweig(repoRoot, cfg) {
+  const zweig = cfg.mainBranch || "main";
+  zweignamePruefen(repoRoot, zweig);
+  return zweig;
+}
+
+/**
+ * `fetch` (E8): `git fetch origin <mainBranch>` in der Hauptkopie, der Zweig aus der Config, kein
+ * freies Argument. Die Refspec ist ausgeschrieben, damit `origin/<mainBranch>` sicher nachzieht.
+ */
+function holen(repoRoot, cliArgs) {
+  if (cliArgs.length > 0) throw new Error(t("fetchForm"));
+  const zweig = hauptzweig(repoRoot, configVonPlatte(repoRoot) ?? {});
+  netzGit(repoRoot, ["fetch", "-q", "origin", `refs/heads/${zweig}:refs/remotes/origin/${zweig}`]);
+  const commit = gitOk(repoRoot, ["rev-parse", `refs/remotes/origin/${zweig}`]);
+  return { ok: true, zweig, commit, grund: t("fetchFertig", { zweig, commit: kurz(commit) }) };
+}
+
+/**
+ * Die Optionen von `push`, streng gelesen: jede hoechstens einmal, jede mit einem Wert, der nicht
+ * mit `-` beginnt; jedes andere Argument weist ab, `--force` und `-f` mit eigener Meldung.
+ */
+function pushOptionen(cliArgs) {
+  const bekannt = new Set(["--in", "--commit", "--to", "--delete", "--lease"]);
+  const optionen = {};
+  for (let i = 0; i < cliArgs.length; i += 2) {
+    const name = cliArgs[i];
+    if (name === "-f" || name.startsWith("--force")) throw new Error(t("pushForce", { arg: name }));
+    const wert = cliArgs[i + 1];
+    if (!bekannt.has(name) || Object.hasOwn(optionen, name) || wert === undefined || wert.startsWith("-")) throw new Error(t("pushForm"));
+    optionen[name] = wert;
+  }
+  return optionen;
+}
+
+/** Das Verzeichnis, in dem git laeuft: die Hauptkopie oder, mit `--in`, ein Worktree dieses Repos. */
+function pushOrt(repoRoot, inPfad) {
+  if (inPfad === undefined) return repoRoot;
+  const echt = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const ziel = echt(inPfad);
+  const liste = gitIm(repoRoot, ["worktree", "list", "--porcelain"]);
+  const bekannt = String(liste.stdout ?? "").split(/\r?\n/).filter((z) => z.startsWith("worktree ")).map((z) => echt(z.slice("worktree ".length).trim()));
+  if (!ziel || !bekannt.includes(ziel)) throw new Error(t("pushIn", { pfad: inPfad }));
+  return ziel;
+}
+
+/** Die volle Kennung von `angabe` in `cwd`; sonst wirft der Aufruf mit `schluessel`. */
+function commitIn(cwd, angabe, schluessel) {
+  const res = gitIm(cwd, ["rev-parse", "--verify", "-q", `${angabe}^{commit}`]);
+  if (res.status !== 0) throw new Error(t(schluessel, { commit: angabe, pfad: cwd }));
+  return String(res.stdout).trim();
+}
+
+/**
+ * Der eigene Pruefzweig dieses Rechners aus dem Pro-Teil `card-check` (keine zweite Ableitung, E12),
+ * als Zweigname geprueft; ohne Teil oder ohne `pushCheck.branch` wirft der Aufruf. `publish-run` reicht
+ * den Teil herein, den es schon geladen hat (Issue #2708).
+ */
+async function eigenerPruefzweigFuerPush(repoRoot, cfg, geladen = null) {
+  const teil = geladen ?? await kartenpruefungLaden(repoRoot);
+  const zweig = teil ? teil.eigenerPruefzweig(cfg, { rechner: cfg.pushPruefung?.machine ?? rechnerErmitteln({ repoRoot }) }) : null;
+  if (!zweig) throw new Error(t("pushOhnePruefzweig"));
+  zweignamePruefen(repoRoot, zweig);
+  return zweig;
+}
+
+/**
+ * Der Pruefzweig des vollen Laufs ueber den Build-Dienst (Issue #2754): `pushCheck.branch` selbst,
+ * getrennt von den Pruefzweigen je Rechner `<pushCheck.branch>-<rechner>`. Auf dem eigenen liegt nach
+ * der Pruefung je Karte ihr Release-Commit; der Release-Commit des vollen Laufs entsteht auf dem
+ * lokalen Hauptzweig und folgt nicht vorwaerts darauf. Die Pruefung je Karte nimmt nur
+ * `<pushCheck.branch>-*` als fremde Zweige, diesen also nicht. Ohne `pushCheck.branch` wirft der Aufruf.
+ */
+function vollerPruefzweigFuerPush(repoRoot, cfg) {
+  const pp = cfg.pushPruefung;
+  const zweig = pp && typeof pp === "object" && typeof pp.zweig === "string" ? pp.zweig : null;
+  if (!zweig) throw new Error(t("pushOhneVollenPruefzweig"));
+  zweignamePruefen(repoRoot, zweig);
+  return zweig;
+}
+
+/** Der Zweig zu einem symbolischen Ziel von `push` (E8, Issue #2754). */
+async function zweigZumZiel(repoRoot, cfg, ziel, mainBranch, teil = null) {
+  if (ziel === "main") return mainBranch;
+  if (ziel === "full-check-branch") return vollerPruefzweigFuerPush(repoRoot, cfg);
+  return eigenerPruefzweigFuerPush(repoRoot, cfg, teil);
+}
+
+/**
+ * Die Config der Hauptkopie samt den erlaubten persoenlichen Feldern aus `workflow.config.local.json`
+ * (Issue #2748): `pushCheck.machine` darf dort stehen, und die Pruefung je Karte liest es mit — ohne
+ * die persoenliche Datei saehen Push und Loeschen einen anderen Pruefzweig. Ohne oder mit unlesbarer
+ * geteilter Config ein leeres Objekt, wie `configVonPlatte(repoRoot) ?? {}`.
+ */
+function configMitPersoenlichem(repoRoot) {
+  const pfad = join(repoRoot, ".claude", "workflow.config.json");
+  if (!existsSync(pfad)) return {};
+  try {
+    return ladeConfigDatei(pfad);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * `push` (E8): `push [--in <pfad>] [--commit <sha>] --to main|check-branch|full-check-branch`
+ * uebertraegt ohne `--force` nach `mainBranch`, auf den eigenen Pruefzweig oder auf den Pruefzweig
+ * des vollen Laufs (Issue #2754); `push --delete check-branch|full-check-branch --lease <sha>`
+ * loescht den genannten Pruefzweig nur, solange er auf `<sha>` steht. `productionBranch` ist nie
+ * ein Ziel, auch wenn er wie `mainBranch` heisst.
+ */
+async function uebertragen(repoRoot, cliArgs) {
+  const o = pushOptionen(cliArgs);
+  const cfg = configMitPersoenlichem(repoRoot);
+  const k = { repoRoot, cfg, o, mainBranch: hauptzweig(repoRoot, cfg), produktion: cfg.productionBranch || "production", cwd: pushOrt(repoRoot, o["--in"]) };
+  return o["--delete"] === undefined ? zielUebertragen(k) : pruefzweigLoeschen(k);
+}
+
+/** `push --to <ziel>`: ohne `--force`, nie auf `productionBranch`, einen Pruefzweig nie gleich `mainBranch`. */
+async function zielUebertragen({ repoRoot, cfg, o, mainBranch, produktion, cwd }) {
+  if (o["--lease"] !== undefined) throw new Error(t("pushForm"));
+  if (!PUSH_ZIELE.includes(o["--to"])) throw new Error(o["--to"] === undefined ? t("pushForm") : t("pushZiel", { ziel: o["--to"] }));
+  const zweig = await zweigZumZiel(repoRoot, cfg, o["--to"], mainBranch);
+  if (zweig === produktion || (o["--to"] !== "main" && zweig === mainBranch)) throw new Error(t("pushProduktion", { zweig }));
+  const commit = commitIn(cwd, o["--commit"] ?? "HEAD", "pushCommit");
+  netzGit(cwd, ["push", "-q", "origin", `${commit}:refs/heads/${zweig}`]);
+  return { ok: true, zweig, commit, geloescht: false, grund: t("pushFertig", { zweig, commit: kurz(commit) }) };
+}
+
+/** `push --delete check-branch|full-check-branch --lease <sha>`: loescht den Pruefzweig nur mit Lease (E8, Issue #2754). */
+async function pruefzweigLoeschen({ repoRoot, cfg, o, mainBranch, produktion, cwd, teil = null }) {
+  if (o["--to"] !== undefined || o["--commit"] !== undefined) throw new Error(t("pushForm"));
+  if (!LOESCH_ZIELE.includes(o["--delete"])) throw new Error(t("pushLoeschZiel", { ziel: o["--delete"] }));
+  if (o["--lease"] === undefined) throw new Error(t("pushOhneLease"));
+  const zweig = await zweigZumZiel(repoRoot, cfg, o["--delete"], mainBranch, teil);
+  if (zweig === mainBranch || zweig === produktion) throw new Error(t("pushProduktion", { zweig }));
+  const lease = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(o["--lease"]) ? o["--lease"] : commitIn(cwd, o["--lease"], "pushLease");
+  netzGit(cwd, ["push", "-q", `--force-with-lease=refs/heads/${zweig}:${lease}`, "origin", `:refs/heads/${zweig}`]);
+  return { ok: true, zweig, commit: lease, geloescht: true, grund: t("loeschFertig", { zweig, commit: kurz(lease) }) };
+}
+
 /**
  * `clean-check-branch` (Issue #1973, Plan #1965, E8): holt die Freigabe des Pruefzweigs nach,
  * die dem Runner nicht gelang. Geloescht wird nur mit Lease auf den Commit aus
@@ -1039,7 +1830,12 @@ async function pruefzweigBereinigen(repoRoot) {
     return { ok: true, bereinigt: true, zweig, grund };
   };
 
-  const stand = spawnSync("git", ["ls-remote", "origin", `refs/heads/${zweig}`], { cwd: repoRoot, encoding: "utf-8" });
+  // Vor dem ersten Netz-Aufruf (Issue #2685, E9; Issue #2749): Das Loeschen ueber den Code-Host
+  // pusht mit git, das seine Umgebung aus `process.env` erbt — darum gilt sie ab hier fuer den Prozess.
+  const env = netzAbsichern(repoRoot);
+  for (const name of Object.keys(process.env)) if (!Object.hasOwn(env, name)) delete process.env[name];
+  Object.assign(process.env, env);
+  const stand = spawnSync("git", ["ls-remote", "origin", `refs/heads/${zweig}`], { cwd: repoRoot, encoding: "utf-8", env });
   if (stand.status !== 0) return nichtBereinigt((stand.stderr || stand.error?.message || "").trim());
   const amServer = stand.stdout.trim().split(/\s+/)[0] || null;
   if (!amServer) return frei(t("pruefzweigSchonFrei", { zweig }));
@@ -1058,6 +1854,153 @@ async function pruefzweigBereinigen(repoRoot) {
     return nichtBereinigt(err.message);
   }
   return frei(t("pruefzweigBereinigt", { zweig, commit: commit.slice(0, 12) }));
+}
+
+// --- publish-run (Issue #2708, Plan #2642, A4, E15) ---
+//
+// Der Veroeffentlichungslauf veroeffentlicht ohne Sitzung, auf demselben Weg wie
+// `skills/push-main/publish-state.md`, mit drei Abweichungen: Geprueft wird gegen den Zustand des Laufs
+// statt gegen `veroeffentlichungsStand` — das verlangt jeden lokalen Commit und den Kopf jedes fremden
+// Pruefzweigs im geprueften Commit und hielte den Lauf an, sobald nach der Phrase eine weitere Karte
+// fertig wird (Fachplan #2635, Kriterium 14). Den Nach-Push-Schritt aus RELEASING.md faehrt es nicht:
+// Auf dem Rechner des Taktgebers ist die Hauptkopie nicht die des Menschen. `code delivery end` traegt
+// das Modell des Laufs. Ohne `gruen` von Sicherheitspruefung und Code-Review am Endstand wird nicht
+// veroeffentlicht, auch nicht bei `entfallen` (E15): Im Lauf gibt es kein Wort des Menschen, das ein
+// fehlendes Urteil ersetzt.
+
+/** Die Werte von `ergebnis` in `publish-run`. */
+export const PUBLISH_RUN_ERGEBNISSE = Object.freeze(["veroeffentlicht", "nicht-gruen", "kein-fast-forward", "abgewiesen"]);
+
+/** Der Veroeffentlichungslauf als Nachbar (Zustand, Modell des Laufs); `null`, wenn er fehlt. */
+const laufLaden = () => import(new URL("./night/veroeffentlichungslauf.mjs", import.meta.url).href).catch(() => null);
+
+/** Startet ein Kit-Werkzeug neben dieser Datei in `repoRoot`; Rueckgabe `{ ok, zeile }` mit der letzten Ausgabezeile. */
+function kitKommando(repoRoot, skript, args) {
+  const res = spawnSync(process.execPath, [fileURLToPath(new URL(`./${skript}`, import.meta.url)), ...args], { cwd: repoRoot, encoding: "utf-8" });
+  const zeile = `${res.stdout ?? ""}${res.stderr ?? ""}`.trim().split(/\r?\n/).at(-1) ?? "";
+  return { ok: res.status === 0, zeile: res.error?.message ?? zeile };
+}
+
+/**
+ * Zieht die Hauptkopie des laufenden Rechners nach, nur wenn `catch-up-check` es erlaubt (A4): holen,
+ * dann `git rebase origin/<mainBranch>` wie in publish-state.md; ein gescheitertes Rebase wird
+ * abgebrochen. Rueckgabe `{ nachgezogen, grund }`.
+ */
+function hauptkopieNachziehen(repoRoot, mainBranch, pruefen) {
+  const erlaubt = pruefen(repoRoot);
+  if (!erlaubt.nachziehen) return { nachgezogen: false, grund: erlaubt.grund ?? null };
+  try {
+    netzGit(repoRoot, ["fetch", "-q", "origin", `refs/heads/${mainBranch}:refs/remotes/origin/${mainBranch}`]);
+  } catch (err) {
+    return { nachgezogen: false, grund: err.message };
+  }
+  const res = gitIm(repoRoot, ["rebase", `origin/${mainBranch}`]);
+  if (res.status === 0) return { nachgezogen: true, grund: null };
+  gitIm(repoRoot, ["rebase", "--abort"]);
+  return { nachgezogen: false, grund: t("prRebaseRot", { haupt: mainBranch, meldung: (res.stderr || res.stdout || "").trim().split("\n")[0] }) };
+}
+
+/** Loescht den eigenen Pruefzweig mit Lease auf `commit`; ein Scheitern ist ein Grund, kein Abbruch. */
+async function eigenenPruefzweigFreigeben({ repoRoot, config, mainBranch, commit, teil }) {
+  try {
+    const r = await pruefzweigLoeschen({
+      repoRoot, cfg: config, o: { "--delete": "check-branch", "--lease": commit }, mainBranch, produktion: config.productionBranch || "production", cwd: repoRoot, teil,
+    });
+    return { geloescht: true, zweig: r.zweig, grund: r.grund };
+  } catch (err) {
+    return { geloescht: false, zweig: null, grund: err.message };
+  }
+}
+
+/**
+ * `publish-run --run <id>` (Issue #2708, Plan #2642, A4, E15): veroeffentlicht den Kopf des Laufstands
+ * `zustand.geprueft`, wenn die Phase `gruen` ist, Sicherheitspruefung und Code-Review an genau diesem
+ * Commit `gruen` sind und er als Fast-Forward auf `origin/<mainBranch>` folgt. Das Code-Review liest es
+ * aus `codeReview` im Zustand des Laufs: Es laeuft in der Phase `veroeffentlichen` (Issue #2845). Spaeter fertige Karten
+ * (lokale Commits, fremde Pruefzweige) halten es nicht an. Danach `attempt`, `integration --pushed`,
+ * `code delivery end --model <Modell des Laufs>`, das Nachziehen der Hauptkopie nur nach
+ * `catch-up-check` und das Loeschen des eigenen Pruefzweigs mit Lease; kein Nach-Push-Schritt.
+ *
+ * Rueckgabe `{ ok: true, ergebnis, id, commit, basis, zweig, grund, sicherheit, codeReview, ... }` mit
+ * `ergebnis` aus `PUBLISH_RUN_ERGEBNISSE`; nach dem Push dazu `nachziehen`, `pruefzweig`, `hinweise`
+ * (je gescheitertem Folgeschritt eine Zeile; der Push ist dann schon geschehen) und `naechsterSchritt`.
+ * Eine unbekannte Lauf-ID wirft (Exit 1). `teil` ist der Pro-Teil `card-check` (ohne Angabe geladen),
+ * `lauf` der Veroeffentlichungslauf; `umgebung` ersetzt `kommando` (die Kit-Werkzeuge) und
+ * `nachziehenPruefen` fuer Tests.
+ */
+export async function laufVeroeffentlichen({ repoRoot, config, id, teil, lauf = null, umgebung = {} }) {
+  const u = { kommando: (skript, args) => kitKommando(repoRoot, skript, args), nachziehenPruefen, ...umgebung };
+  const l = lauf ?? await laufLaden();
+  if (!l) throw new Error(t("prOhneLauf"));
+  const zustand = l.zustandLesen(repoRoot);
+  if (!id || zustand.auftrag?.id !== id) {
+    throw new Error(t("prUnbekannt", { id: String(id), datei: l.ZUSTAND_DATEI, aktuell: zustand.auftrag?.id ?? t("prKeinLauf") }));
+  }
+  const kp = teil === undefined ? await kartenpruefungLaden(repoRoot) : teil;
+  if (!kp) throw new Error(t("prOhnePro"));
+  const mainBranch = hauptzweig(repoRoot, config);
+  const commit = zustand.geprueft ?? null;
+  const ende = (ergebnis, grund, felder = {}) => ({ ok: true, ergebnis, id, commit, basis: null, zweig: mainBranch, grund, sicherheit: null, codeReview: null, ...felder });
+  if (zustand.phase !== "gruen" || !commit) return ende("nicht-gruen", t("prNichtGruen", { phase: zustand.phase ?? "?" }));
+  if (!commitDa(repoRoot, commit)) return ende("nicht-gruen", t("prKeinCommit", { commit: kurz(commit) }));
+
+  netzGit(repoRoot, ["fetch", "-q", "origin", `refs/heads/${mainBranch}:refs/remotes/origin/${mainBranch}`]);
+  const basis = gitOk(repoRoot, ["rev-parse", `refs/remotes/origin/${mainBranch}`]);
+  const status = kp.statusLesen(repoRoot);
+  const sicherheit = sicherheitFuer(status, commit, config);
+  // Das Code-Review am Endstand steht im Zustand des Laufs, nicht in der Statusdatei der Pruefung je Karte (Issue #2845, Plan #2837 E8).
+  const laufReview = { codeReview: zustand.codeReview ?? null, codeReviewLaeufe: zustand.codeReview?.laeufe ?? [] };
+  const codeReview = codeReviewFeld({ status: laufReview, commit, config, basisCommit: basis });
+  const urteil = { basis, sicherheit, codeReview };
+  const hinweise = [];
+  const folgeschritt = (schritt, r) => {
+    if (!r.ok) hinweise.push(t("prSchrittGescheitert", { schritt, meldung: r.zeile }));
+  };
+  const auslieferung = (ausgang) => folgeschritt("code delivery end", u.kommando("board.mjs", [
+    "code", "delivery", "end", "--base", basis, "--commit", commit, "--way", "build-dienst", "--build", "gruen", "--outcome", ausgang, "--model", l.laufModellName(config),
+  ]));
+  const nichtUebertragen = (ergebnis, grund) => {
+    auslieferung("nicht-uebertragen");
+    return ende(ergebnis, grund, { ...urteil, hinweise });
+  };
+  const anlauf = async (args) => {
+    try {
+      const r = await anlaufFesthalten(repoRoot, ["--base", basis, "--commit", commit, ...args], { teil: kp });
+      hinweise.push(...(r.hinweise ?? []));
+    } catch (err) {
+      hinweise.push(t("prSchrittGescheitert", { schritt: "attempt", meldung: err.message }));
+    }
+  };
+
+  // E15: nur `gruen` fuer beide; `entfallen`, `ausfall`, `rot` und ein fehlendes Urteil halten an.
+  if (sicherheit?.ergebnis !== "gruen" || codeReview.ergebnis !== "gruen") {
+    return nichtUebertragen("nicht-gruen", t("prUrteil", { commit: kurz(commit), sicherheit: sicherheitText(sicherheit), codeReview: codeReviewText(codeReview) }));
+  }
+  if (gitIm(repoRoot, ["merge-base", "--is-ancestor", basis, commit]).status !== 0) {
+    return nichtUebertragen("kein-fast-forward", t("prKeinFastForward", { commit: kurz(commit), haupt: mainBranch, basis: kurz(basis) }));
+  }
+  try {
+    await zielUebertragen({ repoRoot, cfg: config, o: { "--to": "main", "--commit": commit }, mainBranch, produktion: config.productionBranch || "production", cwd: repoRoot });
+  } catch (err) {
+    await anlauf(["--result", "aborted", "--reason", err.message]);
+    return nichtUebertragen("abgewiesen", t("prAbgewiesen", { commit: kurz(commit), haupt: mainBranch, meldung: err.message }));
+  }
+
+  await anlauf(["--result", "pushed"]);
+  folgeschritt("integration --pushed", u.kommando("checks.mjs", ["integration", "--pushed", commit]));
+  auslieferung("uebertragen");
+  const nachziehen = hauptkopieNachziehen(repoRoot, mainBranch, u.nachziehenPruefen);
+  const pruefzweig = await eigenenPruefzweigFreigeben({ repoRoot, config, mainBranch, commit, teil: kp });
+  return ende("veroeffentlicht", t("prFertig", { commit: kurz(commit), haupt: mainBranch, basis: kurz(basis) }), {
+    ...urteil, nachziehen, pruefzweig, hinweise, naechsterSchritt: t("prNachziehenEigenerRechner", { haupt: mainBranch }),
+  });
+}
+
+/** Der Aufruf `publish-run --run <id>` mit der Config der Hauptkopie samt persoenlichen Feldern. */
+async function laufVeroeffentlichenAufruf(repoRoot, cliArgs) {
+  const id = flagWert(cliArgs, "--run");
+  if (cliArgs.length !== 2 || cliArgs[0] !== "--run" || !id || id.startsWith("-")) throw new Error(t("prForm"));
+  return laufVeroeffentlichen({ repoRoot, config: configMitPersoenlichem(repoRoot), id, teil: undefined });
 }
 
 /**
@@ -1079,24 +2022,35 @@ function imWorktree(cliArgs) {
   return res.status ?? 1;
 }
 
+/**
+ * Die Unterkommandos (ausser `in`) mit ihrem Aufruf; als Tabelle, damit ein weiteres die
+ * Verzweigung in `fuehreAus` nicht laenger macht (Issue #2708).
+ */
+const UNTERKOMMANDOS = Object.freeze({
+  "catch-up-check": () => ({ ok: true, ...nachziehenPruefen(repoWurzel()) }),
+  create: (cliArgs) => anlegen(repoWurzel(), cliArgs),
+  remove: (cliArgs) => entfernen(repoWurzel(), cliArgs),
+  return: (cliArgs) => rueckweg(repoWurzel(), cliArgs),
+  "record-preparation": (cliArgs) => vorbereitungFesthaltenAufruf(repoWurzel(), cliArgs),
+  // Das Urteil traegt das Feld `mutation` mit (Issue #1673, Plan #1671, E4): `/push-main`
+  // nennt bei einer Uebernahme den Mutationstest der Vorbereitung, statt ihn neu zu fahren.
+  "check-preparation": (cliArgs) => vorbereitungPruefenAufruf(repoWurzel(), cliArgs.includes("--discard")),
+  "clean-check-branch": () => pruefzweigBereinigen(repoWurzel()),
+  fetch: (cliArgs) => holen(repoWurzel(), cliArgs),
+  push: (cliArgs) => uebertragen(repoWurzel(), cliArgs),
+  attempt: (cliArgs) => anlaufFesthalten(repoWurzel(), cliArgs),
+  "publish-state": (cliArgs) => veroeffentlichungsStandAufruf(repoWurzel(), cliArgs),
+  "publish-run": (cliArgs) => laufVeroeffentlichenAufruf(repoWurzel(), cliArgs),
+  "code-review-run": (cliArgs) => codeReviewAnlaufAufruf(repoWurzel(), cliArgs),
+  "card-check-state": (cliArgs) => pruefstandAufruf(cliArgs),
+  "pacer-state": () => taktgeberZeileAufruf(),
+});
+
 async function fuehreAus(kommando, cliArgs) {
   altnameAbweisen(ALTE_BEFEHLE, kommando);
   for (const arg of cliArgs) altnameAbweisen(ALTE_OPTIONEN, arg);
-  if (kommando === "catch-up-check") return { ok: true, ...nachziehenPruefen(repoWurzel()) };
-  if (kommando === "create") return anlegen(repoWurzel(), cliArgs);
-  if (kommando === "remove") return entfernen(repoWurzel(), cliArgs);
-  if (kommando === "return") return rueckweg(repoWurzel(), cliArgs);
-  if (kommando === "record-preparation") return vorbereitungFesthaltenAufruf(repoWurzel(), cliArgs);
-  // Das Urteil traegt das Feld `mutation` mit (Issue #1673, Plan #1671, E4): `/push-main`
-  // nennt bei einer Uebernahme den Mutationstest der Vorbereitung, statt ihn neu zu fahren.
-  if (kommando === "check-preparation") return vorbereitungPruefenAufruf(repoWurzel(), cliArgs.includes("--discard"));
-  if (kommando === "clean-check-branch") return pruefzweigBereinigen(repoWurzel());
-  if (kommando === "attempt") return anlaufFesthalten(repoWurzel(), cliArgs);
-  if (kommando === "publish-state") return veroeffentlichungsStandAufruf(repoWurzel());
-  if (kommando === "code-review-state") return codeReviewStandAufruf(repoWurzel(), cliArgs);
-  if (kommando === "card-check-state") return pruefstandAufruf(cliArgs);
-  if (kommando === "pacer-state") return taktgeberZeileAufruf();
-  throw new Error(t("unbekannt", { kommando }));
+  if (!Object.hasOwn(UNTERKOMMANDOS, kommando)) throw new Error(t("unbekannt", { kommando }));
+  return UNTERKOMMANDOS[kommando](cliArgs);
 }
 
 // Die Hilfe gibt es genau einmal, englisch, in jedem Projekt (Issue #1564, Plan #1548 E7).
@@ -1142,21 +2096,62 @@ function hilfe() {
                                                         the recorded commit, never mainBranch or
                                                         productionBranch; fields bereinigt,
                                                         zweig, grund
-  publish-state                                         The checked state for push main (Pro):
-                                                        fetches, then JSON with ergebnis,
+  fetch                                                 git fetch origin <mainBranch> in the main
+                                                        copy, the branch from the config; no
+                                                        free argument; fields zweig, commit, grund
+  push [--in <path>] [--commit <sha>]                   Pushes <sha> (default HEAD of <path>, a
+      --to main|check-branch|full-check-branch          worktree of this repo, or of the main
+                                                        copy) to mainBranch, to the own check
+                                                        branch of the card check or to
+                                                        pushCheck.branch for the full run; never
+                                                        productionBranch, no --force
+  push --delete check-branch|full-check-branch          Deletes that check branch on origin
+      --lease <sha>                                     only while it stands on <sha>; never
+                                                        without --lease. fetch, push and
+                                                        clean-check-branch refuse when an
+                                                        executable pre-push or
+                                                        reference-transaction hook is in effect
+                                                        (also via core.hooksPath); publish-state
+                                                        then names it as the cause
+  publish-state [--no-fetch]                            The checked state for push main (Pro):
+                                                        fetches (not with --no-fetch, after a
+                                                        fetch with git), then JSON with ergebnis,
                                                         commit, zweig, karten, jobs, adresse,
                                                         sicherheit, codeReview, kitStand,
                                                         handgriff, ursache, naechsterSchritt,
                                                         meldung (text for the PO if nothing is
                                                         published); checks and starts nothing
                                                         itself
-  code-review-state --commit <sha>                      The code review for <sha> (Pro), for the
-                                                        full way of push main: JSON with the
-                                                        field codeReview as in publish-state:
-                                                        result, reason, critical findings, the
-                                                        runs since the last publication and the
-                                                        line for the report; reads the status
-                                                        file, no fetch; without Pro null
+  publish-run --run <id>                                Publishes the head of publish run <id>
+                                                        (Pro) without asking: only when the run
+                                                        state is checked green, with security
+                                                        review and code review green at that
+                                                        commit and as a fast-forward on
+                                                        origin/<mainBranch>, no --force; then
+                                                        attempt, integration --pushed, code
+                                                        delivery end with the run's model, catch-up
+                                                        of the main copy only if catch-up-check
+                                                        allows it, no post-push step, deletes only
+                                                        the own check branch with lease. JSON with
+                                                        ergebnis and grund; unknown run id: exit 1
+  code-review-run --commit <sha> [--full]              Runs the code review for <sha> (Pro)
+                                                        immediately before the push: reads the
+                                                        state since origin/<mainBranch>; deadline
+                                                        is the time left until 10 minutes after
+                                                        code delivery begin minus one minute,
+                                                        with --full 10 minutes of its own; cost
+                                                        per attempt against night.chain.costUsd.
+                                                        File .claude/code-review.json (codeReview,
+                                                        anlauf, laeufe). JSON with the field
+                                                        codeReview as in publish-state and
+                                                        anlauf; no fetch; without Pro null.
+                                                        Afterwards the comment "## Code-Review
+                                                        vor dem Veröffentlichen" on every card
+                                                        read
+  code-review-run --commit <sha> --published-with-yes  Records that <sha> was published with yes
+                                                        (veroeffentlichtMitJa in
+                                                        .claude/code-review.json) and notes it on
+                                                        the cards read; starts no code review
   card-check-state [--fetch]                            The state of the card check for session
                                                         line and desktop app (Pro): JSON with
                                                         zustand, ergebnis, stand, karten,

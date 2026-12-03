@@ -23,7 +23,7 @@ Die Konfiguration liegt in `.claude/workflow.config.json` (im Repository, gilt f
 Die relevanten Felder:
 
 - `reviewScope`: `"diff"` (nur git diff seit letztem Push) oder `"full"` (gesamter Quelltext)
-- `reviewModel`: Modell-ID für den Reviewer-Subagent (Default: `claude-opus-4-8`)
+- `reviewModel`: Modell-ID für den Reviewer-Subagent (Default: die Modellvorgabe des Kits, heute `claude-opus-5-5`)
 - `reviewCommand`: Kommandozeile einer fremden CLI (z. B. `codex exec --model gpt-5`), die den Review-Prompt über stdin bekommt
 - `mainBranch`: Basis-Branch für den Diff (Default: `main`)
 
@@ -31,7 +31,7 @@ Die relevanten Felder:
 
 Zwei Lagen entstehen zur Laufzeit trotzdem:
 
-- **Fehlen beide Felder**, gilt der Default `reviewModel: "claude-opus-4-8"` — mit Hinweis. Configs aus der Zeit vor dem Paar kennen keines von beiden, und `/kit-review` darf für sie nicht brechen.
+- **Fehlen beide Felder**, gilt der Default `reviewModel: "claude-opus-5-5"`, die Modellvorgabe des Kits — mit Hinweis. Das Update nimmt eine frühere Vorgabe wie `claude-opus-4-8` aus der Datei, damit die neuere gilt. Configs aus der Zeit vor dem Paar kennen keines von beiden, und `/kit-review` darf für sie nicht brechen.
 - **Sind beide gesetzt**, bricht `/kit-review` mit Verweis auf die Oder-Regel ab, statt still eines zu bevorzugen. Der Installer lässt diese Lage nicht zu (Issue #433), ein Handedit an der Config schon — und welches der beiden dann gemeint war, weiß nur der Mensch.
 
 Fehlt `reviewScope`, nutze `"diff"` als Default und weise darauf hin.
@@ -54,22 +54,27 @@ Bleibt die Ausgabe von `printenv TMPDIR` leer (Linux und WSL2 ohne Sandbox), gil
 ```bash
 git diff origin/<mainBranch>...HEAD > <tmpdir>/review-material.txt
 ```
-`<mainBranch>` ist der Wert aus der Config (Default: `main`). Falls kein Remote-Commit existiert: `git diff HEAD~1 HEAD > <tmpdir>/review-material.txt` (letzter Commit).
+`<mainBranch>` ist der Wert aus der Config (Default: `main`). Der Basis-Commit `<basis>` ist `origin/<mainBranch>`. Falls kein Remote-Commit existiert, ist `<basis>` stattdessen `HEAD~1` (letzter Commit), und das Material entsteht so:
+```bash
+git diff HEAD~1 HEAD > <tmpdir>/review-material.txt
+```
 
 **Bei `reviewScope: "full"`:**
 Alle relevanten Quelltext-Dateien (keine Build-Artefakte, keine `node_modules`, keine `.git`-Inhalte) nacheinander in `<tmpdir>/review-material.txt`, jede mit einer Kopfzeile `=== <pfad> ===` davor.
 
 ### 2. Reviewer starten
 
-Den Prüfauftrag montiert das Kit aus den Rollen `kit/rollen/code-review.md` und `kit/rollen/sicherheit.md`, der Artenliste und dem Material aus Schritt 1; die Session schreibt keinen Prompt und füllt nichts selbst ein:
+Den Prüfauftrag montiert das Kit aus den Rollen `kit/rollen/code-review.md`, `kit/rollen/sicherheit.md` und `kit/rollen/auftragstreue.md`, der Artenliste und dem Material aus Schritt 1; die Session schreibt keinen Prompt und füllt nichts selbst ein. Die Karten der Auftragstreue ermittelt `--cards-from` aus den Commits von `<basis>` bis `HEAD`, samt ihrem Abschnitt `## Akzeptanzkriterium` (Plan #2581, E12):
 
 ```bash
-node .claude/kit/board.mjs issue-review review-brief --role code-review --role sicherheit --material-file <tmpdir>/review-material.txt --file <tmpdir>/review-auftrag.md
+node .claude/kit/board.mjs issue-review review-brief --role code-review --role sicherheit --role auftragstreue --material-file <tmpdir>/review-material.txt --cards-from <basis> --file <tmpdir>/review-auftrag.md
 ```
+
+`<basis>` ist der Basis-Commit aus Schritt 1: `origin/<mainBranch>`, ohne Remote-Commit `HEAD~1`. Material und Karten gehen so vom selben Stand aus; ein Remote-Anker, den es nicht gibt, endete mit `commit-unbekannt` (Issue #2722).
 
 Eingebettete Blobs im Material (Base64-Literale ab 1000 Zeichen) kürzt das Kit selbst und meldet ihre Zahl als `blobsGekuerzt`; ihre Quellen stehen, sofern geändert, selbst im Diff. Gekürzt wird nur ein Blob, dessen Inhalt als versionierte Datei im Projekt liegt, oder einer in einer entfernten Zeile; jeder andere bleibt stehen und zählt als `blobsErhalten` (Issue #2083). Der Platzhalter nennt Länge, SHA-256 des Inhalts und den Quellpfad (Issue #2127).
 
-Beide Teile stehen in derselben Datei, jeder hinter `--- ROLLE <name> ---`, und derselbe Prüfer liest sie in einem Lauf. Der Sicherheitsteil steht nur in der Rolle `sicherheit`; die Prüfung vor jedem `push main` nutzt ihn allein (`/push-main`, Schritt 5).
+Alle drei Teile stehen in derselben Datei, jeder hinter `--- ROLLE <name> ---`, und derselbe Prüfer liest sie in einem Lauf. Die Antwort von `review-brief` nennt `karten`, `ohneKriterium` und `ohneKarte`; Schritt 3 braucht sie. Der Sicherheitsteil steht nur in der Rolle `sicherheit`; die Prüfung vor jedem `push main` nutzt ihn allein (`/push-main`, Schritt 5).
 
 Welcher der beiden Wege gilt, entscheidet das gesetzte Feld aus der Vorbedingung:
 
@@ -106,6 +111,8 @@ TEIL2
 ```bash
 node .claude/kit/board.mjs pro run findings -- check --file <tmpdir>/id-review.md
 ```
+
+**Auftragstreue.** Die Funde aus dem Teil `--- ROLLE auftragstreue ---` stehen im selben Kommentar unter der Zwischenüberschrift `### Auftragstreue`, in derselben Fundblock-Form wie die Funde des Code-Reviews, jeder mit der Karte, auf die er sich bezieht. Darunter nennt der Abschnitt jede Karte aus `ohneKriterium` mit dem Grund „ohne Akzeptanzkriterium, nicht geprüft“ und jede Änderung aus `ohneKarte` als „keiner Karte zugeordnet“. Von Hand entstehen keine Karten, und nichts hält an: Ein Fund KRITISCH der Auftragstreue steht im Ergebnis wie einer des Code-Reviews (Plan #2581, E13).
 
 Meldet das Kommando fehlende Angaben, fordert die Session sie beim Reviewer genau **einmal** nach und schreibt die Datei neu. Bleibt eine Angabe danach aus, trägt der betroffene Fundblock die Zeile `Angaben: unvollstaendig`. **Kein Gate:** Weder eine fehlende Angabe noch eine ausgebliebene Nachlieferung hält den Lauf auf; scheitert das Kommando selbst, steht das als eine Zeile im Kommentar. Der Kommentar geht in jedem dieser Fälle ans Board — der Ausfallpfad aus Schritt 2 bleibt davon unberührt, denn ein Review, der nicht lief, liefert nichts.
 

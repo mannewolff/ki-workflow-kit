@@ -10,7 +10,7 @@
  *
  * Schluessel einer Einstellung ist ihr englischer Pfad, wie die Datei ihn schreibt
  * (`night.chain`, `app.brand.accent`). Abschnitte sind die Teile nach Zweck aus
- * config-teile.mjs, Teile die Kennungen aus `TEILE` in kit/settings.mjs.
+ * config-arten.mjs, Teile die Kennungen aus `TEILE` in kit/settings.mjs.
  * test/app-texte.test.mjs haelt die Namen frei von Entwicklerbegriffen und verlangt fuer jede
  * Einstellung, die die Oberflaeche zeigt, einen Namen in beiden Sprachen.
  *
@@ -24,15 +24,12 @@
 const paar = (de, en) => Object.freeze({ de, en });
 
 /**
- * Je Teil nach Zweck sein Name, wie die Doku-Seite zu den Einstellungen ihn als Ueberschrift
- * fuehrt (Issue #2193, Plan #2022 E2): Die ersten drei sind die Teile der Oberflaeche,
- * „Vom Kit verwaltet“ steht als Kennzeichen am Ende von „Feinabstimmung“ (E1).
+ * Je Teil sein Name, wie die Doku-Seite zu den Einstellungen ihn als Ueberschrift fuehrt: die zwei
+ * Teile der Oberflaeche aus dem Katalog kit/board/config-arten.mjs (Issue #2609, Plan #2593 E10).
  */
 export const ABSCHNITTE = Object.freeze({
   einrichten: paar("Beim Einrichten nötig", "Needed at setup"),
-  lohnt: paar("Lohnt sich", "Worth setting"),
-  fein: paar("Feinabstimmung", "Fine-tuning"),
-  verwaltet: paar("Vom Kit verwaltet", "Managed by the kit"),
+  vorgabe: paar("Vorgabe genügt", "Default is enough"),
 });
 
 /** Die Ueberschriften der zusammengefassten Teile je Kennung. */
@@ -41,7 +38,8 @@ export const TEILE = Object.freeze({
   m2: paar("Wer wen prüft", "Who reviews whom"),
   m3: paar("Prüfstufen", "Review stages"),
   m10: paar("Wiederkehrende Funde", "Recurring findings"),
-  m4: paar("Prüfungen und Bereiche", "Checks and areas"),
+  m4: paar("Prüfungen", "Checks"),
+  m12: paar("Bereiche — wachsen mit dem Projekt", "Areas — grow with the project"),
   m6: paar("Automatischer Durchlauf", "Automatic run"),
   m8: paar("Aufwand", "Workload"),
   m9: paar("Wirksamkeit der Prüfungen", "Effectiveness of checks"),
@@ -69,7 +67,6 @@ export const EINSTELLUNGEN = Object.freeze({
   "strictnessOverrides.quality": paar("Gütemessung als Pflicht", "Quality measurement required"),
   "strictnessOverrides.security": paar("Zeitpunkt der Sicherheitsprüfung", "When the security check runs"),
   "strictnessOverrides.codeReview": paar("Code-Review von selbst", "Automatic code review"),
-  "strictnessOverrides.reviewers": paar("Zahl der Prüfer", "Number of reviewers"),
   "strictnessOverrides.deliveryCatchUp": paar("Vor dem Betrieb nachholen", "Catch up before going live"),
   qualityCommands: paar("Qualitätsmessungen", "Quality measurements"),
   formatFixCommand: paar("Automatische Formatierung", "Automatic formatting"),
@@ -78,7 +75,6 @@ export const EINSTELLUNGEN = Object.freeze({
   productionBranch: paar("Stand für den Betrieb", "Live state"),
   commitGate: paar("Prüfung beim Festhalten der Arbeit", "Check when work is saved"),
   hotfixMinutes: paar("Zieldauer einer schnellen Behebung", "Target time for a quick fix"),
-  packageSizeLines: paar("Größenmarke für Arbeitspakete", "Size target for work packages"),
   runsInstance: paar("Laufender Betrieb vorhanden", "Live system in operation"),
   pushCheck: paar("Ort der Prüfung vor dem Teilen", "Where checks run before sharing"),
   "pushCheck.machine": paar("Name dieses Rechners beim Prüfen", "Name of this computer when checking"),
@@ -89,14 +85,8 @@ export const EINSTELLUNGEN = Object.freeze({
   reviewModel: paar("KI für die Durchsicht", "AI for the review"),
   reviewCommand: paar("Anderes Werkzeug für die Durchsicht", "Other tool for the review"),
   reviewFamily: paar("Familie des Prüfwerkzeugs", "Family of the review tool"),
+  reviewEnv: paar("Variablen für das Prüfwerkzeug", "Variables for the review tool"),
   reviewReadLimit: paar("Nur-Lesen-Schutz der Durchsicht", "Read-only protection for the review"),
-  triggers: paar("Sätze für die Freigaben", "Approval phrases"),
-  "triggers.go": paar("Satz für „Umsetzung starten“", "Phrase for “Start implementation”"),
-  "triggers.push": paar("Satz für „An das Team geben“", "Phrase for “Share with team”"),
-  "triggers.merge": paar("Satz für „In den Betrieb übernehmen“", "Phrase for “Go live”"),
-  "triggers.hotfix": paar("Satz für „Schnell beheben“", "Phrase for “Quick fix”"),
-  "triggers.rollback": paar("Satz für „Zur Vorversion zurück“", "Phrase for “Back to previous version”"),
-  "triggers.backup": paar("Satz für „Sichern“", "Phrase for “Back up”"),
   local: paar("Aufgabenliste auf diesem Rechner", "Task list on this computer"),
   "local.issuesDir": paar("Ordner der Aufgaben", "Task folder"),
   columns: paar("Spalten der Aufgabentafel", "Columns of the task board"),
@@ -118,23 +108,15 @@ export const EINSTELLUNGEN = Object.freeze({
   "reviewStages.plan": paar("Umsetzungsplan", "Implementation plan"),
   "reviewStages.issue": paar("Aufgabe", "Task"),
   "night.chain": paar("Automatischer Durchlauf", "Automatic run"),
-  "night.status": paar("Anzeige des Stands", "Status display"),
   "night.model": paar("KI für unbeaufsichtigte Arbeit", "AI for unattended work"),
-  "night.models": paar("Verfügbare KI-Modelle", "Available AI models"),
   "night.tiers": paar("KI je Schwierigkeit", "AI per difficulty"),
   "night.tiers.hard": paar("Schwere Aufgaben", "Hard tasks"),
   "night.tiers.medium": paar("Mittlere Aufgaben", "Medium tasks"),
   "night.tiers.easy": paar("Leichte Aufgaben", "Easy tasks"),
-  "night.tierRule": paar("Regel für die Schwierigkeit", "Difficulty rule"),
-  "night.stuckAfter": paar("Anhalten nach wiederholtem Scheitern", "Stop after repeated failures"),
-  "night.goalImplementationMin": paar("Zieldauer einer Umsetzung", "Target time per implementation"),
   "night.concurrentPackages": paar("Gleichzeitige Aufgaben", "Tasks at the same time"),
   "night.implementationNightMin": paar("Zeitrahmen eines Umsetzungslaufs", "Implementation run time limit"),
   "night.implementationCostUsd": paar("Kostenrahmen je Umsetzung", "Cost limit per implementation"),
-  "night.logRetentionDays": paar("Aufbewahrung der Aufzeichnungen", "How long records are kept"),
   checkRun: paar("Täglicher Prüfdurchlauf", "Daily review run"),
-  "checkRun.label": paar("Kennzeichen für den Prüfdurchlauf", "Marker for the review run"),
-  "checkRun.checkMin": paar("Zeitrahmen je Prüfung", "Time limit per review"),
   "checkRun.costUsd": paar("Kostenrahmen je Durchlauf", "Cost limit per run"),
   pacer: paar("Taktgeber", "Pacer"),
   "pacer.enabled": paar("Taktgeber eingeschaltet", "Pacer switched on"),
@@ -143,6 +125,9 @@ export const EINSTELLUNGEN = Object.freeze({
   "pacer.intervalMinutes": paar("Abstand zwischen zwei Durchgängen", "Interval between two passes"),
   "pacer.machine": paar("Rechner des Taktgebers", "Computer of the pacer"),
   "pacer.dialogMinutes": paar("Abstand beim Dialog", "Interval for dialogue"),
+  publishRun: paar("Veröffentlichungslauf", "Publish run"),
+  "publishRun.deadline": paar("Endzeit des Laufs", "Deadline of the run"),
+  "publishRun.costUsd": paar("Kostendeckel je Lauf", "Cost cap per run"),
   hosting: paar("Fernbetrieb", "Remote operation"),
   "hosting.mode": paar("Betrieb beim Anbieter", "Operation at the provider"),
   backup: paar("Sichern", "Backup"),
@@ -150,10 +135,7 @@ export const EINSTELLUNGEN = Object.freeze({
   checkLimits: paar("Zeitgrenzen der Prüfungen", "Time limits of checks"),
   "checkLimits.workMin": paar("Obergrenze beim Arbeiten", "Limit while working"),
   "checkLimits.publishMin": paar("Obergrenze vor dem Veröffentlichen", "Limit before publishing"),
-  "checkLimits.silenceMin": paar("Erlaubte Stille bei Mutationsprüfungen", "Allowed silence in mutation checks"),
-  workload: paar("Aufwand", "Workload"),
-  effectiveness: paar("Wirksamkeit der Prüfungen", "Effectiveness of checks"),
-  findings: paar("Wiederkehrende Funde", "Recurring findings"),
+  "checkLimits.silenceMin": paar("Stille bis zum Abbruch", "Silence before abort"),
   history: paar("Frühere Anforderungen suchen", "Look up earlier requirements"),
   scenariosFrom: paar("Szenarien verlangt ab", "Scenarios required from"),
   contractRepos: paar("Partnerprojekte", "Partner projects"),
@@ -166,9 +148,6 @@ export const EINSTELLUNGEN = Object.freeze({
   "app.publish.team": paar("Satz zu „An das Team geben“", "Sentence for “Share with team”"),
   "app.publish.production": paar("Satz zu „In den Betrieb übernehmen“", "Sentence for “Go live”"),
   "app.controlCenterUrl": paar("Adresse des Leitstands", "Control center address"),
-  "app.quickFix": paar("Rahmen für „Gleich erledigen“", "Limit for “Do it now”"),
-  "app.quickFix.timeMin": paar("Zeitrahmen", "Time limit"),
-  "app.quickFix.costUsd": paar("Kostenrahmen", "Cost limit"),
   "app.priorities": paar("Prioritäten", "Priorities"),
 });
 

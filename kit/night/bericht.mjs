@@ -38,6 +38,7 @@ import { abschnittLesen, leseKarte } from "./abhaengigkeiten.mjs";
 import { COLUMN_DEFAULTS } from "../board/grundlagen.mjs";
 import { UMFANG_WERT, paketGroesseMarke } from "../board/geschuetzt.mjs";
 import { meldungBauen } from "../board/meldung.mjs";
+import { erzeugtePfade } from "../checks.mjs";
 import { pruefzweigOffenLesen } from "../board/arbeitskopie.mjs";
 // Die Marker in Body und Kommentaren gelten unter beiden Namen (Issue #1443, Plan #1420 E15).
 import { leseMarker, erkenneMarker, ueberschriftZeile, markerName, prozessSprache, text } from "../board/namen.mjs";
@@ -374,9 +375,39 @@ function pruefSummenzeile(pruefungen) {
  */
 export function pruefBericht(pruefungen, einheiten = [], zielMin = undefined, lauf = null) {
   const zahlen = [...prueflaufZeilen(einheiten, zielMin), ...gleichzeitigZeilen(einheiten, lauf), ...kostenbudgetZeilen(lauf),
-    ...integrationZeilen(lauf), ...reviewKartenZeilen(lauf), ...sicherungZeilen(lauf)];
+    ...integrationZeilen(lauf), ...sicherungZeilen(lauf), ...kartenpruefungZeilen(einheiten, lauf)];
   if (pruefungen.length === 0) return [t("pruefKeineRunde"), ...zahlen];
   return [t("pruefKopf"), ...pruefungen.flatMap(pruefZeilen), pruefSummenzeile(pruefungen), ...zahlen];
+}
+
+/** Kosten in Dollar wie in der Planzeile der Kette, ohne Betrag „unbekannt“. */
+function kostenText(kosten) {
+  return typeof kosten === "number" && Number.isFinite(kosten) ? `${kosten.toFixed(2)} $` : t("kostenUnbekanntWert");
+}
+
+/**
+ * Dauer und Kosten je Paket bis zum Ende der Pruefung je Karte (Issue #2847, Plan #2837 E12,
+ * Fachplan #2834 Kriterium 6): nur, wenn der Lauf eine Pruefung je Karte gestartet hat
+ * (`lauf.kartenpruefung`). Je Paket Dauer und Kosten der Umsetzung, Wiederholungen eingeschlossen
+ * (`dauerMs` der Einheit, Kosten aus den Kennzahlen der Sitzung); danach die Pruefung je Karte:
+ * „laeuft noch“, bis sie ihren Nachtrag geschrieben hat, dann je Pruefung eine Zeile mit Dauer,
+ * Kosten und Paketen. Eine Pruefung ueber mehrere Pakete steht einmal da, ihre Kosten werden nicht
+ * auf die Pakete verteilt.
+ */
+function kartenpruefungZeilen(einheiten, lauf) {
+  const kp = lauf?.kartenpruefung;
+  if (!kp || typeof kp !== "object") return [];
+  const pakete = (Array.isArray(einheiten) ? einheiten : []).filter((e) => e?.pruefung);
+  const zeilen = [t("dauerKostenKopf"), ...pakete.map((e) => t("dauerKostenPaket", {
+    id: e.id, minuten: minutenText(endlicheZahl(e.dauerMs) ?? 0), kosten: kostenText(e.kennzahlen?.kostenUsd),
+  }))];
+  if (kp.zustand !== "fertig") return [...zeilen, t("kartenpruefungLaeuftNoch")];
+  const pruefungen = Array.isArray(kp.pruefungen) ? kp.pruefungen : [];
+  if (pruefungen.length === 0) return [...zeilen, t("kartenpruefungOhneStand")];
+  return [...zeilen, ...pruefungen.map((p) => t("kartenpruefungZeile", {
+    pakete: Array.isArray(p?.pakete) && p.pakete.length > 0 ? p.pakete.map((id) => `#${id}`).join(", ") : t("kartenpruefungOhnePaket"),
+    minuten: minutenText(endlicheZahl(p?.dauerMs) ?? 0), kosten: kostenText(p?.kostenUsd), ergebnis: p?.ergebnis ?? t("strich"),
+  }))];
 }
 
 /** Der Verbrauch, an dem der Lauf ueber Ready anhielt (Issue #1949) — nur, wenn er anhielt. */
@@ -384,19 +415,6 @@ function kostenbudgetZeilen(lauf) {
   const stand = lauf?.kostenbudget;
   if (!stand?.erreicht || endlicheZahl(stand.summeUsd) === null) return [];
   return [t("kostenbudgetZeile", { summe: stand.summeUsd.toFixed(2), deckel: stand.deckelUsd })];
-}
-
-/**
- * Die Karten aus Funden des Code-Reviews am Ende des Laufs (Issue #2543, Plan #2533 E7): die
- * umgesetzten und die liegengebliebenen mit ihrem Grund — nur, wenn der Lauf welche vorfand.
- */
-function reviewKartenZeilen(lauf) {
-  const stand = lauf?.reviewKarten;
-  if (!stand) return [];
-  const ids = (liste) => liste.map((id) => `#${id}`).join(", ");
-  const liegen = stand.grund === "reparatur" ? "reviewKartenLiegenReparatur" : "reviewKartenLiegenRahmen";
-  return [...(stand.umgesetzt.length > 0 ? [t("reviewKartenUmgesetzt", { ids: ids(stand.umgesetzt) })] : []),
-    ...(stand.liegen.length > 0 ? [t(liegen, { ids: ids(stand.liegen) })] : [])];
 }
 
 /** Je Integrationslauf des Laufs eine Zeile (Issue #1984): Anlass, Ergebnis, Pakete und Karten. */
@@ -429,26 +447,49 @@ function sicherungZeilen(lauf) {
  * (AK 8, E22); je Uebernahme die Pruefung des gemeinsamen Standes (AK 6, E15); die hoechste
  * Zahl voller Prueflaeufe des Laufs (AK 7, E20).
  *
- * Die Paketzeilen nur mit `concurrentPackages > 1`: Mit der Vorgabe laeuft die Schleife von
- * heute, und ein „nein“ an jedem Paket waere keine Auskunft. Die Belegung dagegen in jedem
- * Lauf, der sie gemessen hat — auch ein Lauf nacheinander teilt den Rechner mit anderen.
+ * Die Paketzeilen haengen am getrennten Weg (`getrennt` am Laufkopf, Issue #2555, Plan #2546, A6,
+ * A7; #2506 Kriterien 1, 6) oder an `concurrentPackages > 1`: In Pro setzt seit Issue #2553 jeder
+ * Lauf getrennt um, auch mit einem Platz, und die Zeile nennt dann je Paket „getrennt umgesetzt“.
+ * In Community laeuft die Schleife von heute, und ein „nein“ an jedem Paket waere keine Auskunft.
+ * Dazu die offenen Dateien beim Start (Kriterium 2) und je wartendem Paket eine Zeile mit Grund
+ * samt eigener Zaehlzeile (Kriterium 4, E9) — ein wartendes Paket zaehlt nicht als zurueckgestellt.
+ * Die Belegung dagegen in jedem Lauf, der sie gemessen hat — auch ein Lauf nacheinander teilt den
+ * Rechner mit anderen.
  */
 function gleichzeitigZeilen(einheiten, lauf) {
   if (!lauf || typeof lauf !== "object") return [];
   const pakete = (Array.isArray(einheiten) ? einheiten : []).filter((e) => typeof e?.gleichzeitig === "boolean");
+  const getrennt = lauf.getrennt === true;
+  const mehrerePlaetze = (lauf.concurrentPackages ?? 1) > 1;
   const zeilen = [];
-  if ((lauf.concurrentPackages ?? 1) > 1) {
-    zeilen.push(t("gleichzeitigKopf", { n: lauf.concurrentPackages }), ...pakete.map(gleichzeitigPaketZeile));
-    for (const p of Array.isArray(lauf.gemeinsamePruefungen) ? lauf.gemeinsamePruefungen : []) {
-      const dauer = endlicheZahl(p?.dauerMs);
-      zeilen.push(t("gemeinsamePruefungZeile", {
-        id: p?.id, ergebnis: p?.zustand ?? t("strich"), ausgang: wertText("zusammenfuehrung", p?.ausgang),
-        dauer: dauer === null ? t("nichtGemessen") : `${minutenText(dauer)} min`,
-      }));
-    }
+  if (getrennt || mehrerePlaetze) {
+    zeilen.push(mehrerePlaetze ? t("gleichzeitigKopf", { n: lauf.concurrentPackages }) : t("getrenntKopf"),
+      ...pakete.map((e) => gleichzeitigPaketZeile(e, getrennt)), ...gemeinsamePruefungZeilen(lauf.gemeinsamePruefungen),
+      ...wartendZeilen(pakete));
   }
+  const offen = Array.isArray(lauf.offeneDateienBeimStart) ? lauf.offeneDateienBeimStart : [];
+  if (offen.length > 0) zeilen.push(t("offeneDateienBeimStart", { dateien: offen.join(", ") }));
   zeilen.push(...hoechstePrueflaeufeZeile(lauf.hoechstePrueflaeufe, einheiten));
   return zeilen;
+}
+
+/** Je Uebernahme die Pruefung des gemeinsamen Standes (AK 6, E15). */
+function gemeinsamePruefungZeilen(pruefungen) {
+  return (Array.isArray(pruefungen) ? pruefungen : []).map((p) => {
+    const dauer = endlicheZahl(p?.dauerMs);
+    return t("gemeinsamePruefungZeile", {
+      id: p?.id, ergebnis: p?.zustand ?? t("strich"), ausgang: wertText("zusammenfuehrung", p?.ausgang),
+      dauer: dauer === null ? t("nichtGemessen") : `${minutenText(dauer)} min`,
+    });
+  });
+}
+
+/** Je wartendem Paket eine Zeile mit Grund, dazu die eigene Zaehlzeile (Issue #2555, E9). */
+function wartendZeilen(pakete) {
+  const wartend = pakete.filter((e) => e.zusammenfuehrung === "wartet");
+  if (wartend.length === 0) return [];
+  return [...wartend.map((e) => t("wartendZeile", { id: e.id, grund: e.grund ?? t("strich") })),
+    t("wartendZaehlzeile", { n: wartend.length })];
 }
 
 /** Ein Wert aus E22 in der Projektsprache; `null` und Unbekanntes als Strich bzw. wie gelesen. */
@@ -458,10 +499,11 @@ function wertText(art, wert) {
   return Object.hasOwn(TEXTE.de, schluessel) ? t(schluessel) : String(wert);
 }
 
-function gleichzeitigPaketZeile(e) {
+function gleichzeitigPaketZeile(e, getrennt) {
   const wartezeit = endlicheZahl(e.pruefWartezeitMs);
   return t("gleichzeitigPaketZeile", {
     id: e.id,
+    getrennt: getrennt ? t("getrenntUmgesetzt") : "",
     gleichzeitig: e.gleichzeitig ? t("gleichzeitigJa") : t("gleichzeitigNein", { grund: e.nacheinanderGrund ?? t("strich") }),
     wartezeit: wartezeit === null ? t("strich") : `${(wartezeit / 1000).toFixed(1)} s`,
     konflikt: wertText("konflikt", e.konflikt),
@@ -654,19 +696,6 @@ function numstatEintraege(ausgabe) {
     eintraege.push({ pfad, zeilen: (Number(m[1]) || 0) + (Number(m[2]) || 0) });
   }
   return eintraege;
-}
-
-/** Die Pfade unter `pfade`, die das Attribut `linguist-generated` setzen — `null`, wenn git nicht antwortet. */
-function erzeugtePfade(wurzel, pfade) {
-  if (pfade.length === 0) return new Set();
-  const ausgabe = gitAusgabe(wurzel, ["check-attr", "-z", "--stdin", "linguist-generated"], pfade.join("\0"));
-  if (ausgabe === null) return null;
-  const felder = ausgabe.split("\0");
-  const erzeugt = new Set();
-  for (let i = 0; i + 2 < felder.length; i += 3) {
-    if (felder[i + 2] === "set" || felder[i + 2] === "true") erzeugt.add(felder[i]);
-  }
-  return erzeugt;
 }
 
 /**
@@ -955,6 +984,10 @@ function berichtUmsetzung(einheit, pakete, einheiten, ziel) {
     t("umsetzungAngehalten", { liste: liste(stand.angehalten ?? []) }),
     t("umsetzungFestgefahren", { liste: festgefahrenText }),
     t("umsetzungNichtBegonnen", { liste: nichtBegonnenText }),
+    // Die wartenden Pakete mit ihren Dateien (Issue #2556, Plan #2546, E10) — nur, wenn eines wartet.
+    ...((stand.wartend ?? []).length > 0 ? [t("umsetzungWartend", {
+      liste: `${stand.wartend.map((w) => t("wartendEintrag", { bezeichnung: paketBezeichnung(pakete, w.id), dateien: (w.dateien ?? []).join(", ") })).join(", ")}.`,
+    })] : []),
     // Die Prueflaeufe und die Zielmarke (Issue #926, E6) — derselbe Block, den die
     // Umsetzungslauf ins Protokoll schreibt. Beide Berichtsorte nennen dieselben Zahlen,
     // damit keiner von beiden der Ort ist, an dem eine Messung fehlt.
@@ -998,6 +1031,8 @@ function fehlendGrund(umsetzung, id) {
   const zurueck = (umsetzung.zurueckgestellt ?? []).find(gleich);
   if (zurueck) return t("fehlendZurueck", { grund: zurueck.grund });
   if ((umsetzung.angehalten ?? []).some(gleich)) return t("fehlendAngehalten");
+  const wartet = (umsetzung.wartend ?? []).find(gleich);
+  if (wartet) return t("fehlendWartet", { dateien: (wartet.dateien ?? []).join(", ") });
   const fest = (umsetzung.festgefahren ?? []).find(gleich);
   if (fest) return t("fehlendFestgefahren", { pruefung: fest.pruefung });
   const offen = (umsetzung.nichtBegonnen ?? []).find(gleich);
@@ -1206,9 +1241,16 @@ function berichtAusgang(einheit, pakete) {
   return zeilen;
 }
 
-/** Der Abschnitt Hinweise: heute nur der fehlende Stichtag `szenarienAb` (Issue #1593, E14); ohne ihn entfaellt er. */
-function berichtHinweise(stichtagFehlt) {
-  return stichtagFehlt ? [t("hinweiseKopf"), "", t("stichtagFehlt", { hinweis: stichtagFehlt }), ""] : [];
+/**
+ * Der Abschnitt Hinweise: der fehlende Stichtag `szenarienAb` (Issue #1593, E14) und die
+ * Sammelmeldung des Laufs mit ihrer Nummer (Issue #2891, Plan #2858, E2, E19); ohne beide entfaellt er.
+ */
+function berichtHinweise(stichtagFehlt, sammelmeldung = null) {
+  const zeilen = [
+    ...(stichtagFehlt ? [t("stichtagFehlt", { hinweis: stichtagFehlt })] : []),
+    ...(sammelmeldung ? [t("sammelmeldungHinweis", { karte: sammelmeldung })] : []),
+  ];
+  return zeilen.length > 0 ? [t("hinweiseKopf"), "", ...zeilen, ""] : [];
 }
 
 // --- Der Teil fuer den PO (Issue #2297, Plan #2238 A3, A6, E5; Fachplan #1821, Kriterium 4) ---
@@ -1283,8 +1325,12 @@ function poNichtGeklappt(einheit, stand, pakete) {
 
 const poAbschnitt = (kopf, sachen) => (sachen.length > 0 ? [kopf, ...sachen.map((s) => `- ${s.zeile}`)].join("\n") : null);
 
-/** Der Teil fuer den PO als `was` und `handlungen` fuer `meldungBauen`, in der Folge des Lesens. */
-function berichtPoTeil(einheit, pakete) {
+/**
+ * Der Teil fuer den PO als `was` und `handlungen` fuer `meldungBauen`, in der Folge des Lesens.
+ * Die Sammelmeldung (Issue #2891) steht als eigener Satz darunter, nicht unter „Wartet auf dich“
+ * und ohne eigene Handlung: Sie ist keine wartende Sache, ihre Eintraege prueft der Mensch in Ruhe.
+ */
+function berichtPoTeil(einheit, pakete, sammelmeldung = null) {
   const stand = einheit.stufen?.umsetzung;
   const testbar = (stand?.umgesetzt ?? []).map(eintragId);
   const wartet = [...poHalte(einheit, stand, pakete), ...poMenschenschritte(stand, pakete), ...poNichtBegonnen(stand, pakete), ...poFreigabe(einheit, stand, pakete)];
@@ -1294,6 +1340,7 @@ function berichtPoTeil(einheit, pakete) {
       testbar.length > 0 ? t("poTestbar", { liste: poBezeichnungen(pakete, testbar) }) : t("poNichtsZumTesten"),
       poAbschnitt(t("poWartetKopf"), wartet),
       poAbschnitt(t("poNichtGeklapptKopf"), schief),
+      sammelmeldung ? t("poSammelmeldung", { karte: sammelmeldung }) : null,
     ].filter(Boolean).join("\n\n"),
     handlungen: [...(testbar.length > 0 ? [t("poTesten")] : []), ...[...wartet, ...schief].map((s) => s.handlung)],
   };
@@ -1309,6 +1356,8 @@ export function berichtBauen(einheit, {
   kitStand = ZUSTAND.LAUF?.kitStand ?? null,
   // Der Hinweis auf den fehlenden Stichtag `szenarienAb` (Issue #1593, Plan #1588 E14) oder `null`.
   stichtagFehlt = null,
+  // Die Nummer der Sammelmeldung, in die diese Kette geschrieben hat (Issue #2891), oder `null`.
+  sammelmeldung = null,
 } = {}) {
   const stufen = einheit.stufen ?? {};
   const z = [];
@@ -1354,12 +1403,12 @@ export function berichtBauen(einheit, {
   if ((einheit.ueberholtUnbestaetigt ?? []).length > 0) {
     z.push(t("unbestaetigtKopf"), "", ...einheit.ueberholtUnbestaetigt.map((e) => t("unbestaetigtZeile", { id: e.id, grund: e.grund })), "");
   }
-  z.push(...berichtHinweise(stichtagFehlt));
+  z.push(...berichtHinweise(stichtagFehlt, sammelmeldung));
   if (kitStand) z.push(kitStandZeile(kitStand), "");
   z.push(t("berichtSchluss"), "");
   // Die feste Ueberschrift bleibt erste Zeile, darunter der Teil fuer den PO (E5).
   const kopf = `${berichtAnker()} ${stempel ?? ZUSTAND.LAUF_STEMPEL ?? t("ohneStempel")}`;
-  return meldungBauen({ kopf, ...berichtPoTeil(einheit, pakete), einzelheiten: z.join("\n"), ziel: "board" });
+  return meldungBauen({ kopf, ...berichtPoTeil(einheit, pakete, sammelmeldung), einzelheiten: z.join("\n"), ziel: "board" });
 }
 
 // Die Ergebnisse der Vorbereitung im Wortlaut des Fachplans (#1192, Kriterium 16) stehen als
@@ -1594,5 +1643,6 @@ export function berichtFuerKette(kette, einheit, ergebnis) {
     // "N von M" zaehlte sie mit.
     einheiten: ketteEinheiten(kette), zielUmsetzungMin: ZUSTAND.config?.night?.zielUmsetzungMin,
     stichtagFehlt: kette.stichtagFehlt ?? null,
+    sammelmeldung: kette.sammelmeldung ?? null,
   });
 }

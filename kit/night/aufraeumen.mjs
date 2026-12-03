@@ -56,10 +56,13 @@ const TAGESPROTOKOLL = /^night-run-\d{4}-\d{2}-\d{2}\.log$/;
 // SYNC: dieselbe Frist in `kit/checks.mjs` (PROTOKOLL_FRIST_MS).
 const AUSGABEN_FRIST_TAGE = 7;
 
-/** Die Frist in Tagen aus der Config; fehlt das Feld oder ist es keine ganze Zahl ab 1, gilt die Vorgabe. */
-export function protokollFrist(config) {
+/**
+ * Die Frist in Tagen aus der Config; fehlt das Feld oder ist es keine ganze Zahl ab 1, gilt
+ * `vorgabe` — ein Test reicht damit eine Frist am Leser vorbei (Plan #2593, E13).
+ */
+export function protokollFrist(config, vorgabe = PROTOKOLL_FRIST_VORGABE) {
   const wert = config?.night?.protokollFristTage;
-  return Number.isInteger(wert) && wert >= 1 ? wert : PROTOKOLL_FRIST_VORGABE;
+  return Number.isInteger(wert) && wert >= 1 ? wert : vorgabe;
 }
 
 /** Juengste Aenderungszeit und Groesse aller Dateien unter einem Ordner; ein leerer Ordner zaehlt mit seiner eigenen. */

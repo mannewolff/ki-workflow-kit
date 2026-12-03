@@ -110,11 +110,13 @@ export const PRO_TEILE = Object.freeze({
   // Die Achse `card-check`: die Pruefung je fertiger Karte (Issue #2149, Plan #2145 E2 bis E5), geladen
   // ueber `proLaden` wie `build-verdict`. Dazu der Beleg der Release-Ableitung (Issue #2248, Plan #2242
   // E3), der `releaseCommit` der Pruefung je Karte mitbenutzt, die Ableitung des Pruefstands (Issue #2315)
-  // und das selbsttaetige Code-Review, das nur mit der Pruefung je Karte laeuft (Issue #2540, Plan #2533 E11).
+  // und das selbsttaetige Code-Review, das nur mit der Pruefung je Karte laeuft (Issue #2540, Plan #2533 E11),
+  // die Auswertung der Codeanalyse (Issue #2651, Plan #2645 A3) und das Buch der Befunddichte (Issue #2768, Plan #2755 E4).
   "card-check": Object.freeze({
     dateien: Object.freeze([
       "kit/night/kartenpruefung.mjs", "kit/texte/night-kartenpruefung.mjs", "kit/checks/release.mjs", "kit/texte/checks-release.mjs",
-      "kit/night/pruefanzeige.mjs", "kit/texte/night-pruefanzeige.mjs", "kit/night/codereview.mjs",
+      "kit/night/pruefanzeige.mjs", "kit/texte/night-pruefanzeige.mjs", "kit/night/codereview.mjs", "kit/night/codeanalyse.mjs",
+      "kit/night/befunddichte.mjs",
     ]),
     muster: Object.freeze([]),
   }),

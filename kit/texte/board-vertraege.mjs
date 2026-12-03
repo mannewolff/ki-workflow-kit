@@ -29,7 +29,7 @@ export const TEXTE = Object.freeze({
     urlFehlt: "Das Partnerrepo „{name}“ in `vertragsRepos` trägt keine `url`.",
     gitGescheitert: "git {befehl} scheiterte: {grund}",
     zweigFehlt: "Der Zweig „{zweig}“ fehlt in {url}.",
-    offen: "Offene Verträge ohne Zeile `{entschieden}`: {nummern}. Unter „## {fragen}“ steht eine Frage an den Menschen, die {nummern} aufzählt; die erste Zeile dort ist nicht `- Keine.`. Dabei wird `{abgleich}` nicht geändert und keine Zeile `{entschieden}` eingetragen — die schreibt nur, wer die Antwort des Menschen hat.",
+    offen: "Offene Verträge ohne Zeile `{entschieden}`: {nummern}. Die Sitzung entscheidet nur die eigene Seite: Sie passt den Plan an, trägt je Vertrag `{entschieden} {planAngepasst}` mit dem Vermerk ein, dass sie entschieden hat, und meldet die Entscheidung mit einer Zeile `{gemeldet}` an ihrem Eintrag unter „## {entscheidungen}“; das andere Repo ändert sie nie. Sonst steht unter „## {fragen}“ eine Frage an den Menschen, die {nummern} aufzählt; die erste Zeile dort ist nicht `- Keine.`. `{abgleich}` wird dabei nicht geändert; `{entschieden}` mit einem anderen Wert als `{planAngepasst}` schreibt nur, wer die Antwort des Menschen hat.",
   }),
   en: Object.freeze({
     fehlt: "The config names a partner repo in `vertragsRepos` ({repos}), but there is no subsection `### {ueberschrift}` at the end of \"## {entscheidungen}\". It holds one entry `- V<n>:` per definition the other repo reads or writes; if the plan defines none, the line `{leer}`.",
@@ -45,6 +45,6 @@ export const TEXTE = Object.freeze({
     urlFehlt: "The partner repo \"{name}\" in `vertragsRepos` has no `url`.",
     gitGescheitert: "git {befehl} failed: {grund}",
     zweigFehlt: "The branch \"{zweig}\" is missing in {url}.",
-    offen: "Open contracts without a line `{entschieden}`: {nummern}. Under \"## {fragen}\" there is a question to the human that lists {nummern}; the first line there is not `- Keine.`. `{abgleich}` is not changed for this, and no line `{entschieden}` is added — only someone who has the human's answer writes it.",
+    offen: "Open contracts without a line `{entschieden}`: {nummern}. The session decides only its own side: it adjusts the plan, adds `{entschieden} {planAngepasst}` per contract with the note that it decided, and reports the decision with a line `{gemeldet}` at its entry under \"## {entscheidungen}\"; it never changes the other repo. Otherwise there is a question to the human under \"## {fragen}\" that lists {nummern}; the first line there is not `- Keine.`. `{abgleich}` is not changed for this; `{entschieden}` with a value other than `{planAngepasst}` is written only by someone who has the human's answer.",
   }),
 });

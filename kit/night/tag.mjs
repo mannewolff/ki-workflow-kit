@@ -43,7 +43,7 @@ import { LOKALER_KOMMENTARKOPF, PRUEFLAUF_BUDGET_DEFAULTS, SESSION_ABHAENGIGKEIT
   ladePruefLaufBudget, leseErgebnisText, leseKennzahlen, neueKommentare, pruefLaufBudgetDefaults,
   runSession, kennzeichenName, kennzeichenNamen } from "./session.mjs";
 import { hatFachplanReviewMarker, hatPlanReviewMarker } from "./bericht.mjs";
-import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, hatKlaerenLabel, vermerkBauen, wartendeSession } from "./wartend.mjs";
+import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, hatKlaerenLabel, laufMeldung, vermerkBauen, wartendeSession } from "./wartend.mjs";
 import { KETTE_ZUSATZ, REVIEW_FERTIG_LABEL, auswahlMenge, beanspruchtGrund, belegteWurzeln, budgetDefaultsZeile,
   hatReviewFertigLabel, trackerImWorktreeUmleiten, vorabStandSetzen, wartendVermerken } from "./kette.mjs";
 
@@ -641,6 +641,13 @@ async function pruefLaufRunden(lauf, kandidaten, ergebnisse) {
       // Eine halb gelesene Pruefung waere der teurere Fehler.
       if (lauf.kosten.kostenSumme > lauf.budget.kostenUsd) {
         const grund = t("kostenbudget", { summe: lauf.kosten.kostenSumme.toFixed(2), deckel: lauf.budget.kostenUsd, nummer });
+        // Ein Eintrag fuer die Sammelmeldung, die `laufAbschliessen` am Ende schreibt (Issue #2888,
+        // Plan #2858, E7, E19; Fachplan #2855, Kriterium 4): Deckel und Kosten. Zeitgrenzen und
+        // Haengen einer Sitzung traegt `runSession` selbst ein.
+        laufMeldung({
+          regel: "kosten-prueflauf", gegenstand: t("kostenbudgetGegenstand"), text: t("kostenbudgetMeldung"),
+          grenze: `${lauf.budget.kostenUsd} USD`, wert: `${lauf.kosten.kostenSumme.toFixed(2)} USD`,
+        });
         for (const rest of kandidaten.slice(nummer)) {
           pruefLaufOhneSession(ergebnisse, rest.id, rest.title ?? "", "uebersprungen", grund);
           pruefLaufStandSetzen(rest.id, { ausgang: "uebersprungen", grund });

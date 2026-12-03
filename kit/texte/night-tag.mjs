@@ -66,6 +66,9 @@ export const TEXTE = Object.freeze({
     kandidat: "  #{id} {titel} -> Pruefung {nummer}/{gesamt} (Fassung {fassung})",
     worktree: "Worktree des Laufs: {pfad}",
     kostenbudget: "Kostenbudget: {summe} $ von {deckel} $ nach Pruefung {nummer}",
+    // Der Eintrag der Sammelmeldung (Issue #2888, Plan #2858, E7).
+    kostenbudgetGegenstand: "Prüflauf",
+    kostenbudgetMeldung: "Der Prüflauf hat seinen Kostendeckel erreicht und keine weitere Karte begonnen; die übrigen behalten ihr Kennzeichen.",
     worktreeEntfernt: "Liegengebliebenen Worktree entfernt: {pfad}",
     ergebnisliste: "Ergebnisliste des Prueflaufs:",
     beendet: "Prueflauf beendet: {geprueft} geprueft, {klaeren} mit wartender Entscheidung, {unvollstaendig} unvollstaendig, "
@@ -125,6 +128,8 @@ export const TEXTE = Object.freeze({
     kandidat: "  #{id} {titel} -> check {nummer}/{gesamt} (revision {fassung})",
     worktree: "Worktree of the run: {pfad}",
     kostenbudget: "Cost budget: {summe} $ of {deckel} $ after check {nummer}",
+    kostenbudgetGegenstand: "check run",
+    kostenbudgetMeldung: "The check run reached its cost cap and began no further card; the others keep their label.",
     worktreeEntfernt: "Leftover worktree removed: {pfad}",
     ergebnisliste: "Result list of the check run:",
     beendet: "Check run finished: {geprueft} checked, {klaeren} with pending decision, {unvollstaendig} incomplete, "

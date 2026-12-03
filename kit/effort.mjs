@@ -85,7 +85,7 @@ const { ausgabe: ausgabeDerInstallation = () => "pro" } =
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.3.0";
+const KIT_VERSION = "6.4.0";
 
 const CLAUDE_DIR = ".claude";
 const STAND_DATEI = "aufwand.json";
@@ -113,13 +113,13 @@ const STUFE_MITTEL = "mittel";
  * damit ein bestehendes Projekt die Auswertung bekommt, sobald es die neue Fassung des
  * Werkzeugkastens erhaelt, ohne weitere Einrichtung (Kriterium 12).
  */
-const VORGABE_LAEUFE = 10;
-const VORGABE_SCHWELLEN = {
+export const VORGABE_LAEUFE = 10;
+export const VORGABE_SCHWELLEN = Object.freeze({
   pruefungAnteil: 0.5,
   eingrenzungOhneWirkung: true,
   werkzeugAnteil: 0.5,
   schreibkostenAnteil: 0.75,
-};
+});
 
 // Die Preistabelle als Nachbardatei, nach demselben Muster wie in board.mjs: bedingtes
 // `await import`, damit diese Datei auch allein kopiert laeuft. Fehlt sie, kennt die
@@ -246,10 +246,15 @@ function runden(betrag) {
  * wo eine fehlende Config Pruefungen wegnaehme. Hier steht nichts auf dem Spiel als die
  * Abweichung von den Vorgaben, und `befund` soll auch in einem halb eingerichteten
  * Projekt lesbar bleiben. Was ausfiel, steht im Bericht.
+ *
+ * `vorgaben` ersetzt die Laufzahl (`laeufe`) oder einzelne `schwellen` — ein Test reicht damit
+ * einen Wert am Leser vorbei (Plan #2593, E13); der Lauf ruft ohne.
  */
-function ladeEinstellungen(root) {
+function ladeEinstellungen(root, vorgaben = {}) {
   const pfad = join(root, CLAUDE_DIR, CONFIG_DATEI);
-  const vorgabe = { laeufe: VORGABE_LAEUFE, schwellen: { ...VORGABE_SCHWELLEN }, configGelesen: null };
+  const basisLaeufe = vorgaben.laeufe ?? VORGABE_LAEUFE;
+  const basisSchwellen = { ...VORGABE_SCHWELLEN, ...vorgaben.schwellen };
+  const vorgabe = { laeufe: basisLaeufe, schwellen: { ...basisSchwellen }, configGelesen: null };
   if (!existsSync(pfad)) return vorgabe;
   let config;
   try {
@@ -258,7 +263,7 @@ function ladeEinstellungen(root) {
     return { ...vorgabe, configGelesen: t("configNichtLesbar", { fehler: err.message }) };
   }
   const block = config?.aufwand && typeof config.aufwand === "object" ? config.aufwand : {};
-  const schwellen = { ...VORGABE_SCHWELLEN };
+  const schwellen = { ...basisSchwellen };
   for (const [name, standard] of Object.entries(VORGABE_SCHWELLEN)) {
     const wert = block.schwellen?.[name];
     if (typeof standard === "boolean") {
@@ -267,7 +272,7 @@ function ladeEinstellungen(root) {
       schwellen[name] = wert;
     }
   }
-  const laeufe = Number.isInteger(block.laeufe) && block.laeufe > 0 ? block.laeufe : VORGABE_LAEUFE;
+  const laeufe = Number.isInteger(block.laeufe) && block.laeufe > 0 ? block.laeufe : basisLaeufe;
   return { laeufe, schwellen, configGelesen: null };
 }
 
@@ -2460,12 +2465,13 @@ function schreibeDatei(pfad, inhalt) {
  * Die Auswertung. Rueckgabe ist der vollstaendige Stand — dieselbe Struktur, die nach
  * `.claude/aufwand.json` geht und auf stdout steht: eine Form, nicht zwei.
  */
-export function auswerten(root, { laeufe: grenzeArg, rechner: rechnerArg, jetzt = () => new Date() } = {}) {
+export function auswerten(root, { laeufe: grenzeArg, rechner: rechnerArg, jetzt = () => new Date(), vorgaben } = {}) {
   // Kriterium 13 gibt der Auswertung ein Zeitbudget. Sie misst sich deshalb selbst,
   // statt das einem `time` davor zu ueberlassen: So steht der Wert in jedem Lauf und
-  // nicht nur dort, wo jemand daran gedacht hat.
+  // nicht nur dort, wo jemand daran gedacht hat. `vorgaben` geht an `ladeEinstellungen`
+  // (Plan #2593, E13).
   const gestartet = process.hrtime.bigint();
-  const einstellungen = ladeEinstellungen(root);
+  const einstellungen = ladeEinstellungen(root, vorgaben);
   const grenze = grenzeArg ?? einstellungen.laeufe;
   const rechner = rechnerArg ?? RECHNER;
   const { staende, alle, gefunden, unlesbar, uebrige } = ladeStaende(root, grenze, rechner);

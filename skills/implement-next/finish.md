@@ -86,6 +86,8 @@ Nur explizit veränderte Dateien stagen — kein `git add -A` oder `git add .`. 
 
 **Pro.** **Der Commit löst die Prüfung je Karte aus.** Ist das Commit-Gate eingehängt, startet der Git-Hook `post-commit` sie losgelöst, im Build-Dienst oder ohne ihn in einem frisch ausgecheckten Stand auf diesem Rechner, und niemand wartet auf ihr Ergebnis — weder diese Session noch der Mensch; es steht danach als Kommentar `## Kartenprüfung` an der Karte (Plan #2145, E1).
 
+**Pro.** Erscheint nach dem Commit die Zeile mit „Kartenpruefung aus einer Sandbox gestartet“, führt die Sitzung den dort genannten Befehl als eigenen Aufruf allein in der Zeile aus, wartet nicht und fährt fort; scheitert er, nennt sie die Meldung, ein zweites Nachholen gibt es nicht. Eine Sitzung des Runners erhält die Zeile nicht, dort startet der Runner die Prüfung.
+
 **Manuelle Pruefpunkte blockieren den Abschluss nicht.** Traegt das Issue einen Abschnitt `### Manuelle Pruefung (Mensch, nicht Teil des Session-Abschlusses)` (Konvention aus dem `issues`-Skill), wird das Issue abgeschlossen, sobald alle maschinellen Kriterien erfuellt sind. Die manuellen Punkte werden **unveraendert in den Abschlussbericht und den Board-Kommentar uebernommen**, damit der Mensch vor dem Done-Zug weiss, was noch aussteht. Sie sind kein Grund anzuhalten — headless antwortet niemand, und eine Session, die daran haengenbleibt, ist vom Runner nicht von einem Fehlschlag zu unterscheiden (Issue #215).
 
 ### 6. Melden: Abschlussbericht und In review

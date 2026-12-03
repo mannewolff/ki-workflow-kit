@@ -60,13 +60,21 @@
  *                      Dialog-Sitzung: /triage #N bzw. /groom #N mit KIT_DIALOG=board
  *   --part <1|2|gespraech|veroeffentlichen> nur mit --dialog: der Teil der Dialog-Sitzung, gespraech ist der Gespraechszug,
  *                      veroeffentlichen /push-main und /merge-production nach der Freigabe am Board (Issue #2531)
+ *   --publish-run      der Veroeffentlichungslauf (Pro, Issue #2702, Plan #2642): mit genau einer Geste.
+ *                      --request [--merge-production] legt den Auftrag als leeren Commit auf
+ *                      publish-run/<pushCheck.branch> an (Stand wie bei --card-check); ein offener
+ *                      Auftrag endet mit Exit 1 und seiner ID. --resume uebernimmt den Auftrag oder
+ *                      setzt ihn fort und prueft den Stand des Auftrags (Issue #2704), Zustand in
+ *                      .claude/publish-run.json; ohne Auftrag Exit 0.
+ *                      --abort setzt den Abbruch-Commit Publish-Run-Abort auf den Auftragszweig, von
+ *                      jedem Rechner. --detach nur mit --request und --resume. Laufart veroeffentlichung
  *   --repair <N>       setzt genau die Reparaturkarte N um, gestartet vom Reparatur-Kreislauf der
  *                      Pruefung je Karte in seinem Worktree (Pro, Issue #2153); Laufart reparatur
  *   --max <N>          maximale Session-Starts pro Lauf (Default 10)
  *   --max-tasks <N>    hoechstens N Aufgaben aus Ready, die Zahl eines Starts aus der App; nicht
  *                      mit --max, --chain, --check, --card-check, --prepare und --repair. Steht
  *                      als aufgabenGrenze am Ergebnisstand (Issue #2395, Plan #2393)
- *   --model <id>       Modell der Sessions des Laufs (sonst night.modell, sonst claude-opus-5)
+ *   --model <id>       Modell der Sessions des Laufs (sonst night.modell, sonst claude-opus-5-5)
  *   --timeout-min <N>  Zeitlimit pro Runde in Minuten (Default 60)
  *   --concurrent <N>   gleichzeitige Pakete (sonst night.concurrentPackages, sonst 1 = aus)
  *   --implementation-night-min <N>
@@ -91,8 +99,10 @@
  *   - Working Tree dirty  -> Salvage-Versuch (siehe unten); kommt er nicht zustande
  *     oder endet ohne Commit, liegen die Reste im Stash `nachtrest #<id> <lauf>`, das
  *     Issue geht mit Vermerk ins Backlog, Laufstand `abgebrochen`, und der Lauf geht
- *     weiter (Issue #1089). Harter Stopp nur, wenn der Stash scheitert oder ein Commit
- *     der Rettung unvollstaendig sein kann
+ *     weiter (Issue #1089). Seit Issue #2888 (Plan #2858, E21) gilt das auch, wenn die
+ *     Rettung committet oder gezogen und doch Reste hinterlassen hat, und fuer Reste nach
+ *     einem Erfolg; jede herausgenommene Arbeit steht in der Sammelmeldung. Harter Stopp
+ *     nur, wenn der Stash scheitert
  *   - Working Tree sauber -> Issue mit Kommentar zurueck ins Backlog, weiter
  *   - Bremse (Issue #1388-#1390): Faehrt die Session dieselbe Pruefung zu oft gleich
  *     rot, beendet der Runner sie vor der Zeitgrenze. Ausgang `festgefahren`: kein
@@ -101,7 +111,7 @@
  * Salvage (Issue #167): Eine Session, die einen langen Check im Hintergrund
  * startet und ihren Turn beendet, bevor das Ergebnis da ist, verliert es — eine
  * headless -p-Session hat keinen Folge-Turn. Das Board zeigt dann einen
- * Fehlschlag, obwohl die Arbeit fertig ist. Vor dem harten Stopp verifiziert der
+ * Fehlschlag, obwohl die Arbeit fertig ist. Vor dem Stash verifiziert der
  * Runner deshalb die Pflicht-Pruefungen selbst — mit `checks.mjs run --finish <id>
  * --fresh` im Zielprojekt (Issue #919), damit der Nachweis entsteht, den das
  * Commit-Gate liest. Sind sie gruen,
@@ -111,7 +121,7 @@
  * Endet die Session nicht mit sauberem Baum UND der Karte in In review, unterscheidet
  * der Runner drei Endzustaende (Issue #672): kein Commit und kein Board-Zug (Stash wie
  * oben, Issue #1089), Commit ohne Board-Zug (unvollstaendig) und In review bei
- * unsauberem Baum (widerspruechlich) — die beiden letzten stoppen hart. Immer an; ein
+ * unsauberem Baum (widerspruechlich) — seit Issue #2888 alle drei mit Stash und Backlog. Immer an; ein
  * Opt-out-Flag waere in der Praxis wirkungslos, weil man es beim Start vergisst.
  * Die Vorpruefung mergt den env-Block aus .claude/settings.json und
  * .claude/settings.local.json (local gewinnt, wie in Claude Code) in die eigene
@@ -208,7 +218,7 @@ import { homedir } from "node:os";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.3.0";
+const KIT_VERSION = "6.4.0";
 
 // ============================================================
 // Texte an den Menschen (Issue #1484, Plan #1420 E13/E14)
@@ -296,12 +306,21 @@ Flags:
                      this dialogue session: /triage #N or /groom #N with KIT_DIALOG=board
   --part <1|2|gespraech|veroeffentlichen> with --dialog only: the part of the dialogue session, gespraech is the conversation turn,
                      veroeffentlichen runs /push-main and /merge-production after the approval on the board
+  --publish-run      the publish run (Pro), with exactly one gesture:
+                     --request [--merge-production] creates the request as an empty
+                     commit on publish-run/<pushCheck.branch> over the state of
+                     --card-check; an open request ends with exit 1 and its ID.
+                     --resume takes the request over or continues it and checks the
+                     state of the request, state in .claude/publish-run.json; without
+                     a request exit 0. --abort puts
+                     the cancellation commit Publish-Run-Abort on the request branch,
+                     from any computer. --detach only with --request and --resume
   --repair <N>       implements exactly the repair card N, started by the repair cycle
                      of the card check in its worktree (Pro)
   --max <N>          maximum session starts per run (default 10)
   --max-tasks <N>    at most N tasks from Ready, the number of a start from the app;
                      not with --max, --chain, --check, --card-check, --prepare or --repair
-  --model <id>       model of the sessions of the run (otherwise night.modell, otherwise claude-opus-5)
+  --model <id>       model of the sessions of the run (otherwise night.modell, otherwise claude-opus-5-5)
   --timeout-min <N>  time limit per round in minutes (default 60)
   --concurrent <N>   simultaneous packages (otherwise night.concurrentPackages, otherwise 1 = off)
   --implementation-night-min <N>
@@ -370,14 +389,27 @@ export const TEXTE = Object.freeze({
     modusKette: "Kette",
     modusPruefung: "Pruefung",
     modusReparatur: "Reparatur",
+    modusVeroeffentlichung: "Veroeffentlichungslauf",
     versionUnbekannt: "unbekannt (Kopie ohne Versionsstempel)",
     versionsDrift: "WARNUNG: Versions-Drift in .claude/kit/ — night.mjs ist v{version}, board.mjs ist {andere}. "
       + "Die Installation ist halb aufgefrischt; bitte per install.mjs erneuern. Der Lauf geht weiter.",
     warnung: "WARNUNG: {meldung}",
     settingsUngueltig: "settings-Datei ungueltig — keine ihrer Einstellungen (env, sandbox, permissions) waere in den Sessions des Laufs wirksam: {befunde}",
     stufeNichtStartbar: "WARNUNG: Stufe {stufe} nicht startbar: {grund}",
+    stufeModellUnbekannt: "Hinweis: Stufe {stufe}: {hinweis}",
     inProgress: "Issue(s) in In progress ({ids}) — Crash-Rest? Bitte manuell aufraeumen, dann neu starten.",
     baumUnsauber: "Working Tree ist nicht sauber. Bitte committen oder aufraeumen, dann neu starten.",
+    // Kaputter Stand beim Start und ungueltige Budget-Zahlen (Issue #2888, Plan #2858, E21).
+    inProgressBleibt: "Karte(n) in In progress ({ids}): Der Lauf setzt getrennt um und zieht keine Karte nach In progress — sie bleiben, wo sie sind.",
+    inProgressZurueck: "Absturzrest: Karte #{id} stand beim Start in In progress — Kommentar, Backlog, weiter.",
+    inProgressKommentar: "## Nachtlauf: Absturzrest\n\nDie Karte stand beim Start des automatischen Laufs in In progress, ohne "
+      + "dass ein Lauf an ihr arbeitete. Sie liegt wieder im Backlog. Bitte ihren Stand sichten, bevor sie wieder nach Ready geht.",
+    kaputterStandKarte: "Karte #{id}",
+    inProgressMeldung: "Karte #{id} stand beim Start des Laufs in In progress, ohne dass ein Lauf an ihr arbeitete; sie liegt wieder "
+      + "im Backlog, der Lauf ging mit den übrigen Karten weiter.",
+    budgetErsatz: "Ungueltige Einstellung {feld} ({wert}) — der Lauf nimmt die Vorgabe {vorgabe} und meldet das.",
+    budgetErsatzMeldung: "Die Einstellung {feld} war ungültig; der Lauf hat stattdessen die Vorgabe {vorgabe} genommen. Bitte "
+      + "den Wert korrigieren oder entfernen.",
     boardFehlt: "board.mjs nicht gefunden unter {pfad}",
     configFehlt: "Keine .claude/workflow.config.json — bitte im Projekt-Root starten.",
     maxOhneDeckel: "max ohne Deckel",
@@ -458,14 +490,25 @@ export const TEXTE = Object.freeze({
     modusKette: "chain",
     modusPruefung: "check",
     modusReparatur: "repair",
+    modusVeroeffentlichung: "publish run",
     versionUnbekannt: "unknown (copy without version stamp)",
     versionsDrift: "WARNING: version drift in .claude/kit/ — night.mjs is v{version}, board.mjs is {andere}. "
       + "The installation is half refreshed; please renew it with install.mjs. The run continues.",
     warnung: "WARNING: {meldung}",
     settingsUngueltig: "settings file invalid — none of its settings (env, sandbox, permissions) would take effect in the sessions of the run: {befunde}",
     stufeNichtStartbar: "WARNING: stage {stufe} cannot be started: {grund}",
+    stufeModellUnbekannt: "Note: stage {stufe}: {hinweis}",
     inProgress: "Issue(s) in In progress ({ids}) — crash leftover? Please clean up manually, then restart.",
     baumUnsauber: "Working tree is not clean. Please commit or clean up, then restart.",
+    inProgressBleibt: "Card(s) in In progress ({ids}): the run implements separately and moves no card to In progress — they stay where they are.",
+    inProgressZurueck: "Crash leftover: card #{id} was in In progress at the start — comment, Backlog, continuing.",
+    inProgressKommentar: "## Night run: crash leftover\n\nThe card was in In progress when the automatic run started, "
+      + "although no run was working on it. It is back in Backlog. Please review its state before it goes back to Ready.",
+    kaputterStandKarte: "card #{id}",
+    inProgressMeldung: "Card #{id} was in In progress when the run started, although no run was working on it; it is back in "
+      + "Backlog, the run went on with the other cards.",
+    budgetErsatz: "Invalid setting {feld} ({wert}) — the run takes the default {vorgabe} and reports it.",
+    budgetErsatzMeldung: "The setting {feld} was invalid; the run took the default {vorgabe} instead. Please correct or remove the value.",
     boardFehlt: "board.mjs not found at {pfad}",
     configFehlt: "No .claude/workflow.config.json — please start in the project root.",
     maxOhneDeckel: "max without cap",
@@ -561,10 +604,13 @@ const { ZUSTAND, grundlagenAnbinden, NACHBAR_DIR, NACHBAR_BOARD, NACHBAR_CHECKS,
   NACHBAR_WIRKSAMKEIT, NACHBAR_BEFUNDE, BOARD_PATH, AUFWAND_PATH, WIRKSAMKEIT_PATH, BEFUNDE_PATH,
   parseArgs, nachtWerteAufloesen, log, fail, merkeHartenStopp, hefteStoppGrundAnLauf,
   resteText, vermerkeOhneArbeit, laufMelden, ersteZeile, schreibeErgebnisstand,
-  BOARD_MAX_BUFFER, board, gitReste, gitClean,
-  ladeConfigMitOverrides, laufArt, pacerFeld } = await import("./night/grundlagen.mjs");
-export const { nightStandLaden, journalLesen, laufendeKarten, standSetzen, abgeben, staendeNachtragen,
-  hatSitzungsereignis, verwaisteLaeufeAbschliessen, waechterStartOptionen, laufIdLebt } = await import("./night/laufstand.mjs");
+  BOARD_MAX_BUFFER, board, boardRoh, gitReste, gitClean,
+  ladeConfigMitOverrides, laufArt, pacerFeld, KIT_MODELLE } = await import("./night/grundlagen.mjs");
+// Der Node-Pfad der Kindprozesse, mit Ausweichen auf node aus dem PATH (Issue #2818).
+const { nodeBinaer } = await import("./night/node-pfad.mjs");
+export const { nightStandLaden, STAND_VORGABEN, journalLesen, laufendeKarten, standSetzen, abgeben, staendeNachtragen,
+  hatSitzungsereignis, verwaisteLaeufeAbschliessen, waechterStartOptionen, laufIdLebt, VORFLUG_ENGPASS_MUSTER,
+  VORFLUG_ENGPASS_WARTEZEIT_MS } = await import("./night/laufstand.mjs");
 const { anhaltenLaeuft, nightStandPruefen, pulsSchreiben, laufstandStarten, laufAbbrechen, abbruchHandlerSetzen,
   zweiterVersuch, vermerkAnDieKarte, laufAnhalten, waechterLaufen, waechterStarten,
   waechterBeenden, RECHNER, kitFassungPruefen } = await import("./night/laufstand.mjs");
@@ -584,7 +630,7 @@ export const { leseStromereignis, werkzeugZeitBeobachter, UEBERNAHME_MARKE, prue
   modellFuerStufe, paketWahl, frischeStufenFelder, warteAufProzessgruppe, sessionUmgebung, baumBeendenAufruf,
   permissionArgs, BASH_RESERVE_MS, bashZeitlimit, sessionStart,
   runSession, lesePruefung, gueteAuswerten, fehlermerkmal, salvagePrompt, laufModell, KETTE_BUDGET_DEFAULTS,
-  ladeKetteBudget, ladeUmsetzungKostenbudget, KETTE_UEBERGAENGE_DEFAULTS, ladeKetteUebergaenge, ketteBudgetDefaults, PRUEFLAUF_BUDGET_DEFAULTS,
+  ladeKetteBudget, ladeUmsetzungKostenbudget, UMSETZUNG_KOSTEN_VORGABE_USD, KETTE_UEBERGAENGE_DEFAULTS, ladeKetteUebergaenge, ketteBudgetDefaults, PRUEFLAUF_BUDGET_DEFAULTS,
   ladePruefLaufBudget, pruefLaufBudgetDefaults, varianteVon, trackerProbeId, vorflugPrompt, parseVorflugBefund,
   normalisiereVorflug, neueKommentare, kennzeichenName } = await import("./night/session.mjs");
 const { STUFEN_ORDNUNG, paketstufenChecks, VORFLUG_MODEL,
@@ -598,8 +644,9 @@ export const { REVIEW_MARKER_ZEILE, hasReviewMarker, reviewFreigabe, KLAEREN_LAB
   HALT_FOLGESATZ, pruefeIssueGates, geschuetztGate, wartendeSession, WARTEND_ANKER, wartendVermerk, ZEITLIMIT_ANKER,
   zeitlimitVermerk, rundenGrund, abgewieseneSchreibpfade, istHalt,
   laufeImplementierung } = await import("./night/wartend.mjs");
-const { wartendAnbinden, GATE_ABLEHNUNG, hauptWurzel, gleichzeitigOhnePro,
-  warnWennLabelNirgendsVorkommt } = await import("./night/wartend.mjs");
+const { wartendAnbinden, GATE_ABLEHNUNG, hauptWurzel, gleichzeitigOhnePro, getrenntVerfuegbar,
+  warnWennLabelNirgendsVorkommt, sammelmeldungAmLaufende, laufMeldung, ausfallFristSetzen } = await import("./night/wartend.mjs");
+const { lockPid, prozessLaeuft } = await import("./board/arbeitskopie.mjs");
 export const { wurzelBelegt, REVIEW_FERTIG_LABEL, hatReviewFertigLabel, UNGEPRUEFT_PRAEFIX, pruefungFehltGrund,
   KETTE_UNGEPRUEFT_ANKER, stoppFragenGrund, offeneFragenGrund, HERKUNFT_FELD, stammtAusErzeugung, fachlicheQuelleVon,
   KETTE_ZUSATZ, ABDECKUNG_ZUSATZ, KETTE_HALT_ANKER, UMSETZUNG_AUSGELASSEN_PRAEFIX, ISSUES_HALT_KOPF, ABDECKUNG_PROMPT,
@@ -867,7 +914,7 @@ function auswertungLaufen(pfad, feld, bezeichnung, textform) {
     if (!existsSync(pfad)) throw new Error(t("auswertungDateiFehlt", { pfad }));
     // maxBuffer wie bei den Board-Aufrufen: Der Stand traegt alle einbezogenen Laeufe,
     // und ein abgeschnittener Puffer machte daraus einen Parse-Fehler.
-    const res = spawnSync(process.execPath, [pfad, "evaluate"], {
+    const res = spawnSync(nodeBinaer(), [pfad, "evaluate"], {
       encoding: "utf-8",
       cwd: process.cwd(),
       maxBuffer: BOARD_MAX_BUFFER,
@@ -937,9 +984,21 @@ function laufAbschliessen(abschluss) {
   wirksamkeitAuswerten();
   befundeAuswerten();
   schreibeErgebnisstand();
+  // Genau eine Sammelmeldung je Lauf (Issue #2887, Plan #2858, E19), auch nach einem harten Stopp.
+  sammelmeldungAmLaufende();
   laufMelden();
   waechterBeenden();
   taktgeberStarten(process.cwd());
+}
+
+/**
+ * Der Abbruch ueber fail() mit der Sammelmeldung davor (Issue #2887): Der Abbruch endet im Prozess-
+ * ende und erreicht `laufAbschliessen` nicht mehr; was der Lauf bis dahin eingetragen hat, steht
+ * sonst nur in der Ablage. Signale und Ausnahmen gehen ohne sie den kurzen Weg des Abbruchs.
+ */
+function laufAbbrechenMitMeldung(grund, optionen) {
+  sammelmeldungAmLaufende();
+  return laufAbbrechen(grund, optionen);
 }
 
 // laufArt, die Art des Laufs, steht in kit/night/grundlagen.mjs: Der Teil kitstand braucht
@@ -948,13 +1007,15 @@ function laufAbschliessen(abschluss) {
 // Was je Art am Grundgeruest und in der Startzeile haengt. Die Labels der beiden
 // unbeaufsichtigten Laeufe kommen aus der Config, die in vorbereiten() vor dieser Abfrage
 // geladen ist.
-const ART_MODUS = { implementierung: "modusImplementierung", kette: "modusKette", pruefung: "modusPruefung", reparatur: "modusReparatur" };
+const ART_MODUS = { implementierung: "modusImplementierung", kette: "modusKette", pruefung: "modusPruefung", reparatur: "modusReparatur", veroeffentlichung: "modusVeroeffentlichung" };
 const ART_LABEL = {
   implementierung: (args) => args.label,
   kette: () => ketteBudgetStand().budget?.label ?? KETTE_BUDGET_DEFAULTS.label,
   pruefung: () => pruefLaufBudgetStand().budget?.label ?? PRUEFLAUF_BUDGET_DEFAULTS.label,
   // Der Reparaturlauf (Issue #2153) setzt eine genannte Karte um, ohne Filter ueber Ready.
   reparatur: () => "none",
+  // Der Veroeffentlichungslauf (Issue #2702) arbeitet einen Auftrag ab, ohne Filter ueber Ready.
+  veroeffentlichung: () => "none",
 };
 
 /**
@@ -1075,6 +1136,10 @@ function ergebnisstandAnlegen(args, aktivesLabel, jetztVorher) {
     // Die Kennung des Durchgangs des Taktgebers (Issue #2438, Plan #2427, A5) — hinten angehaengt,
     // die Fassung bleibt 1, ohne KIT_PACER_RUN fehlt das Feld.
     ...pacerFeld(args),
+    // Setzt der Umsetzungslauf getrennt um, jedes Paket in einer eigenen Arbeitskopie (Issue #2553)?
+    // Hinten angehaengt, die Fassung bleibt 1. Nur am Laufkopf; seine Einheiten tragen wie heute
+    // `gleichzeitig`. `offeneDateienBeimStart` folgt im Vorflug, wenn der Baum offene Dateien traegt.
+    ...(laufArt(args) === "implementierung" ? { getrennt: getrenntVerfuegbar() } : {}),
   };
 }
 
@@ -1108,31 +1173,93 @@ function warnBeiVersionsDrift() {
 // Die Warnung zum Routing-Label steht seit Issue #1231 im Teil kit/night/wartend.mjs bei der
 // Implementierungsschleife; der Dry-Run nimmt sie von dort.
 
-/** Laedt die Budgets der Kette; eine kaputte Zahl ist ein Config-Fehler, kein Lauf. */
-function ketteBudgetLaden() {
+// --- Ungueltige Budget-Zahlen (Issue #2888, Plan #2858, E21; Nr. 3 und 4 der Bestandsaufnahme) ---
+//
+// Eine ungueltige Zahl haelt den Lauf nicht mehr an: Der Lauf nimmt fuer das Feld die Vorgabe und
+// schreibt einen Eintrag in die Sammelmeldung. Geladen wird vor dem Ergebnisstand, eingetragen
+// erst danach — die Ablage der Eintraege haengt an der Kennung des Laufs. Ein Text, der kein
+// Zahlenfeld betrifft (ein leeres Kennzeichen, ein unbekannter Schalter), bleibt ein Config-Fehler.
+
+// Die Felder, die die Lader als Zahl pruefen, je Block — in der Schreibweise ihrer Meldungen.
+const BUDGET_ZAHLEN = Object.freeze({
+  kette: { block: (c) => c?.night?.kette, praefix: "night.kette", vorgaben: () => KETTE_BUDGET_DEFAULTS, felder: ["planMin", "paketeMin", "reviewMin", "abdeckungMin", "umsetzungMin", "vorbereitungMin", "kostenUsd", "kostenUsdB", "korrekturrunden"] },
+  pruefLauf: { block: (c) => c?.pruefLauf, praefix: "pruefLauf", vorgaben: () => PRUEFLAUF_BUDGET_DEFAULTS, felder: ["pruefungMin", "kostenUsd"] },
+  umsetzung: { block: (c) => c?.night, praefix: "night", vorgaben: () => ({ implementationCostUsd: UMSETZUNG_KOSTEN_VORGABE_USD }), felder: ["implementationCostUsd"] },
+  stand: { block: (c) => c?.night?.stand, praefix: "night.stand", vorgaben: () => STAND_VORGABEN, felder: ["fristMin", "pauseMin"] },
+});
+
+/** Ob `wert` als Budget-Zahl des Felds gilt: endlich, groesser 0, die Korrekturrunden ganzzahlig. */
+function budgetZahlGueltig(feld, wert) {
+  if (typeof wert !== "number" || !Number.isFinite(wert) || wert <= 0) return false;
+  return feld !== "korrekturrunden" || Number.isInteger(wert);
+}
+
+/**
+ * Nimmt aus `config` jede ungueltige Budget-Zahl der Bloecke `arten` heraus und merkt sie in
+ * `ZUSTAND.budgetErsatz` — die Config selbst bleibt unberuehrt, die Lader sehen eine Kopie ohne
+ * das Feld und nehmen die Vorgabe. Bei `night.stand` gilt dazu die Pause unter der Frist; sonst
+ * nehmen beide Felder die Vorgabe. Rueckgabe die bereinigte Kopie.
+ */
+export function budgetZahlenBereinigen(config, arten, ersatz = []) {
+  const kopie = structuredClone(config ?? {});
+  for (const art of arten) {
+    const { block, praefix, felder, vorgaben } = BUDGET_ZAHLEN[art];
+    const werte = block(kopie);
+    if (!werte || typeof werte !== "object") continue;
+    for (const feld of felder) {
+      if (werte[feld] === undefined || budgetZahlGueltig(feld, werte[feld])) continue;
+      ersatz.push({ feld: `${praefix}.${feld}`, wert: JSON.stringify(werte[feld]), vorgabe: String(vorgaben()[feld]) });
+      delete werte[feld];
+    }
+    if (art === "stand" && nightStandLaden({ night: { stand: werte } }).fehler) {
+      ersatz.push({ feld: praefix, wert: `pauseMin ${werte.pauseMin ?? "-"}, fristMin ${werte.fristMin ?? "-"}`,
+        vorgabe: `pauseMin ${STAND_VORGABEN.pauseMin}, fristMin ${STAND_VORGABEN.fristMin}` });
+      delete werte.fristMin;
+      delete werte.pauseMin;
+    }
+  }
+  return kopie;
+}
+
+/** Laedt einen Block mit bereinigter Config; was dann noch wirft, ist ein Config-Fehler. */
+function budgetLadenMitVorgabe(art, laden) {
+  const ersatz = [];
+  const bereinigt = budgetZahlenBereinigen(ZUSTAND.config, [art], ersatz);
   try {
-    ketteBudgetSetzen(ZUSTAND.config);
+    laden(bereinigt);
   } catch (e) {
     fail(e.message, "zustand");
   }
+  ZUSTAND.budgetErsatz = [...(ZUSTAND.budgetErsatz ?? []), ...ersatz];
+}
+
+/** Laedt die Budgets der Kette; eine ungueltige Zahl nimmt die Vorgabe (E21). */
+function ketteBudgetLaden() {
+  budgetLadenMitVorgabe("kette", (config) => ketteBudgetSetzen(config));
 }
 
 /** Dasselbe fuer das Kostenbudget der Umsetzung (Issue #1949). */
 function umsetzungKostenbudgetLaden(args) {
-  try {
-    args.implementationCostUsd = ladeUmsetzungKostenbudget(ZUSTAND.config);
-  } catch (e) {
-    fail(e.message, "zustand");
-  }
+  budgetLadenMitVorgabe("umsetzung", (config) => {
+    args.implementationCostUsd = ladeUmsetzungKostenbudget(config);
+  });
 }
 
-/** Dasselbe fuer den Prueflauf (Issue #909): eine kaputte Zahl ist ein Config-Fehler, kein Lauf. */
+/** Dasselbe fuer den Prueflauf (Issue #909). */
 function pruefLaufBudgetLaden() {
-  try {
-    pruefLaufBudgetSetzen(ZUSTAND.config);
-  } catch (e) {
-    fail(e.message, "zustand");
+  budgetLadenMitVorgabe("pruefLauf", (config) => pruefLaufBudgetSetzen(config));
+}
+
+/**
+ * Nennt jede ersetzte Budget-Zahl im Protokoll und, sobald der Lauf eine Kennung hat, als Eintrag
+ * der Sammelmeldung: Schluessel `budget-zahl | <feld>`, der Wert ist der ungueltige.
+ */
+function budgetErsatzMelden() {
+  for (const { feld, wert, vorgabe } of ZUSTAND.budgetErsatz ?? []) {
+    log(t("budgetErsatz", { feld, wert, vorgabe }));
+    laufMeldung({ regel: "budget-zahl", gegenstand: feld, text: t("budgetErsatzMeldung", { feld, vorgabe }), wert });
   }
+  ZUSTAND.budgetErsatz = [];
 }
 
 /**
@@ -1193,16 +1320,56 @@ function stufenVorflug() {
   for (const stufe of STUFEN_ORDNUNG) {
     const eintrag = einstellung.stufen[stufe];
     if (!eintrag) continue;
-    const { ok, grund } = stufeStartbar(eintrag, ZUSTAND.config.night?.modelle);
+    const { ok, grund, hinweis } = stufeStartbar(eintrag, KIT_MODELLE);
     if (!ok) log(`  ${t("stufeNichtStartbar", { stufe, grund })}`);
+    // Ein unbekanntes Stufenmodell startet und wird genannt (Issue #2603, Plan #2593 E8).
+    if (hinweis) log(`  ${t("stufeModellUnbekannt", { stufe, hinweis })}`);
   }
 }
 
-/** Die beiden Zustands-Vorfluege der Implementierung: kein Absturzrest, sauberer Baum. */
-function zustandsVorflug() {
-  const inProgress = board("issue", "list", "--status", "in_progress");
-  if (inProgress.length > 0) {
-    fail(t("inProgress", { ids: inProgress.map((i) => "#" + i.id).join(", ") }), "zustand");
+/**
+ * Karten in In progress beim Start (Issue #2888, Plan #2858, E21; Nr. 6 der Bestandsaufnahme): Sie
+ * halten den Lauf nicht mehr an. Haelt ein lebender Umsetzungslauf den Lock, gehoeren sie ihm, und
+ * der Lauf endet wie bisher, bevor er sie anfasst. Setzt der Lauf getrennt um (Pro), zieht er nie eine
+ * Karte nach In progress — eine Karte dort gehoert dem Menschen und bleibt, wo sie ist. Sonst ist sie
+ * ein Absturzrest: Kommentar, Backlog, ein Eintrag, und der Lauf nimmt die naechste. Reste liegen in
+ * Community nicht im Baum — ein unsauberer Baum haelt den Lauf danach wie bisher an (Nr. 7).
+ */
+function absturzresteZuruecklegen(inProgress, getrennt) {
+  if (inProgress.length === 0) return;
+  const ids = inProgress.map((i) => "#" + i.id).join(", ");
+  const pid = lockPid(join(process.cwd(), UMSETZUNG_LOCK));
+  if (pid !== null && pid !== process.pid && prozessLaeuft(pid)) fail(t("inProgress", { ids }), "zustand");
+  if (getrennt) {
+    log(t("inProgressBleibt", { ids }));
+    return;
+  }
+  for (const karte of inProgress) {
+    const id = String(karte.id);
+    log(t("inProgressZurueck", { id }));
+    boardRoh("issue", "comment", id, "--text", t("inProgressKommentar"));
+    boardRoh("issue", "move", id, "backlog");
+    laufMeldung({ regel: "kaputter-stand", gegenstand: t("kaputterStandKarte", { id }), text: t("inProgressMeldung", { id }) });
+  }
+}
+
+/**
+ * Die beiden Zustands-Vorfluege der Implementierung: kein Absturzrest, sauberer Baum. Setzt der
+ * Lauf getrennt um (Pro, Issue #2553, #2506 Kriterium 2), gehoert die Hauptkopie dem Menschen: Ein
+ * unsauberer Baum haelt nicht an, seine offenen Dateien stehen als `offeneDateienBeimStart` im
+ * Ergebnisstand — der Lauf arbeitet mit dem festgeschriebenen Stand. Die Vorbereitung allein
+ * arbeitet in der Hauptkopie und prueft den Baum wie bisher.
+ */
+function zustandsVorflug(args) {
+  const getrennt = getrenntVerfuegbar() && laufArt(args) === "implementierung" && !args.vorbereiten;
+  absturzresteZuruecklegen(board("issue", "list", "--status", "in_progress"), getrennt);
+  if (getrennt) {
+    const offen = gitReste(process.cwd(), ZUSTAND.config, { pfade: true });
+    if (offen.length > 0 && ZUSTAND.LAUF) {
+      ZUSTAND.LAUF.offeneDateienBeimStart = offen;
+      schreibeErgebnisstand();
+    }
+    return;
   }
   if (!gitClean()) fail(t("baumUnsauber"), "zustand");
 }
@@ -1237,6 +1404,8 @@ export function vorbereiten(args) {
   ZUSTAND.CONFIG_PATH = configPath;
   const gleichzeitigAusArgument = args.concurrentPackages !== null;
   nachtWerteAufloesen(args, ZUSTAND.config);
+  // Bis wann der Lauf auf einen ausgefallenen Dienst wartet (Issue #2889, E13), nach seiner Art.
+  ausfallFristSetzen(args);
   // Ohne den Pro-Teil `parallel` gilt die Einstellung wie 1 (Issue #2015) — vor dem Ergebnisstand,
   // der sie festhaelt; die Zeile dazu steht nach der Startzeile, einmal je Lauf.
   const gleichzeitigUebergangen = laufArt(args) === "implementierung"
@@ -1246,9 +1415,10 @@ export function vorbereiten(args) {
   if (lauf.fehler) fail(lauf.fehler, "zustand");
   args.model = lauf.modell;
   args.modellHerkunft = lauf.herkunft;
+  args.modellHinweis = lauf.hinweis ?? null;
   // Vor der ersten Session und vor dem Laufbericht (Issue #1084, E6): Ein falscher Block
   // haelt den Lauf an, bevor er etwas veraendert.
-  nightStandPruefen(ZUSTAND.config);
+  budgetLadenMitVorgabe("stand", (config) => nightStandPruefen(config));
   budgetsLaden(args);
 
   const jetzt = new Date();
@@ -1272,6 +1442,8 @@ export function vorbereiten(args) {
   const dryRunAngabe = args.dryRun ? ", DRY-RUN" : "";
 
   ergebnisstandAnlegen(args, aktivesLabel, jetzt);
+  // Ab hier hat der Lauf eine Kennung: Die ersetzten Budget-Zahlen gehen in seine Ablage (E21).
+  budgetErsatzMelden();
   // Meldet den Lauf sofort mit leerer Paketliste (Issue #743): Ein Stopp im Vorflug oder
   // in der ersten Session soll am Board sichtbar sein, nicht erst nach dem ersten Paket.
   // laufMelden() liest ERGEBNIS_FILE ueber einen eigenen Prozess von der Platte, darum
@@ -1290,6 +1462,9 @@ export function vorbereiten(args) {
   const maxAngabe = args.max === null ? t("maxOhneDeckel") : t(maxSchluessel, { max: args.max });
   log(t("start", { modus, max: maxAngabe, modell: args.model, herkunft: args.modellHerkunft, label: aktivesLabel,
     dryRun: dryRunAngabe }));
+  // Ein Modell, das die Modellliste des Kits nicht kennt, haelt den Lauf nicht an; es steht in
+  // einer Zeile beim Start (Issue #2603, Plan #2593 E8).
+  if (args.modellHinweis) log(args.modellHinweis);
   if (gleichzeitigUebergangen) log(gleichzeitigUebergangen);
   // Der feste Kit-Stand (Issue #1102, A7): eine Zeile, mit der der Leser des Protokolls den Lauf vom Stand
   // in seiner Arbeitskopie unterscheidet.
@@ -1314,7 +1489,7 @@ export function vorbereiten(args) {
   //
   // Der Reparaturlauf (Issue #2153) ebenso: Er arbeitet im frischen Worktree des Kreislaufs neben
   // dem Menschen, dessen Karte in In progress stehen darf.
-  if (!args.kette && !args.pruefen && !args.reparatur) zustandsVorflug();
+  if (!args.kette && !args.pruefen && !args.reparatur) zustandsVorflug(args);
   // In jeder Betriebsart, nach dem Baum (Issue #618): Eine ungueltige settings-Datei
   // traefe jede Session, ob sie baut oder plant.
   settingsVorflug(args);
@@ -1392,13 +1567,9 @@ function meldeVorflug(vorflug, reviewerListe) {
 }
 
 // Woran der Runner einen voruebergehenden Engpass im Grund eines Reviewers erkennt (Issue
-// #1766). Ein fehlendes Werkzeug oder eine fehlende Freigabe steht bewusst nicht darin:
-// Das heilt nicht durch Warten, und der Lauf hielte dann nur spaeter an.
-export const VORFLUG_ENGPASS_MUSTER = Object.freeze([
-  /at capacity/i, /overloaded/i, /rate limit/i, /\b429\b/, /\b529\b/, /temporarily unavailable/i,
-]);
+// #1766), und die Wartezeit davor: `VORFLUG_ENGPASS_MUSTER` und `VORFLUG_ENGPASS_WARTEZEIT_MS`
+// stehen in kit/night/laufstand.mjs, weil der Veroeffentlichungslauf sie mit nutzt (Issue #2704).
 export const VORFLUG_ENGPASS_VERSUCHE = 2;
-const VORFLUG_ENGPASS_WARTEZEIT_MS = 5 * 60 * 1000;
 
 /**
  * Die fehlenden Reviewer, wenn der Vorflug allein an voruebergehenden Engpaessen scheitert —
@@ -1600,7 +1771,7 @@ function dryRunBefund(issue, ctx, assumedDone) {
     // Das Modell gehoert in den Dry-Run (Issue #665): Wer vor dem Lauf prueft, was
     // laufen wuerde, prueft auch, WOMIT. Herkunft dazu, sonst liesse sich ein Rueckfall
     // auf das Lauf-Modell nicht von einer Karte unterscheiden, die es selbst empfiehlt.
-    const { modell, grund } = empfohlenesModell(full.body, ZUSTAND.config.night?.modelle);
+    const { modell, grund } = empfohlenesModell(full.body, KIT_MODELLE);
     if (modell) return { grund: null, vermerk: t("dryModellKarte", { modell }), befund };
     const nachsatz = grund ? ` — ${grund}` : "";
     return { grund: null, vermerk: t("dryModellLauf", { modell: ctx.laufModell, nachsatz }), befund };
@@ -1611,7 +1782,7 @@ function dryRunBefund(issue, ctx, assumedDone) {
   const modellStand = paketWahl({
     body: full.body,
     einstellung,
-    erlaubteModelle: ZUSTAND.config.night?.modelle,
+    erlaubteModelle: KIT_MODELLE,
     laufModell: ctx.laufModell,
   });
   if (!modellStand.startbar) {
@@ -1680,7 +1851,10 @@ async function laufeKartenpruefung(args) {
   }
   const configPath = join(process.cwd(), ".claude", "workflow.config.json");
   if (!existsSync(configPath)) fail(t("configFehlt"));
-  await teil.kartenpruefung({ repoRoot: process.cwd(), config: ladeConfigMitOverrides(configPath), again: args.nochmal, ausHook: args.ausHook });
+  const config = ladeConfigMitOverrides(configPath);
+  // Die Pruefung je Karte wartet auf einen ausgefallenen Dienst bis `checkRun.checkMin` (Issue #2889, E13).
+  ausfallFristSetzen(args, config);
+  await teil.kartenpruefung({ repoRoot: process.cwd(), config, again: args.nochmal, ausHook: args.ausHook });
   // Nach der Pruefung je Karte ist der Taktgeber an der Reihe (Issue #2442, A8). Ihre Sperre ueber
   // .claude/kartenpruefung.json haelt nur eine zweite Pruefung je Karte auf, den Taktgeber nach
   // Regel R-card-check nicht (Plan #2503, E10).
@@ -1708,6 +1882,19 @@ async function laufeKartenpruefungAbbruch() {
 }
 
 /**
+ * `--publish-run` (Issue #2702, Plan #2642, E13, E14): Auftrag anlegen, uebernehmen oder abbrechen
+ * ueber kit/night/veroeffentlichungslauf.mjs, mit dem Kit dieser Kopie und ohne Vorflug. Liefert den
+ * Exit-Code.
+ */
+async function laufeVeroeffentlichung(args) {
+  const configPath = join(process.cwd(), ".claude", "workflow.config.json");
+  if (!existsSync(configPath)) fail(t("configFehlt"));
+  const { veroeffentlichungslauf, ZEITPLAN_ECHT } = await import("./night/veroeffentlichungslauf.mjs");
+  // Ohne pacer.machine pflegt der Lauf seinen Eintrag im Zeitplan selbst (Issue #2711, E9).
+  return veroeffentlichungslauf(args, { repoRoot: process.cwd(), config: ladeConfigMitOverrides(configPath), zeitplan: ZEITPLAN_ECHT });
+}
+
+/**
  * `--detach` (Issue #2139): startet denselben Aufruf losgeloest und liefert den Exit-Code. In Pro
  * setzt `--prepare` keine Markierung „laeuft“ (Issue #2155, Plan #2145, E14): Es gibt dort keine
  * Vorbereitung.
@@ -1729,6 +1916,8 @@ async function laufeTaktgeber(args) {
     process.stdout.write(`${pro.proMeldungText("pacer")}\n`);
     return 3;
   }
+  // Der Taktgeber wartet nicht auf einen ausgefallenen Dienst (Issue #2889, E13): Sein naechster Durchgang versucht es erneut.
+  ausfallFristSetzen(args);
   if (args.taktgeberNochmal !== null) return teil.nochmal({ repoRoot: process.cwd(), karte: args.taktgeberNochmal });
   // Mit --dialog der Dialog-Durchgang, der zweite Eintrag im Zeitplan (Issue #2529, E5).
   return teil.durchgang({ repoRoot: process.cwd(), art: args.dialog ? "dialog" : null });
@@ -1759,12 +1948,16 @@ async function laufeDialog(args) {
  * Die Programme, die ohne Kit-Stand und Vorflug enden: `--detach` startet denselben Aufruf
  * losgeloest (Issue #2139), ein Durchgang des Taktgebers (Issue #2440) waehlt eine Karte und
  * startet fuer sie losgeloest Prueflauf oder Kette, die beides selbst tun; die Dialog-Sitzung
- * (Issue #2529) schreibt nur das Board. Der Exit-Code oder `null`.
+ * (Issue #2529) schreibt nur das Board, der Veroeffentlichungslauf (Issue #2702) nur seinen Auftragszweig
+ * und seinen Zustand. Der Exit-Code oder `null`.
  */
 async function sofortProgramm(args) {
   if (args.losloesen) return losloesen(args);
   if (args.taktgeber) return laufeTaktgeber(args);
   if (args.dialog) return laufeDialog(args);
+  // Der Veroeffentlichungslauf (Issue #2702): Anlegen und Abbrechen sollen sofort wirken; das Paket der
+  // Schleife entscheidet, ob das Uebernehmen einen festen Kit-Stand braucht.
+  if (args.veroeffentlichung) return laufeVeroeffentlichung(args);
   // Der Abbruch arbeitet mit dem Kit dieser Kopie und ohne Kind aus dem festen Kit-Stand: Er soll
   // sofort wirken, auch wenn der Stand erst bereitgestellt werden muesste (Issue #2517).
   if (args.kartenpruefung && args.abbrechen) return laufeKartenpruefungAbbruch();
@@ -1886,7 +2079,7 @@ function auskunftOhneTeile(argv) {
 // importieren (Plan #1199, E16): Der Einstieg bindet sie hier an.
 grundlagenAnbinden({
   pulsSchreiben,
-  laufAbbrechen,
+  laufAbbrechen: laufAbbrechenMitMeldung,
   anhaltenLaeuft,
   zweiterVersuch,
   vermerkAnDieKarte,

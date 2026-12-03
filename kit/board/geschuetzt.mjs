@@ -638,16 +638,19 @@ function pruefeGuetemessung(akzeptanz, kontext, config) {
 }
 
 // Die Groessenmarke, solange das Projekt keine eigene eintraegt (Plan #2386, E2).
-const PAKET_GROESSE_VORGABE = 800;
+export const PAKET_GROESSE_VORGABE = 800;
 
 // Der Wert hinter `Umfang:`: eine ganze Zahl, die Einheit darf fehlen. Eine Schreibweise wie
 // `1.400 Zeilen` faellt durch, statt als 1 zu gelten.
 export const UMFANG_WERT = /^(\d+)(?:\s+(?:zeilen|lines))?$/i;
 
-/** Die Groessenmarke des Projekts, ohne brauchbaren Eintrag die Vorgabe. */
-export function paketGroesseMarke(config) {
+/**
+ * Die Groessenmarke des Projekts, ohne brauchbaren Eintrag `vorgabe` — ein Test reicht damit
+ * eine Marke am Leser vorbei (Plan #2593, E13).
+ */
+export function paketGroesseMarke(config, vorgabe = PAKET_GROESSE_VORGABE) {
   const eingetragen = config?.paketGroesseZeilen;
-  return Number.isFinite(eingetragen) && eingetragen > 0 ? eingetragen : PAKET_GROESSE_VORGABE;
+  return Number.isFinite(eingetragen) && eingetragen > 0 ? eingetragen : vorgabe;
 }
 
 /** Die Werte aller Zeilen mit dem Marker `sache`, ohne umgebenden Leerraum. */

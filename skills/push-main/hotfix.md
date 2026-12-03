@@ -68,7 +68,7 @@ git -C <pfad> show <commit> > <tmpdir>/hotfix-<version>-material.txt
 ```
 
 ```bash
-node .claude/kit/board.mjs issue-review review-brief --role code-review --material-file <tmpdir>/hotfix-<version>-material.txt --file <tmpdir>/hotfix-<version>-auftrag.md
+node .claude/kit/board.mjs issue-review review-brief --role code-review --role auftragstreue --material-file <tmpdir>/hotfix-<version>-material.txt --cards-from <commit>^ --source-ref <commit> --file <tmpdir>/hotfix-<version>-auftrag.md
 ```
 
 Den Prüfer wählt dasselbe Feldpaar wie bei der Sicherheitsprüfung, mit derselben Grenze von
@@ -91,6 +91,17 @@ Gehandelt wird allein nach `ergebnis`:
   wörtlich: „Review des Hotfix v<version> ausgefallen: <Grund>. Ohne es veröffentlichen?“ Nur
   `ja` fährt fort, und Schritt 7 vermerkt an der Karte „ohne Review abgeschlossen“ mit dem
   Grund. Alles andere endet wie ein roter Lauf: kein Commit, kein Push, weiter mit Schritt 8.
+
+Die Auftragstreue wertet das Kit getrennt aus; `review-result` urteilt allein über den Teil
+`code-review` (Plan #2581, E13):
+
+```bash
+node .claude/kit/board.mjs issue-review fidelity-result --file <tmpdir>/hotfix-<version>-antwort.md
+```
+
+Ohne `--cards`: Es entstehen keine Karten, und ihre Funde halten nichts an. Sie stehen im
+Kommentar an die Hotfix-Karte in Schritt 7 und im Bericht, jeder mit seiner Karte. Trägt der
+Commit keine Kartennummer, steht er dort unter „keiner Karte zugeordnet“.
 
 **Pro.** **Rote Nachprüfung eines Hotfix** (Kriterium 10). Ist der Prüflauf dieses Schritts
 bei offenem Hotfix rot, gilt dasselbe wie ohne Hotfix: Der
@@ -116,7 +127,7 @@ node .claude/kit/board.mjs release verified --version <version>
 
 Steht die Karte am Board (`karte` nicht `null`), geht ein Kommentar an sie — Hotfix
 v<version> abgeschlossen, der gepushte Commit, je Prüfung aus `nachzuholen` ihr Ergebnis aus
-Schritt 5, das Ergebnis des Reviews samt Befunden und bei einem Ausfall „ohne Review
+Schritt 5, das Ergebnis des Reviews samt Befunden, die Funde der Auftragstreue und bei einem Ausfall „ohne Review
 abgeschlossen“ mit Grund. Er geht nach der Transportregel: Datei
 `<tmpdir>/<karte>-hotfix-abgeschlossen.md` stückweise per Shell anlegen, dann
 

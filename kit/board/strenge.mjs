@@ -29,7 +29,8 @@ export const STRENGE_VORGABE = "normal";
 /**
  * Je Schalter seine Werte, vom schwaechsten zum strengsten; daran misst `strengeVergleich` eine
  * Abschwaechung. `pruefer` (Zahl je Pruefstufe oder `null` fuer unveraendert) und
- * `auslieferungNachholen` (bool) stehen nicht darin, sie vergleicht der Vergleich eigens.
+ * `auslieferungNachholen` (bool) stehen nicht darin: Die Prueferzahl vergleicht der Vergleich je
+ * Stufe an ihrer wirksamen Zahl, `auslieferungNachholen` eigens.
  */
 export const SCHALTER_WERTE = Object.freeze({
   pushUmfang: Object.freeze(["bereiche", "voll"]),
@@ -41,12 +42,18 @@ export const SCHALTER_WERTE = Object.freeze({
 
 const SCHALTER = ["pushUmfang", "mutation", "guete", "sicherheit", "codeReview", "pruefer", "auslieferungNachholen"];
 
+/**
+ * Die Schalter, die `strengeUebersteuerung` setzen kann. `pruefer` ist entfallen (Plan #2593 E5):
+ * Die Prueferzahl steht nur noch bei der Pruefstufe, `reviewStufen.<stufe>.reviewer`.
+ */
+const UEBERSTEUERBAR = SCHALTER.filter((name) => name !== "pruefer");
+
 /** Die Pruefstufen, deren Prueferzahl die Strenge vorgeben kann. */
 const PRUEFER_STUFEN = ["fachlich", "plan"];
 
 // SYNC: die Prueferzahlen aus REVIEW_STUFEN_DEFAULT in kit/board/issue-review.mjs — die
-// Besetzung eines Projekts ohne eigenen Block reviewStufen.
-const REVIEWER_VORGABE = Object.freeze({ fachlich: 2, plan: 2, issue: 1 });
+// Besetzung einer Stufe, die weder `reviewStufen` noch die Strenge setzt.
+export const REVIEWER_VORGABE = Object.freeze({ fachlich: 2, plan: 2, issue: 1 });
 
 /** Vorgaben je Strenge (A4). `mutation bericht` wirkt nur, wenn ein Mutationstest eingerichtet ist. */
 const VORGABEN = Object.freeze({
@@ -84,15 +91,15 @@ const gleich = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const istPrueferzahl = (w) => Number.isInteger(w) && w >= 1;
 
 /** Der Wert eines Uebersteuerungs-Schalters, wenn er gueltig ist; sonst `undefined`. */
-function uebersteuert(name, wert, vorgabe) {
+function uebersteuert(name, wert) {
   if (name === "auslieferungNachholen") return typeof wert === "boolean" ? wert : undefined;
-  if (name === "pruefer") {
-    if (!istObjekt(wert)) return undefined;
-    const gesetzt = PRUEFER_STUFEN.filter((s) => istPrueferzahl(wert[s]));
-    if (gesetzt.length === 0) return undefined;
-    return Object.fromEntries(PRUEFER_STUFEN.map((s) => [s, istPrueferzahl(wert[s]) ? wert[s] : vorgabe?.[s] ?? null]));
-  }
   return SCHALTER_WERTE[name].includes(wert) ? wert : undefined;
+}
+
+/** Die in `reviewStufen.<stufe>.reviewer` gesetzte Prueferzahl; sonst `null`. */
+function gesetztePrueferzahl(config, stufe) {
+  const zahl = config.reviewStufen?.[stufe]?.reviewer;
+  return istPrueferzahl(zahl) ? zahl : null;
 }
 
 /**
@@ -102,11 +109,13 @@ function uebersteuert(name, wert, vorgabe) {
  * abweicht, `{ schalter, vorgabe, wert, quelle }`. Ein unbekannter Wert gilt als Normal und steht
  * in `unbekannt`.
  *
- * Uebersteuerung nach A3: Ein eigener Block `reviewStufen` laesst die Prueferzahl, wie das
- * Projekt sie besetzt; ein `guete`-Eintrag an einem buildCheck misst, wie er eingerichtet ist,
- * in jeder Strenge. Mutationstest, Sicherheitspruefung und Code-Review schaltet in Leicht allein ein Eintrag
- * in `strengeUebersteuerung` wieder ein, nicht schon ein eingerichteter `mutationCommand`. Ein
- * Eintrag in `strengeUebersteuerung` schlaegt jede andere Quelle; ein ungueltiger wirkt nicht.
+ * Uebersteuerung nach A3: `reviewStufen.<stufe>.reviewer` setzt die Prueferzahl seiner Stufe, auch
+ * in einem Block, der andere Stufen auslaesst (Plan #2593 E5); `pruefer` traegt dann je Stufe die
+ * wirksame Zahl, Quelle `reviewStufen`. Ein `guete`-Eintrag an einem buildCheck misst, wie er
+ * eingerichtet ist, in jeder Strenge. Mutationstest, Sicherheitspruefung und Code-Review schaltet in
+ * Leicht allein ein Eintrag in `strengeUebersteuerung` wieder ein, nicht schon ein eingerichteter
+ * `mutationCommand`. Ein Eintrag in `strengeUebersteuerung` schlaegt jede andere Quelle; ein
+ * ungueltiger wirkt nicht, `strengeUebersteuerung.pruefer` gar nicht mehr (E5).
  */
 export function strengeVorgaben(config) {
   const c = istObjekt(config) ? config : {};
@@ -117,13 +126,13 @@ export function strengeVorgaben(config) {
   const wirksam = { ...vorgabe };
   const quellen = {};
 
-  if (vorgabe.pruefer !== null && c.reviewStufen !== undefined && c.reviewStufen !== null) {
-    wirksam.pruefer = null;
+  if (vorgabe.pruefer !== null && PRUEFER_STUFEN.some((s) => gesetztePrueferzahl(c, s) !== null)) {
+    wirksam.pruefer = Object.fromEntries(PRUEFER_STUFEN.map((s) => [s, gesetztePrueferzahl(c, s) ?? vorgabe.pruefer[s]]));
     quellen.pruefer = "reviewStufen";
   }
   const ueber = istObjekt(c.strengeUebersteuerung) ? c.strengeUebersteuerung : {};
-  for (const name of SCHALTER) {
-    const wert = uebersteuert(name, ueber[name], vorgabe[name]);
+  for (const name of UEBERSTEUERBAR) {
+    const wert = uebersteuert(name, ueber[name]);
     if (wert === undefined) continue;
     wirksam[name] = wert;
     quellen[name] = "strengeUebersteuerung";
@@ -142,10 +151,22 @@ export function strengeVorgaben(config) {
   });
 }
 
-/** Prueferzahl einer Pruefstufe, wie das Projekt sie ohne die Strenge besetzt. */
-function besetzung(config, stufe) {
-  const zahl = config.reviewStufen?.[stufe]?.reviewer;
-  return Number.isInteger(zahl) ? zahl : REVIEWER_VORGABE[stufe];
+/**
+ * Die wirksame Prueferzahl einer Pruefstufe nach der Regel aus E5 (Plan #2593): gesetzt in
+ * `reviewStufen.<stufe>.reviewer`, sonst die Zahl der Strenge, sonst `REVIEWER_VORGABE`.
+ *
+ * Fuer den Vergleich zaehlt dazwischen eine entfallene `strengeUebersteuerung.pruefer`, wie ein
+ * alter Stand sie ungestrichen traegt: Bis zum Update galt sie, und ihr Umzug nach `reviewStufen`
+ * mit derselben Zahl darf nicht als Absenkung erscheinen. Gelesen wird sie nur hier, nie in
+ * `strengeVorgaben`. Sie senkte die Zahl nur, ueber `REVIEWER_VORGABE` wirkte sie nicht; so
+ * uebertraegt sie auch das Update (Issue #2607).
+ */
+export function wirksamePrueferzahl(config, vorgaben, stufe) {
+  const alt = istObjekt(config.strengeUebersteuerung?.pruefer) ? config.strengeUebersteuerung.pruefer[stufe] : undefined;
+  return gesetztePrueferzahl(config, stufe)
+    ?? (istPrueferzahl(alt) ? Math.min(alt, REVIEWER_VORGABE[stufe]) : null)
+    ?? VORGABEN[vorgaben.strenge].pruefer?.[stufe]
+    ?? REVIEWER_VORGABE[stufe];
 }
 
 function kommando(eintrag) {
@@ -158,7 +179,7 @@ const marke = (block) => (istObjekt(block) && typeof block.marke === "number" ? 
 /** Hat der Stand noch etwas, das vor der Auslieferung nachzuholen waere? */
 const nachzuholen = (v) => v.pushUmfang === "bereiche" || v.sicherheit === "vor-auslieferung" || v.mutation === "aus";
 
-function schalterAbschwaechungen(neuC, alt, neu) {
+function schalterAbschwaechungen(alt, neu) {
   const liste = [];
   const quelleVon = (name) => neu.abweichungen.find((a) => a.schalter === name)?.quelle ?? "strenge";
   for (const [name, werte] of Object.entries(SCHALTER_WERTE)) {
@@ -166,23 +187,18 @@ function schalterAbschwaechungen(neuC, alt, neu) {
       liste.push({ feld: name, alt: alt[name], neu: neu[name], quelle: quelleVon(name) });
     }
   }
-  // `null` laesst die Besetzung, wie das Projekt sie im neuen Stand traegt; eine Senkung allein
-  // in reviewStufen meldet der Vergleich der Besetzung, nicht dieser Schalter.
-  const zahl = (v, s) => v.pruefer?.[s] ?? besetzung(neuC, s);
-  if (PRUEFER_STUFEN.some((s) => zahl(neu, s) < zahl(alt, s))) {
-    liste.push({ feld: "pruefer", alt: alt.pruefer, neu: neu.pruefer, quelle: quelleVon("pruefer") });
-  }
   if (alt.auslieferungNachholen && !neu.auslieferungNachholen && nachzuholen(neu)) {
     liste.push({ feld: "auslieferungNachholen", alt: true, neu: false, quelle: quelleVon("auslieferungNachholen") });
   }
   return liste;
 }
 
-function besetzungsAbschwaechungen(altC, neuC) {
+/** Je Pruefstufe eine Abschwaechung, wenn ihre wirksame Zahl sinkt, gleich aus welcher Quelle (E5). */
+function besetzungsAbschwaechungen(altC, neuC, alt, neu) {
   const liste = [];
   for (const stufe of Object.keys(REVIEWER_VORGABE)) {
-    const vorher = besetzung(altC, stufe);
-    const nachher = besetzung(neuC, stufe);
+    const vorher = wirksamePrueferzahl(altC, alt, stufe);
+    const nachher = wirksamePrueferzahl(neuC, neu, stufe);
     if (nachher < vorher) liste.push({ feld: `reviewStufen.${stufe}`, alt: vorher, neu: nachher });
   }
   return liste;
@@ -223,7 +239,8 @@ function mutationsAbschwaechungen(altC, neuC) {
  * Vergleicht zwei Stande der Config (A11): `richtung` (`steigt`, `sinkt` oder `gleich`, nach der
  * Strenge allein) und `abschwaechungen` — je Abschwaechung `{ feld, alt, neu }`, bei einem
  * Schalter dazu `quelle`. Abgeschwaecht sind eine gesunkene Strenge, ein milderer wirksamer
- * Schalter (gleich ob ueber die Strenge oder `strengeUebersteuerung`), weniger Pruefer, eine
+ * Schalter (gleich ob ueber die Strenge oder `strengeUebersteuerung`), eine Pruefstufe mit
+ * weniger wirksamen Pruefern (`reviewStufen.<stufe>`, Plan #2593 E5), eine
  * gesenkte oder entfernte Marke (`buildChecks[].guete`, `mutationGuete`), ein entfernter
  * `mutationCommand` und jede entfernte Pruefung aus `buildChecks`.
  */
@@ -238,8 +255,8 @@ export function strengeVergleich(alt, neu) {
   else if (rang < 0) richtung = "sinkt";
   const abschwaechungen = [
     ...(rang < 0 ? [{ feld: "strenge", alt: vorher.strenge, neu: nachher.strenge }] : []),
-    ...schalterAbschwaechungen(neuC, vorher, nachher),
-    ...besetzungsAbschwaechungen(altC, neuC),
+    ...schalterAbschwaechungen(vorher, nachher),
+    ...besetzungsAbschwaechungen(altC, neuC, vorher, nachher),
     ...pruefungsAbschwaechungen(altC, neuC),
     ...mutationsAbschwaechungen(altC, neuC),
   ];

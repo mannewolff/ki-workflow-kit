@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
-// Example file for .claude/workflow.config.json: every setting the kit knows, with the sentence from the settings page.
+// A new project sets 8 settings; it can set 84 more.
+// Example file for .claude/workflow.config.json: every setting a project can set, with the sentence from the settings page.
 // The kit never reads this file, and every update renews it — changes made here are lost.
 // The settings needed at setup are active with example values; all others are commented out with their default.
 // To take one over: copy the line into .claude/workflow.config.json, remove the leading // and adjust the value.
 {
   // === Needed at setup ===
+
+  // --- Project ---
+  // What the kit cannot guess about the project: language, storage, board, checks and live operation.
 
   // Language of the kit in this project: de (German) or en (English). Valid: `de`, `en`. Default: `de`. Switches the kit's texts, board names and comments to English; set `en` when the team works in English.
   "language": "en",
@@ -42,124 +46,95 @@
     }
   ],
 
-  // Threshold for the result of "mutationCommand" (optional). No default. Gives the mutation test a threshold below which `strict` stops publishing; set it when the project has `mutationCommand`.
-  // "mutationQuality": {
-    // Regular expression with exactly one group; it captures the measured percentage from the output of the mutation test, like "pattern" in the "quality" block of a buildChecks entry. No default.
-    // "pattern": "",
-    // The percentage from which the mutation test is sufficient. Values: 0 to 100. No default.
-    // "marker": 0
+  // `false`: no live instance. Default: `true`. With `false`, rolling back and the stop without a return point are dropped; set it to `false` when the project runs no live instance.
+  // "runsInstance": true,
+
+  // --- Board access ---
+  // The details of the tracker that `issueTracker` names; a project only needs those of its tracker.
+
+  "github": {
+    // Number of the GitHub Project board (gh project list). Values: from 1. No default. Decides which GitHub project is the board; needed with a board on GitHub, the installer enters it.
+    "projectNumber": 1
+  }
+
+  // "toolbox": {
+    // Base URL of the Toolbox instance. No default. Decides which Toolbox instance holds the board; only set it with `issueTracker` `toolbox`.
+    // "host": "",
+    // Path (relative to the project directory) to a file holding the project- or board-bound token. No default. Decides with which key the kit reads and writes the board; only set it with `issueTracker` `toolbox`.
+    // "tokenFile": ""
   // },
+
+  // === Default is enough ===
+
+  // --- Strictness ---
+  // How much is checked before publishing, as a whole and one by one.
 
   // How strictly the kit checks this project: "light" for ideas, prototypes and experiments, "normal" for an ordinary project, "strict" for projects with high security demands. Valid: `leicht`, `normal`, `streng`. Default: `normal`. Sets how much runs before publishing; `light` for prototypes, `strict` for projects with high security demands.
   // "strictness": "normal",
 
-  // Individual deviations from what the strictness sets (optional). No default. Deviates from the strictness one switch at a time; set it when a default of the strictness does not fit this project.
   // "strictnessOverrides": {
-    // Scope of the check run before publishing: "areas" only the areas touched since the last publishing, "full" the whole state. Valid: `bereiche`, `voll`. No default.
+    // Scope of the check run before publishing: "areas" only the areas touched since the last publishing, "full" the whole state. Valid: `bereiche`, `voll`. No default. Changes only the scope of the check run before publishing; set it when that should differ from what the strictness sets.
     // "pushScope": "",
-    // What happens with the mutation test before publishing: "off" it does not run, "report" it runs and reports, "block" a value below the threshold from "mutationQuality" stops. Valid: `aus`, `bericht`, `halt`. No default.
+    // What happens with the mutation test before publishing: "off" it does not run, "report" it runs and reports, "block" it runs, and a value below the mark from "mutationQuality" is reported; only a result without a value stops. Valid: `aus`, `bericht`, `halt`. No default. Changes only what the mutation test does before publishing; set it when it should act differently from what the strictness sets.
     // "mutation": "",
-    // Whether the quality measurement is mandatory: "as-configured" it runs as a "quality" block sets it up, "required" a missing measurement or threshold is named as a gap. Valid: `wie-eingerichtet`, `pflicht`. No default.
+    // Whether the quality measurement is mandatory: "as-configured" it runs as a "quality" block sets it up, "required" a missing measurement or threshold is named as a gap. Valid: `wie-eingerichtet`, `pflicht`. No default. Changes only whether a missing quality measurement counts as a gap; set it when that should differ from what the strictness sets.
     // "quality": "",
-    // When the security check runs: "before-push" before every publishing, "before-delivery" only before delivery. Valid: `vor-push`, `vor-auslieferung`. No default.
+    // When the security check runs: "before-push" before every publishing, "before-delivery" only before delivery. Valid: `vor-push`, `vor-auslieferung`. No default. Changes only when the security check runs; set it when it should run earlier or later than the strictness sets.
     // "security": "",
-    // Automatic code review in Pro. Valid: `aus`, `an`. No default.
+    // Automatic code review in Pro. Valid: `aus`, `an`. No default. Switches only the automatic code review; set it when it should run differently from what the strictness sets.
     // "codeReview": "",
-    // Number of reviewers for requirement and plan, independent of the strictness. No default.
-    // "reviewers": {
-      // Number of reviewers for a requirement. Values: from 1. No default.
-      // "requirement": 0,
-      // Number of reviewers for a plan. Values: from 1. No default.
-      // "plan": 0
-    // },
-    // Whether the full check run, the mutation test and the security check are caught up before delivery. No default.
+    // Whether the full check run, the mutation test and the security check are caught up before delivery. No default. Changes only whether checks are caught up before delivery; set it when that should differ from what the strictness sets.
     // "deliveryCatchUp": false
   // },
 
-  // Branch for local commits and push (step 7). Default: `main`. The branch for local commits and `push main`; set it only when it is not called `main`.
-  "mainBranch": "main",
+  // --- Process ---
+  // The check before every commit and the target time of a hotfix.
 
-  // Target branch for the PR in step 8 (merge production). Default: `production`. The branch `merge production` opens the pull request against; set it only when it is not called `production`.
-  "productionBranch": "production",
-
-  // `false` records the waiver of the commit gate. Default: `true`. Written by the installer when the gate is declined.
+  // `false` records the waiver of the commit gate. Default: `true`. Without the gate nothing checks before a commit; do not set it by hand, the installer writes the value when the gate is declined.
   // "commitGate": true,
 
-  // `false`: no live instance. Default: `true`. Then rollback and the stop without a rollback point are dropped.
-  // "runsInstance": true,
+  // Target time of a hotfix in minutes. Values: from 1. Default: `20`. Changes the mark at which a hotfix counts as too slow; set it when a hotfix may take longer in the project.
+  // "hotfixMinutes": 20,
 
-  // Settings for the local issue tracker (issueTracker: 'local'). Default: the values of the fields below. The folder of the issues; set it only with `issueTracker` `local` and a folder other than `issues`.
-  "local": {
-    // Directory of the issue Markdown files, relative to the project root. Default: `issues`.
-    "issuesDir": "issues"
-  },
+  // --- Project tools ---
+  // Commands of the project that the kit calls besides the checks.
 
-  // GitHub-specific settings. No default. The GitHub project whose columns are the board; needed at setup with a board on GitHub, the installer enters it.
-  "github": {
-    // Number of the GitHub Project board (gh project list). Values: from 1. No default.
-    "projectNumber": 1
-  },
+  // Command for mutation tests (optional). Default: empty. Runs mutation tests before each `push main` that only report; set it when the project has a tool such as PIT or Stryker.
+  // "mutationCommand": "",
 
-  // Settings for the Toolbox issue tracker (issueTracker: 'toolbox'). No default. Access to the author's Toolbox tracker; set it only with `issueTracker` `toolbox`.
-  // "toolbox": {
-    // Base URL of the Toolbox instance. No default.
-    // "host": "",
-    // Path (relative to the project directory) to a file holding the project- or board-bound token. No default.
-    // "tokenFile": ""
+  // "mutationQuality": {
+    // Regular expression with exactly one group; it captures the measured percentage from the output of the mutation test, like "pattern" in the "quality" block of a buildChecks entry. No default. Without a pattern the kit reads no value from the mutation test; set it together with `mutationQuality.marker` when the project has `mutationCommand`.
+    // "pattern": "",
+    // The percentage from which the mutation test is sufficient. Values: 0 to 100. No default. Below this mark the kit reports an entry of the collective report at every strictness and does not stop; set it when the project has `mutationCommand`.
+    // "marker": 0
   // },
 
-  // Issue review across several models. No default. Decides which models review requirement, plan and packages; set it at setup, because without reviewers the chain stops before it starts.
-  "issueReview": {
-    // If true, the runner moves Ready issues without a review marker back to the backlog with a comment. Default: `false`.
-    "requiredBeforeReady": false,
-    // The reviewers in the order in which they are taken; never the author. No default.
-    // `issueReview.reviewers[].name` — Short name, compared with the issue's author model. No default.
-    // `issueReview.reviewers[].kind` — 'claude' runs as a subagent via the Agent tool, 'command' as any foreign CLI (prompt via stdin). Valid: `claude`, `command`. No default.
-    // `issueReview.reviewers[].model` — Only for kind 'claude': model identifier. No default.
-    // `issueReview.reviewers[].command` — Only for kind 'command': command line, e.g. 'codex exec --model gpt-5'. No default.
-    // `issueReview.reviewers[].readLimit` — Only for kind 'command': the read-only switch of the third-party tool. No default.
-    // `issueReview.reviewers[].family` — Model family of the reviewer. Default: from `model`, otherwise `name`.
-    "reviewers": [
-      {
-        "name": "opus",
-        "kind": "claude",
-        "model": "claude-opus-5"
-      },
-      {
-        "name": "sonnet",
-        "kind": "claude",
-        "model": "claude-sonnet-5"
-      },
-      {
-        "name": "fable",
-        "kind": "claude",
-        "model": "claude-fable-5"
-      }
-    ],
-    // Explicit mapping author -> reviewer. Default: no assignment, the order in `reviewers` applies.
-    "pairs": {
-      "opus": [
-        "sonnet",
-        "fable"
-      ],
-      "sonnet": [
-        "opus",
-        "fable"
-      ],
-      "fable": [
-        "opus",
-        "sonnet"
-      ],
-      "haiku": [
-        "sonnet",
-        "opus"
-      ]
-    }
-  }
+  // Further commands or command prefixes that start a quality measurement (optional). Default: `[]`. Keeps further quality measurements out of the packages' acceptance criteria; set it when the project has an expensive measurement that is not a check.
+  // "qualityCommands": [],
 
-  // === Worth setting ===
+  // Command that fixes formatting violations. Default: empty. Checks once more afterwards instead of ending the run red; set it when the project has a formatter.
+  // "formatFixCommand": "",
 
-  // Named areas of the project. No default. Maps paths to named areas so that a check runs only when its area is touched; set it as soon as the full check run takes too long.
+  // Command that installs the dependencies. Default: empty. Runs in a fresh worktree; set it when the project uses worktrees and has to install packages, for example with `npm ci`.
+  // "installCommand": "",
+
+  // "release": {
+    // The command lines in order, in the kit repo `node tools/version.mjs --patch`, `node tools/changelog.mjs --marke v<version>` and `node tools/sync-blobs.mjs`. Default: `[]`. Updates version and changelog with every checked card; set it when both should be part of the checked state.
+    // "commands": [],
+    // The command lines for the short path of `merge production` in order, `<stage>` for the chosen level and `<version>` for the new version number, in the kit repo `node tools/version.mjs --<stage>`, `node tools/changelog.mjs --marke v<version>` and `node tools/sync-blobs.mjs`. Default: `[]`. Updates version and changelog on the short path of `merge production`; set it when the project publishes that way.
+    // "publishCommands": []
+  // },
+
+  // Where the full check run before 'push main' takes place. Valid: `lokal`. Default: `lokal`. Moves the run to the build service; set it when it takes too long locally.
+  // `pushCheck.location` — The place of the full run: the project's build service. Valid: `buildDienst`. No default.
+  // `pushCheck.branch` — The check branch that /push-main pushes before the push and deletes afterwards. No default.
+  // `pushCheck.machine` — The identifier of this computer that its own check branch carries after branch and a hyphen, made of lowercase letters, digits and hyphens. Default: the identifier the kit determines for the computer.
+  // "pushCheck": "local",
+
+  // --- Check areas ---
+  // Which check belongs to which files; the areas grow with the project.
+
+  // Named areas of the project. No default. Maps paths to named areas so that a check runs only when its area is touched. Nobody creates areas at setup, they grow with the project; see the page Check areas.
   // "checkAreas": {
   //   "frontend": [
   //     "frontend/**"
@@ -182,107 +157,10 @@
   // `testLocations[].defaults` — Inserts the kit's defaults at this position. Value: `true`. No default.
   // "testLocations": [],
 
-  // Command for mutation tests (optional). Default: empty. Runs mutation tests before each `push main` that only report; set it when the project has a tool such as PIT or Stryker.
-  // "mutationCommand": "",
-
-  // Further commands or command prefixes that start a quality measurement (optional). Default: `[]`. Keeps further quality measurements out of the packages' acceptance criteria; set it when the project has an expensive measurement that is not a check.
-  // "qualityCommands": [],
-
-  // Command that fixes formatting violations. Default: empty. Checks once more afterwards instead of ending the run red; set it when the project has a formatter.
-  // "formatFixCommand": "",
-
-  // Command that installs the dependencies. Default: empty. Runs in a fresh worktree; set it when the project uses worktrees and has to install packages, for example with `npm ci`.
-  // "installCommand": "",
-
-  // Where the full check run before 'push main' takes place. Valid: `lokal`. Default: `lokal`. Moves the run to the build service; set it when it takes too long locally.
-  // `pushCheck.location` — The place of the full run: the project's build service. Valid: `buildDienst`. No default.
-  // `pushCheck.branch` — The check branch that /push-main pushes before the push and deletes afterwards. No default.
-  // `pushCheck.machine` — The identifier of this computer that its own check branch carries after branch and a hyphen, made of lowercase letters, digits and hyphens. Default: the identifier the kit determines for the computer.
-  // "pushCheck": "local",
-
-  // Commands that put version and changelog into the checked state. No default. Advances version and changelog with every checked card; set it when both should belong to the checked state.
-  // "release": {
-    // The command lines in order, in the kit repo `node tools/version.mjs --patch`, `node tools/changelog.mjs --marke v<version>` and `node tools/sync-blobs.mjs`. Default: `[]`.
-    // "commands": [],
-    // The command lines for the short path of `merge production` in order, `<stage>` for the chosen level and `<version>` for the new version number, in the kit repo `node tools/version.mjs --<stage>`, `node tools/changelog.mjs --marke v<version>` and `node tools/sync-blobs.mjs`. Default: `[]`.
-    // "publishCommands": []
-  // },
-
-  // Scope of the review material. Valid: `diff`, `full`. Default: `diff`. Diff since the last push or the whole source; set `full` for a review of the whole project.
-  // "reviewScope": "diff",
-
-  // The Claude model of the code review. Default: `claude-opus-4-8`. The Claude model that reviews the code; set it when a model other than the default is to review.
-  // "reviewModel": "claude-opus-4-8",
-
-  // A third-party CLI as code reviewer, counterpart of reviewModel. Default: not set, `reviewModel` reviews. Lets a third-party CLI review; set it when a model from another provider is to review.
-  // "reviewCommand": "",
-
-  // Model family of the reviewer from reviewCommand. Default: derived from `reviewCommand`. Set it when the family is not recognised.
-  // "reviewFamily": "",
-
-  // Staffing and perspective of the three review levels: the functional concern, the plan to get there, the single work package. Default: per tier the roles of the role catalogue, one reviewer per role, only if the whole block is missing; an incomplete block aborts the config check. Decides the reviewers per stage; set it when a stage is to review more thoroughly or more sparingly.
-  // "reviewStages": {
-    // Review of the functional concern ([Requirement] issue) before a plan is made from it. No default.
-    // "requirement": {
-      // How many reviewers review this level. Values: from 1. Default: `2`, only if the whole `reviewStages` block is missing; a block that is present needs the field.
-      // "reviewer": 2,
-      // One role name per reviewer, in the order of assignment. Default: `form-beobachtbarkeit`, `abgrenzung`, only if the whole `reviewStages` block is missing; a block that is present needs the field.
-      // "roles": [
-      //   "form-beobachtbarkeit",
-      //   "abgrenzung"
-      // ]
-    // },
-    // Review of the plan document ([Plan] issue) before it is split into work packages. No default.
-    // "plan": {
-      // How many reviewers review this level. Values: from 1. Default: `2`, only if the whole `reviewStages` block is missing; a block that is present needs the field.
-      // "reviewer": 2,
-      // One role name per reviewer, in the order of assignment. Default: `architektur-bestand`, `schnitt-abhaengigkeiten`, only if the whole `reviewStages` block is missing; a block that is present needs the field.
-      // "roles": [
-      //   "architektur-bestand",
-      //   "schnitt-abhaengigkeiten"
-      // ]
-    // },
-    // Review of the single work package before the GO. No default.
-    // "issue": {
-      // How many reviewers review this level. Values: from 1. Default: `1`, only if the whole `reviewStages` block is missing; a block that is present needs the field.
-      // "reviewer": 1,
-      // One role name per reviewer, in the order of assignment. Default: `pruefbarkeit`, only if the whole `reviewStages` block is missing; a block that is present needs the field.
-      // "roles": [
-      //   "pruefbarkeit"
-      // ]
-    // }
-  // },
-
-  // The pacer, which sends functional requirements into the next step by itself. Default: the values of the fields below. Sends unreviewed requirements to review by itself, one after another; set it when nobody should have to start every card by hand any more.
-  // "pacer": {
-    // Switches the pacer on for this project. Default: `false`.
-    // "enabled": false,
-    // The consent to stage 2: from a reviewed and clarified requirement the pacer starts plan, review of the plan and work packages. Default: `false`.
-    // "stage2": false,
-    // How much the pacer may spend at most per day, in US dollars. Default: `20`.
-    // "dailyCostUsd": 20,
-    // Fixed interval in minutes at which the pacer takes its turn in addition to the end of every run. Values: from 1. Default: `60`.
-    // "intervalMinutes": 60,
-    // Interval in minutes at which the pacer looks for new ideas, answers and conversation turns in remote operation. Values: from 1. Default: `2`.
-    // "dialogMinutes": 2,
-    // The computer the pacer runs on, the same for all computers of the project. Default: none — without it no computer paces.
-    // "machine": ""
-  // },
-
-  // Remote operation: the kit works at the provider, and the customer works with the control center and the app alone. Default: none — without the block there is no remote operation. Runs all work of the AI at the provider, questions and approvals go through the board; set it when the customer works with the control center and the app alone.
-  // "hosting": {
-    // Switches remote operation on: clarification, review, planning, implementation and publishing run in the provider's data center, questions and approvals go through the board. Valid: `provider`. Default: none — without it there is no remote operation.
-    // "mode": ""
-  // },
-
-  // Automatic backup to this computer's backup branch. Default: the values of the fields below. Brings the state to the server unchecked after every package of the unattended run and after every push main; set it when your own computer should not be the only place of the state.
-  // "backup": {
-    // Back up automatically: the unattended run backs up after every commit of a package, and 'push main' brings this computer's backup up to the pushed state. Default: `false`.
-    // "automatic": false
-  // },
-
-  // Earlier requirements on the same subject. Default: `true`. Lets requirement and plan name them; switch it off with `false` only when the board's history does not matter.
-  // "history": true,
+  // Paths that test files only create as scaffolding — mentioning them in a test file proves no coupling. Default: `[]`. Takes these paths out of the check-area comparison; set it when areas suggest names a path as a candidate for this list.
+  // `scaffoldOnly[].pattern` — Path pattern as in checkAreas: "*" within a segment, "**" across segment boundaries, "/" as separator. No default.
+  // `scaffoldOnly[].reason` — Why no test file checks this path but at most creates it as scaffolding. No default.
+  // "scaffoldOnly": [],
 
   // The partner repos of this project. Default: `[]`, no partner repo. Requires a contracts section in every plan; add an entry as soon as another repo reads or writes names or formats of this project.
   // `contractRepos[].name` — Short name of the partner repo, for example kanban-kit: lowercase letters and digits, words separated by single hyphens. No default.
@@ -290,267 +168,274 @@
   // `contractRepos[].branch` — Main branch of the partner repo: a contract is checked against the built state on this branch. Default: `main`.
   // "contractRepos": [],
 
-  // Desktop app. No default. Set it for customers of the app.
+  // --- Branches, storage and board ---
+  // The names of the branches, the issue folder and the columns, if the project names them differently from the kit.
+
+  // Branch for local commits and push (step 7). Default: `main`. The branch for local commits and `push main`; set it only when it is not called `main`.
+  // "mainBranch": "main",
+
+  // Target branch for the PR in step 8 (merge production). Default: `production`. The branch `merge production` opens the pull request against; set it only when it is not called `production`.
+  // "productionBranch": "production",
+
+  // "local": {
+    // Directory of the issue Markdown files, relative to the project root. Default: `issues`. The folder of the issues; only set it with `issueTracker` `local` and a folder other than `issues`.
+    // "issuesDir": "issues"
+  // },
+
+  // "columns": {
+    // Name of the column or label for Backlog; on GitLab, `Open` turns it into the open state without a label. Default: `Backlog`. Changes the name under which the kit looks for the column on the board; set it when the board does not call it `Backlog`.
+    // "backlog": "Backlog",
+    // Name of the column or label for Ready — released, the human's GO. Default: `Ready`. Changes the name under which the kit looks for the column on the board; set it when the board does not call it `Ready`.
+    // "ready": "Ready",
+    // Name of the column or label for In progress — the work package currently being worked on. Default: `In progress`. Changes the name under which the kit looks for the column on the board; set it when the board does not call it `In progress`.
+    // "in_progress": "In progress",
+    // Name of the column or label for In review — done locally, not yet pushed. Default: `In review`. Changes the name under which the kit looks for the column on the board; set it when the board does not call it `In review`.
+    // "in_review": "In review",
+    // Name of the Done column on GitHub and locally; GitLab always uses the closed state. Default: `Done`. Changes the name under which the kit looks for the column on the board; set it when the board does not call it `Done`.
+    // "done": "Done"
+  // },
+
+  // --- Reviewers ---
+  // Which models review requirement, plan, packages and code, and how many per stage.
+
+  // "issueReview": {
+    // The reviewers in the order in which they are taken; never the author. No default. Decides which models review requirement, plan and packages; without reviewers the chain stops before it starts, so set it when the template is missing or other models should review.
+    // `issueReview.reviewers[].name` — Short name, compared with the issue's author model. No default.
+    // `issueReview.reviewers[].kind` — 'claude' runs as a subagent via the Agent tool, 'command' as any foreign CLI (prompt via stdin). Valid: `claude`, `command`. No default.
+    // `issueReview.reviewers[].model` — Only for kind 'claude': model identifier. No default.
+    // `issueReview.reviewers[].command` — Only for kind 'command': command line, e.g. 'codex exec --model gpt-5'. No default.
+    // `issueReview.reviewers[].readLimit` — Only for kind 'command': the read-only switch of the third-party tool. No default.
+    // `issueReview.reviewers[].family` — Model family of the reviewer. Default: from `model`, otherwise `name`.
+    // `issueReview.reviewers[].env` — Only for kind 'command': further variables. Default: none.
+    // "reviewers": [
+    //   {
+    //     "name": "opus",
+    //     "kind": "claude",
+    //     "model": "claude-opus-5"
+    //   },
+    //   {
+    //     "name": "sonnet",
+    //     "kind": "claude",
+    //     "model": "claude-sonnet-5"
+    //   },
+    //   {
+    //     "name": "fable",
+    //     "kind": "claude",
+    //     "model": "claude-fable-5"
+    //   }
+    // ],
+    // Explicit mapping author -> reviewer. Default: no assignment, the order in `reviewers` applies. Decides who reviews whose work; set it when the order in `reviewers` is not enough.
+    // "pairs": {
+    //   "opus": [
+    //     "sonnet",
+    //     "fable"
+    //   ],
+    //   "sonnet": [
+    //     "opus",
+    //     "fable"
+    //   ],
+    //   "fable": [
+    //     "opus",
+    //     "sonnet"
+    //   ],
+    //   "haiku": [
+    //     "sonnet",
+    //     "opus"
+    //   ]
+    // },
+    // If true, the runner moves Ready issues without a review marker back to the backlog with a comment. Default: `false`. With `true` no package starts without a review; set it when every package should be reviewed before the GO.
+    // "requiredBeforeReady": false
+  // },
+
+  // The Claude model of the code review. Default: `claude-opus-5-5`. The Claude model that reviews the code; set it when a model other than the default is to review.
+  // "reviewModel": "claude-opus-5-5",
+
+  // A third-party CLI as code reviewer, counterpart of reviewModel. Default: not set, `reviewModel` reviews. Lets a third-party CLI review; set it when a model from another provider is to review. If the kit cannot determine the CLI's family or read protection, the review does not start and names the missing field `reviewFamily` or `reviewReadLimit`.
+  // "reviewCommand": "",
+
+  // Further variables for reviewCommand. Default: none. Set it when the tool needs its own login.
+  // "reviewEnv": [],
+
+  // Scope of the review material. Valid: `diff`, `full`. Default: `diff`. Diff since the last push or the whole source; set `full` for a review of the whole project.
+  // "reviewScope": "diff",
+
+  // Earlier requirements on the same subject. Default: `true`. Lets requirement and plan name them; switch it off with `false` only when the board's history does not matter.
+  // "history": true,
+
+  // "reviewStages": {
+    // "requirement": {
+      // How many reviewers review this level. Values: from 1. Default: `2`, only if the whole `reviewStages` block is missing; a block that is present needs the field. More reviewers find more and cost more; set it when requirements should be reviewed more thoroughly or more sparingly.
+      // "reviewer": 2
+    // },
+    // "plan": {
+      // How many reviewers review this level. Values: from 1. Default: `2`, only if the whole `reviewStages` block is missing; a block that is present needs the field. More reviewers find more and cost more; set it when plans should be reviewed more thoroughly or more sparingly.
+      // "reviewer": 2
+    // },
+    // "issue": {
+      // How many reviewers review this level. Values: from 1. Default: `1`, only if the whole `reviewStages` block is missing; a block that is present needs the field. More reviewers find more and cost more; set it when work packages should be reviewed more thoroughly or more sparingly.
+      // "reviewer": 1
+    // }
+  // },
+
+  // --- Models of the automatic run ---
+  // Which model the automatic run starts, as a whole and per difficulty of a package.
+
+  // "night": {
+    // The model of every session of the automatic run that has no model of its own. Default: `claude-opus-5-5`. Decides the model of every session without one of its own; set it when the automatic run should use a model other than the default.
+    // "model": "claude-opus-5-5",
+    // "tiers": {
+      // "hard": {
+        // Model ID for this level. Default: `claude-opus-5-5`. Decides the model of hard packages; set it when they should get a model other than the default.
+        // "model": "claude-opus-5-5",
+        // Thinking effort for this level, passed to the Claude CLI as --effort. Valid: `low`, `medium`, `high`, `xhigh`, `max`. Default: the Claude CLI's own setting. More effort costs time and money; set it when hard packages should work more thoroughly or more sparingly.
+        // "effort": ""
+      // },
+      // "medium": {
+        // Model ID for this level. Default: `claude-opus-5-5`. Decides the model of medium packages; set it when they should get a model other than the default.
+        // "model": "claude-opus-5-5",
+        // Thinking effort for this level, passed to the Claude CLI as --effort. Valid: `low`, `medium`, `high`, `xhigh`, `max`. Default: the Claude CLI's own setting. More effort costs time and money; set it when medium packages should work more thoroughly or more sparingly.
+        // "effort": ""
+      // },
+      // "easy": {
+        // Model ID for this level. Default: `claude-opus-5-5`. Decides the model of easy packages; set it when they should get a model other than the default.
+        // "model": "claude-opus-5-5",
+        // Thinking effort for this level, passed to the Claude CLI as --effort. Valid: `low`, `medium`, `high`, `xhigh`, `max`. Default: the Claude CLI's own setting. More effort costs time and money; set it when easy packages should work more thoroughly or more sparingly.
+        // "effort": ""
+      // }
+    // },
+    // --- Costs ---
+    // "chain": {
+      // Cost budget per chain in US dollars, summed over all sessions of the chain; checked after every session. Default: `50`. Limits what a chain costs: once the limit is reached it finishes its stages up to the packages but begins no further card, and the collective report names cap and costs; set it higher when chains regularly reach the limit.
+      // "costUsd": 50,
+      // Cost budget per chain in US dollars for the implementation stage (variant B). Default: `150`. Limits what the implementation of a chain under variant B costs: once the limit is reached it begins no further package, packages begun are finished; set it higher when it regularly reaches the limit.
+      // "costUsdB": 150,
+      // --- Time limits of the chain ---
+      // Time budget of the plan stage in minutes, including correction rounds. Default: `20`. Exceeding it is an entry of the collective report, the chain keeps working; set it higher when large plans regularly exceed the limit.
+      // "planMin": 20,
+      // Time budget of the packages stage in minutes, including correction rounds. Default: `15`. Exceeding it is an entry of the collective report, the chain keeps working; set it higher when large plans regularly exceed the limit.
+      // "packagesMin": 15,
+      // Time budget of the reviewer session on the plan in minutes. Default: `15`. Exceeding it is an entry of the collective report, the review runs to its end; set it higher when it regularly exceeds the limit.
+      // "reviewMin": 15,
+      // Time budget of the coverage session in minutes. Default: `10`. Exceeding it is an entry of the collective report, the matching runs to its end; set it higher when it regularly exceeds the limit.
+      // "coverageMin": 10,
+      // Time budget of the implementation stage (variant B) in minutes, across all implementation sessions of the chain. Default: `120`. Exceeding it is an entry of the collective report, further packages begin anyway; set it higher when chains with many packages regularly exceed the limit.
+      // "implementationMin": 120,
+      // Time limit of the push preparation in minutes, waiting and check run included. Default: `120`. Limits how long the push preparation takes; set it higher when the project's full check run needs longer.
+      // "preparationMin": 120,
+      // --- Automatic run ---
+      // "transitions": {
+        // Whether the push preparation follows the implementation. Default: `true`. With `false` the chain stops after the implementation instead of preparing the push; set it when the human wants to look first.
+        // "implementationPreparation": true
+      // }
+    // },
+    // --- Costs ---
+    // Cost limit per implementation, in US dollars. Default: `150`. Limits what an implementation run costs: once the limit is reached it begins no further card, cards begun are finished; set it higher when the run begins no further card at the limit.
+    // "implementationCostUsd": 150,
+    // --- Automatic run ---
+    // Packages implemented simultaneously in the implementation run; 1 switches this off. Values: from 1. Default: `1`. More concurrent packages finish a run sooner and load the machine more; set it when the machine can carry several packages at once.
+    // "concurrentPackages": 1,
+    // Time limit of the implementation run in minutes, reported, not enforced. Values: from 1. No default. Once the limit is reached the run still begins further cards, and the collective report gets an entry; up to it the run waits for a failed service. Set it when a run should be finished at a fixed time.
+    // "implementationNightMin": 0
+  // },
+
+  // --- Costs ---
+  // Six limits cap what the AI may spend; each applies to something different, and its line says what it limits.
+
+  // More settings under `night` are above under “Models of the automatic run” — each root key appears only once in the file.
+
+  // "checkRun": {
+    // Cost budget per run in US dollars, checked after every session. Default: `25`. Limits what a daily check run costs; set it higher when it skips cards at the limit.
+    // "costUsd": 25
+  // },
+
+  // "pacer": {
+    // How much the pacer may spend at most per day, in US dollars. Default: `20`. Limits what the pacer spends in one day; set it when it may spend more or less.
+    // "dailyCostUsd": 20,
+    // --- Automatic run ---
+    // Switches the pacer on for this project. Default: `false`. Sends unreviewed requirements to review on its own, one after the other; switch it on when nobody should have to start each card.
+    // "enabled": false,
+    // The consent to stage 2: from a reviewed and clarified requirement the pacer starts plan, review of the plan and work packages. Default: `false`. Lets the pacer also start plan and packages from a clarified requirement; set it when that should go on without a start too.
+    // "stage2": false,
+    // Fixed interval in minutes at which the pacer takes its turn in addition to the end of every run. Values: from 1. Default: `60`. Changes how often the pacer gets its turn besides the end of a run; set it when it should look more or less often.
+    // "intervalMinutes": 60,
+    // Interval in minutes at which the pacer looks for new ideas, answers and conversation turns in remote operation. Values: from 1. Default: `2`. Changes how quickly the pacer reacts to new ideas and answers in remote operation; set it when it should look more or less often.
+    // "dialogMinutes": 2,
+    // The computer the pacer runs on, the same for all computers of the project. Default: none — without it no computer paces. Without it no machine runs the pacer; enter the machine the pacer should run on.
+    // "machine": ""
+  // },
+
+  // "publishRun": {
+    // Cap in US dollars. Values: from 0. Default: `150`. Limits the costs softly: once the cap is reached the run does not end but enters an entry with cap and costs into the collective report; set it higher when it regularly reaches the cap.
+    // "costUsd": 150,
+    // --- Automatic run ---
+    // Time HH:MM of the computer running it. Default: `06:30`. Once it is reached the run does not end but enters an entry into the collective report; it is hard only while waiting for a failed service. Set it when the run should be finished earlier.
+    // "deadline": "06:30"
+  // },
+
+  // --- Time limits of the chain ---
+  // How long each step of the chain should take; exceeding it aborts nothing, it becomes an entry of the collective report.
+
+  // More settings under `night` are above under “Models of the automatic run” — each root key appears only once in the file.
+
+  // --- Automatic run ---
+  // How the automatic run, the pacer, remote operation and backing up work.
+
+  // More settings under `night` are above under “Models of the automatic run” — each root key appears only once in the file.
+
+  // More settings under `pacer` are above under “Costs” — each root key appears only once in the file.
+
+  // More settings under `publishRun` are above under “Costs” — each root key appears only once in the file.
+
+  // "hosting": {
+    // Switches remote operation on: clarification, review, planning, implementation and publishing run in the provider's data center, questions and approvals go through the board. Valid: `provider`. Default: none — without it there is no remote operation. Runs all the AI's work at the provider, questions and approvals go through the board; set it when the customer works only with the control center and the app.
+    // "mode": ""
+  // },
+
+  // "backup": {
+    // Back up automatically: the unattended run backs up after every commit of a package, and 'push main' brings this computer's backup up to the pushed state. Default: `false`. Puts the state on the server unchecked after every package of the unattended run and after every push main; switch it on when your own machine should not be the only place of the state.
+    // "automatic": false
+  // },
+
+  // --- Check times ---
+  // When a check or session is aborted as hanging and when a check is reported as long.
+
+  // "checkLimits": {
+    // Upper limit in minutes for check runs during work and at completion, 10 out of the box. Values: from 1. Default: `10`. From this duration the kit reports a check during work as long, without aborting it; set it higher when the project's checks need longer.
+    // "workMin": 10,
+    // Upper limit in minutes for check runs before publishing and the integration run, 20 out of the box. Values: from 1. Default: `20`. From this duration the kit reports a check before publishing as long, and the integration run ends without a verdict; set it higher when the project's full run needs longer.
+    // "publishMin": 20,
+    // Silence in minutes after which a check or a session of the automatic run is aborted as hanging, 15 out of the box. Values: from 1. Default: `15`. Applies to every check in `checks.mjs` and to every runner session that for this long neither prints anything nor changes its state; set it higher when a check of the project prints nothing for a long time without hanging, lower when a hang should show sooner.
+    // "silenceMin": 15
+  // },
+
+  // --- App ---
+  // Brand, sentences and priorities of the desktop app; only for customers of the app.
+
   // "app": {
-    // Customer brand. No default.
     // "brand": {
-      // App name. No default.
+      // App name. No default. Changes the name the app appears under; set it for customers of the app with their own brand.
       // "name": "",
-      // Logo, PNG or SVG. No default.
+      // Logo, PNG or SVG. No default. Changes the app's logo; set it for customers of the app with their own brand.
       // "logo": "",
-      // Accent colour, #rrggbb. No default.
+      // Accent colour, #rrggbb. No default. Changes the app's accent colour; set it for customers of the app with their own brand.
       // "accent": "",
-      // Accent colour in dark mode. No default.
+      // Accent colour in dark mode. No default. Changes the app's accent colour in dark mode; set it for customers of the app with their own brand.
       // "accentDark": ""
     // },
-    // Publishing sentences. No default.
     // "publish": {
-      // Sentence for “Share with team”. No default.
+      // Sentence for “Share with team”. No default. Changes the sentence the app shows when giving work to the team; set it when it should read differently in the project.
       // "team": "",
-      // Sentence for “Go live”. No default.
+      // Sentence for “Go live”. No default. Changes the sentence the app shows when taking work into production; set it when it should read differently in the project.
       // "production": ""
     // },
-    // Control center address, path /boards/:boardId/leitstand. No default.
+    // Control center address, path /boards/:boardId/leitstand. No default. Connects the app with the control center; set it when the project has a control center.
     // "controlCenterUrl": "",
-    // Limit for “Do it now”. No default.
-    // "quickFix": {
-      // Time limit, minutes per start. Default: `30`.
-      // "timeMin": 30,
-      // Cost limit, US dollars per start. Default: `10`.
-      // "costUsd": 10
-    // },
-    // Priorities on the board, highest first. Default: `["PRIO I","PRIO II","PRIO III","NiceToHave"]`.
+    // Priorities on the board, highest first. Default: `["PRIO I","PRIO II","PRIO III","NiceToHave"]`. Changes the priorities the app gives to cards; set it when the board uses other priorities.
     // "priorities": [
     //   "PRIO I",
     //   "PRIO II",
     //   "PRIO III",
     //   "NiceToHave"
     // ]
-  // },
-
-  // === Managed by the kit ===
-
-  // _Set by the installer._ Version identifier x.y.z. Default: `1.4.0`.
-  // "version": "1.4.0",
-
-  // _Deprecated._ Is carried over to `codeHost` and `issueTracker` on loading; do not set it in a new config. Valid: `github`, `gitlab`, `local`. No default.
-  // "provider": "",
-
-  // _Set by the installer._ Cut-off of the scenario requirement, as a card number. Values: from 1. Default: not set, the obligation applies to no card on the board; the installer sets the field on update.
-  // "scenariosFrom": 0,
-
-  // === Fine-tuning ===
-
-  // Exceptions for the check-area comparison; set it when areas suggest names a path as a candidate for this list.
-  // Paths that test files only create as scaffolding — mentioning them in a test file proves no coupling. Default: `[]`.
-  // `scaffoldOnly[].pattern` — Path pattern as in checkAreas: "*" within a segment, "**" across segment boundaries, "/" as separator. No default.
-  // `scaffoldOnly[].reason` — Why no test file checks this path but at most creates it as scaffolding. No default.
-  // "scaffoldOnly": [],
-
-  // Target time of a hotfix in minutes. Values: from 1. Default: `20`.
-  // "hotfixMinutes": 20,
-
-  // Size target for the changed lines of a work package, 800 out of the box. Values: from 1. Default: `800`.
-  // "packageSizeLines": 800,
-
-  // The read-only switch of the third-party CLI from reviewCommand. Default: the built-in switch for codex.
-  // "reviewReadLimit": "",
-
-  // The phrases the human uses to release their stop points.
-  // Trigger phrases for the human stop points. Default: the values of the fields below.
-  // "triggers": {
-    // Phrase for the GO to implement. Default: `GO`.
-    // "go": "GO",
-    // Phrase for the push to mainBranch (step 7). Default: `push main`.
-    // "push": "push main",
-    // Phrase for the PR to productionBranch (step 8). Default: `merge production`.
-    // "merge": "merge production",
-    // Phrase for the hotfix. Default: `hotfix production`.
-    // "hotfix": "hotfix production",
-    // Phrase for the rollback. Default: `rollback production`.
-    // "rollback": "rollback production",
-    // Phrase for the backup; in an English project the default is `push backup`. Default: `push sicherung`.
-    // "backup": "push sicherung"
-  // },
-
-  // The names of the columns and labels, when the board calls them differently from the kit.
-  // Mapping of the internal statuses to board column or label names. Default: the values of the fields below.
-  // "columns": {
-    // Name of the column or label for Backlog; on GitLab, `Open` turns it into the open state without a label. Default: `Backlog`.
-    // "backlog": "Backlog",
-    // Name of the column or label for Ready — released, the human's GO. Default: `Ready`.
-    // "ready": "Ready",
-    // Name of the column or label for In progress — the work package currently being worked on. Default: `In progress`.
-    // "in_progress": "In progress",
-    // Name of the column or label for In review — done locally, not yet pushed. Default: `In review`.
-    // "in_review": "In review",
-    // Name of the Done column on GitHub and locally; GitLab always uses the closed state. Default: `Done`.
-    // "done": "Done"
-  // },
-
-  // Unattended mode: which models may run, how long an implementation should take and when a run counts as stuck.
-  // Unattended mode. No default.
-  // "night": {
-    // The budgets of the chain: time, cost and correction rounds per step before the chain stops.
-    // Budgets and markers of the chain (night.mjs --chain). No default.
-    // "chain": {
-      // The marker on the functional requirement or the plan document that starts the chain. Default: `kit:night`.
-      // "label": "kit:night",
-      // The marker that flags the marked card for the chain's implementation stage (variant B). Default: `kit:carry-through`.
-      // "variantBLabel": "kit:carry-through",
-      // Time budget of the plan stage in minutes, including correction rounds. Default: `20`.
-      // "planMin": 20,
-      // Time budget of the packages stage in minutes, including correction rounds. Default: `15`.
-      // "packagesMin": 15,
-      // Time budget of the reviewer session on the plan in minutes. Default: `15`.
-      // "reviewMin": 15,
-      // Time budget of the coverage session in minutes. Default: `10`.
-      // "coverageMin": 10,
-      // Time budget of the implementation stage (variant B) in minutes, across all implementation sessions of the chain. Default: `120`.
-      // "implementationMin": 120,
-      // Time limit of the push preparation in minutes, waiting and check run included. Default: `120`.
-      // "preparationMin": 120,
-      // Cost budget per chain in US dollars, summed over all sessions of the chain; checked after every session. Default: `50`.
-      // "costUsd": 50,
-      // Cost budget per chain in US dollars for the implementation stage (variant B). Default: `150`.
-      // "costUsdB": 150,
-      // Maximum number of correction sessions per document after a red form check. Values: from 1. Default: `2`.
-      // "correctionRounds": 2,
-      // Which transitions of the chain may follow automatically. Default: every transition follows, implementation only for a card with the variant B label.
-      // "transitions": {
-        // After the plan, the review of the plan follows automatically. Default: `true`.
-        // "planReview": true,
-        // After the review of the plan, the work packages follow automatically. Default: `true`.
-        // "reviewPackages": true,
-        // After the work packages, the coverage against the functional requirement or against the plan follows automatically. Default: `true`.
-        // "packagesCoverage": true,
-        // After the coverage, the implementation follows automatically. Default: only a card with the variant B label is implemented.
-        // "coverageImplementation": false,
-        // Whether the push preparation follows the implementation. Default: `true`.
-        // "implementationPreparation": true
-      // }
-    // },
-    // How a card shows its run status on the board: labels, deadline and pause.
-    // A card's run status on the board. Default: the values of the fields below.
-    // "status": {
-      // The names of the three run status labels. Default: the values of the fields below.
-      // "labels": {
-        // Label of a card a run is currently working on. Default: `run:running`.
-        // "running": "run:running",
-        // Label of a card aborted for technical reasons: repeating is enough. Default: `run:aborted`.
-        // "aborted": "run:aborted",
-        // Label of a waiting card; what it is waiting for is stated verbatim in the run status. Default: `run:waiting`.
-        // "waiting": "run:waiting"
-      // },
-      // Detection period in minutes after a run's last sign of life. Default: `10`.
-      // "deadlineMin": 10,
-      // Pause in minutes before the one automatic attempt after an environment error of the live run. Default: `5`.
-      // "pauseMin": 5
-    // },
-    // The model of every session of the automatic run that has no model of its own. Default: the model built into the runner.
-    // "model": "",
-    // The model names the runner may start, strongest first. Default: empty, every session starts with the model of the run.
-    // "models": [
-    //   "claude-opus-5",
-    //   "claude-sonnet-5"
-    // ],
-    // Which model the automatic run starts for each difficulty tier of a package.
-    // Model or command per difficulty level of a work package, ordered hard/medium/easy. Default: no tier, every package runs with the model of the run.
-    // "tiers": {
-      // Model or command for a hard task. No default.
-      // `night.tiers.hard.model` — Model ID for this level. No default.
-      // `night.tiers.hard.effort` — Thinking effort for this level, passed to the Claude CLI as --effort. Valid: `low`, `medium`, `high`, `xhigh`, `max`. Default: the Claude CLI's own setting.
-      // `night.tiers.hard.command` — Command line of a third-party program for this tier. No default.
-      // `night.tiers.hard.name` — The program's self-description next to command. No default.
-      // "hard": {},
-      // Model or command for a medium task. No default.
-      // `night.tiers.medium.model` — Model ID for this level. No default.
-      // `night.tiers.medium.effort` — Thinking effort for this level, passed to the Claude CLI as --effort. Valid: `low`, `medium`, `high`, `xhigh`, `max`. Default: the Claude CLI's own setting.
-      // `night.tiers.medium.command` — Command line of a third-party program for this tier. No default.
-      // `night.tiers.medium.name` — The program's self-description next to command. No default.
-      // "medium": {},
-      // Model or command for an easy task. No default.
-      // `night.tiers.easy.model` — Model ID for this level. No default.
-      // `night.tiers.easy.effort` — Thinking effort for this level, passed to the Claude CLI as --effort. Valid: `low`, `medium`, `high`, `xhigh`, `max`. Default: the Claude CLI's own setting.
-      // `night.tiers.easy.command` — Command line of a third-party program for this tier. No default.
-      // `night.tiers.easy.name` — The program's self-description next to command. No default.
-      // "easy": {}
-    // },
-    // Replaces the built-in rule by which /issues and /task determine the level of a work package. Default: the kit's rule.
-    // "tierRule": "",
-    // Number of identically failed runs of the same check after which an unattended session is stopped. Values: from 2. Default: `3`.
-    // "stuckAfter": 3,
-    // Target for the duration of an implementation in minutes. Default: `10`.
-    // "goalImplementationMin": 10,
-    // Packages implemented simultaneously in the implementation run; 1 switches this off. Values: from 1. Default: `1`.
-    // "concurrentPackages": 1,
-    // Overall time limit of the implementation run in minutes. Values: from 1. No default.
-    // "implementationNightMin": 0,
-    // Cost limit per implementation, in US dollars. Default: `150`.
-    // "implementationCostUsd": 150,
-    // Period in days after which the runner deletes its logs. Values: from 1. Default: `14`.
-    // "logRetentionDays": 14
-  // },
-
-  // The daily check run: its label, its time and its cost.
-  // The daily check run. Default: the values of the fields below.
-  // "checkRun": {
-    // The marker on the functional requirement that the run has reviewed. Default: `kit:check`.
-    // "label": "kit:check",
-    // Time budget of the reviewer session per card in minutes. Default: `25`.
-    // "checkMin": 25,
-    // Cost budget per run in US dollars, checked after every session. Default: `25`.
-    // "costUsd": 25
-  // },
-
-  // The limits after which a hanging check is aborted.
-  // The time limits for hanging checks. Default: the values of the fields below.
-  // "checkLimits": {
-    // Upper limit in minutes for check runs during work and at completion, 10 out of the box. Values: from 1. Default: `10`.
-    // "workMin": 10,
-    // Upper limit in minutes for check runs before publishing and the integration run, 20 out of the box. Values: from 1. Default: `20`.
-    // "publishMin": 20,
-    // Minutes without output after which a mutation check is aborted, 5 out of the box. Values: from 1. Default: `5`.
-    // "silenceMin": 5
-  // },
-
-  // The thresholds from which the workload evaluation reports a finding.
-  // Scope and thresholds of the workload evaluation. Default: the values of the fields below.
-  // "workload": {
-    // The maximum number of the most recent completed result records the evaluation includes, most recent first. Default: `10`.
-    // "runs": 10,
-    // From which share the evaluation reports a finding. Default: the values of the fields below.
-    // "thresholds": {
-      // Highest share of the largest mandatory check in the check time without a finding. Values: 0 to 1. Default: `0.5`.
-      // "checkShare": 0.5,
-      // Whether a finding appears when narrowing the checks by area was measured but never took effect. Default: `true`.
-      // "narrowingWithoutEffect": true,
-      // Share of the total running time that pure tool work may take before a finding appears. Values: 0 to 1. Default: `0.5`.
-      // "toolShare": 0.5,
-      // Highest share of the writing costs in the total costs without a finding. Values: 0 to 1. Default: `0.75`.
-      // "writeCostShare": 0.75
-    // }
-  // },
-
-  // Time window and thresholds by which the effectiveness evaluation reports a check as ineffective.
-  // Time window and thresholds of the effectiveness evaluation. Default: the values of the fields below.
-  // "effectiveness": {
-    // How many days back the evaluation counts. Default: `30`.
-    // "windowDays": 30,
-    // From how many executions in the window a check that has never objected becomes a finding. Default: `10`.
-    // "neverFlaggedFromRuns": 10,
-    // From which return rate a finding appears. Values: 0 to 1. Default: `0.2`.
-    // "rateThreshold": 0.2,
-    // From how many evaluated work packages in the window the return rate may trigger a finding. Default: `10`.
-    // "rateFromPackages": 10,
-    // The maximum number of cards the return rate evaluates, most recent entries into In review first. Default: `200`.
-    // "candidatesMax": 200
-  // },
-
-  // From how many recurring findings of the model reviews a proposal arises.
-  // Recurring findings of the model reviews: from how many occurrences a proposal arises from them. Default: the values of the fields below.
-  // "findings": {
-    // From how many occurrences of the same finding a proposal arises. Default: `3`.
-    // "threshold": 3
   // },
 }

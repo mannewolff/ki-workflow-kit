@@ -26,6 +26,7 @@
 import { readFileSync, writeFileSync, appendFileSync, existsSync, readdirSync, mkdirSync, rmSync, rmdirSync } from "node:fs";
 import { resolve, join, dirname, basename } from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 
 import { VALID_STATUSES, COLUMN_DEFAULTS, columnLabels, BoardError, fail, out, configWurzel,
@@ -37,6 +38,7 @@ import { ursprungLesen, ursprungNachziehen } from "./ursprung.mjs";
 import { SPRACHEN, PRAEFIXE, LABELS, EINGABEWERTE, internerWert, prozessSprache, praefix, labelName, erkennePraefix, erkenneLabel, erkenneMarker, leseMarker, markerWerte, markerName, meldungWort,
   kanonischeUeberschrift, ueberschriftName, ueberschriftZeile, text } from "./namen.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
+import { hauptkopieVonWorktree } from "./arbeitskopie.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-dokumente.mjs (Issue #1526).
 import { TEXTE } from "../texte/board-dokumente.mjs";
@@ -902,16 +904,116 @@ function stdinLesen() {
   });
 }
 
-export async function issueComment(tracker, args) {
+export async function issueComment(tracker, args, { wurzel = null } = {}) {
   const id = args._[0];
   if (!id) fail(t("idErforderlich", { aufruf: 'issue comment <id> --text "..."' }));
   // Vor jeder Textaufloesung: Ein fehlerhafter Schalter soll nicht erst eine Datei
   // lesen und schon gar nichts ans Board schicken.
   const idempotencyKey = idempotenzOption(args["idempotency-key"]);
   const text = await leseTextQuelle(args.text, args["text-file"], "text");
-  const kitZeile = kitStandZeileFuer(text);
-  await tracker.commentIssue(id, kitZeile ? `${text.trimEnd()}\n\n${kitZeile}` : text, idempotencyKey);
-  out({ ok: true, id });
+  const zusatz = [await gepruefterBodyZeileFuer(tracker, id, text), kitStandZeileFuer(text)].filter(Boolean);
+  const kommentar = zusatz.length > 0 ? `${text.trimEnd()}\n\n${zusatz.join("\n")}` : text;
+  await tracker.commentIssue(id, kommentar, idempotencyKey);
+  const nachweis = pruefrundenNachweis(kommentar);
+  if (!nachweis) return out({ ok: true, id });
+  out({ ok: true, id, pruefnachweis: pruefrundeNachweisen(wurzel ?? nachweisWurzel(), id, nachweis) });
+}
+
+// ============================================================
+// Hash des geprueften Bodys (Issue #2688)
+// ============================================================
+
+// Die Koepfe, deren Kommentar eine Pruefrunde festhaelt. SYNC: RUNDEN_KOEPFE in
+// kit/board/issue-review.mjs, das Hash und Nachweis beim Fortsetzen liest.
+const PRUEFRUNDEN = new Set(["fachplanReviewRunde", "planReviewRunde", "issueReviewRunde"]);
+
+/**
+ * Der Hash eines Bodys, wie `issue-review resume` ihn vergleicht: die ersten 12 Hex-Zeichen von
+ * SHA-256 ueber den Body mit LF-Zeilenenden und ohne Leerraum an den Raendern — ein Adapter, der
+ * beim Speichern den letzten Zeilenumbruch nimmt, aendert ihn nicht.
+ */
+export function bodyHash(body) {
+  return createHash("sha256").update(normalisiereZeilenenden(body).trim()).digest("hex").slice(0, 12);
+}
+
+/**
+ * Die Zeile `Geprüfter Body: sha256 <hash>` fuer den Kommentar einer Pruefrunde, oder `null`:
+ * fuer jeden anderen Kommentar, wenn der Text die Zeile schon traegt, oder wenn die Karte nicht
+ * zu lesen ist — dann bleibt beim Fortsetzen der Zeitpunkt der Body-Aenderung, falls das Board
+ * ihn liefert. Den Body liest sie vor dem Kommentar: Das ist der Stand, den die Pruefer lasen.
+ */
+async function gepruefterBodyZeileFuer(tracker, id, text) {
+  const erste = String(text).split(/\r\n|\r|\n/).find((z) => z.trim() !== "");
+  if (!PRUEFRUNDEN.has(erkenneMarker(erste ?? "") ?? "")) return null;
+  if (markerWerte(text, "gepruefterBody").length > 0) return null;
+  let karte;
+  try {
+    karte = await tracker.getIssue(String(id));
+  } catch {
+    return null;
+  }
+  return `${markerName("gepruefterBody", prozessSprache())} sha256 ${bodyHash(karte?.body ?? "")}`;
+}
+
+// ============================================================
+// Nachweis der Pruefrunden (Issue #2689)
+// ============================================================
+
+// Kopf und Prueferblock eines Review-Kommentars kann jeder schreiben, der an der Karte kommentieren
+// darf. Fortgesetzt wird darum nur eine Runde, deren Kommentar `issue comment` geschrieben und hier
+// festgehalten hat: je Karte Stufe, Runde und der Hash des ganzen Kommentars, der den Hash des
+// geprueften Bodys einschliesst. Die Datei liegt in der Hauptkopie, damit ein Lauf in einer
+// Arbeitskopie die Runde nachweist, die ein spaeterer Lauf fortsetzt; `.claude/*` ist nicht versioniert.
+export const PRUEFNACHWEIS_DATEI = join(".claude", "pruefrunden.json");
+
+/** Die Wurzel der Nachweise: die Hauptkopie, wenn `basis` ein verknuepfter Worktree ist, sonst `basis`. */
+export function nachweisWurzel(basis = configWurzel()) {
+  return hauptkopieVonWorktree(basis) ?? basis;
+}
+
+/**
+ * Der Nachweis `{ sache, runde, kommentar }` fuer den Text eines Review-Kommentars, sonst `null`:
+ * Kopf `## <Stufe>-Review, Runde <n>` als erste Zeile, `kommentar` der Hash wie bei `bodyHash`.
+ */
+export function pruefrundenNachweis(text) {
+  const erste = String(text ?? "").split(/\r\n|\r|\n/).find((z) => z.trim() !== "");
+  const marker = leseMarker(erste ?? "");
+  if (!PRUEFRUNDEN.has(marker?.sache ?? "")) return null;
+  const runde = Number(/^\s*(\d+)/.exec(marker.rest)?.[1] ?? Number.NaN);
+  return Number.isInteger(runde) ? { sache: marker.sache, runde, kommentar: bodyHash(text) } : null;
+}
+
+function nachweiseLesen(wurzel) {
+  try {
+    const roh = JSON.parse(readFileSync(join(wurzel, PRUEFNACHWEIS_DATEI), "utf-8"));
+    return roh !== null && typeof roh === "object" && !Array.isArray(roh) ? roh : {};
+  } catch {
+    // Fehlt die Datei oder ist sie kaputt, ist keine Runde nachgewiesen: Es wird neu geprueft.
+    return {};
+  }
+}
+
+/** Die Nachweise der Karte `id` in der Reihenfolge ihres Entstehens, ohne Datei keine. */
+export function pruefrundenNachweise(wurzel, id) {
+  const liste = nachweiseLesen(wurzel)[String(id)];
+  return Array.isArray(liste) ? liste.filter((n) => n !== null && typeof n === "object") : [];
+}
+
+/**
+ * Haelt den Nachweis fest und meldet, ob das gelang. Ein Fehlschlag haelt den Kommentar nicht auf:
+ * Ohne Nachweis wird die Runde beim Fortsetzen neu geprueft, nicht falsch eingearbeitet.
+ */
+function pruefrundeNachweisen(wurzel, id, nachweis) {
+  try {
+    const alle = nachweiseLesen(wurzel);
+    alle[String(id)] = [...pruefrundenNachweise(wurzel, id), { ...nachweis, zeit: new Date().toISOString() }];
+    const datei = join(wurzel, PRUEFNACHWEIS_DATEI);
+    mkdirSync(dirname(datei), { recursive: true });
+    writeFileSync(datei, `${JSON.stringify(alle, null, 2)}\n`, "utf-8");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ============================================================
@@ -1821,7 +1923,7 @@ async function auftragVoraussetzung(tracker, nummer, spaltenListen, umgesetzt) {
  * Lokaler Tracker und Toolbox werfen `Issue <n> nicht gefunden` (englisch `not found`), gh und glab ihre eigene
  * Meldung. Ein fehlendes CLI ("gh nicht gefunden") zaehlt nicht dazu.
  */
-function karteUnbekannt(e) {
+export function karteUnbekannt(e) {
   if (e instanceof BoardError) return /^Issue \S+ (?:nicht gefunden|not found)/.test(e.message);
   return /Could not resolve to an issue|404 Not Found/i.test(String(e?.message ?? ""));
 }
@@ -2305,14 +2407,20 @@ export const ABSCHNITT_ZEILE = /^##[ \t]+([^\n]+)/;
  * Treffer noch als Verstoss. `###` ist keine Abschnittsgrenze. Der Titel ist kanonisch
  * (`kanonischeUeberschrift`, Issue #1460): `## Dependencies` heisst wie `## Abhaengigkeiten`
  * `abhaengigkeiten`, damit die Formgates beide Namen gleich behandeln.
+ *
+ * Mit `mitCode` bleiben die Zeilen der Codebloecke samt Zaun in ihrem Abschnitt stehen, nur als
+ * Grenze zaehlen sie weiter nicht: fuer einen Abschnitt im Wortlaut (Issue #2584).
  */
-export function zerlegeAbschnitte(body) {
+export function zerlegeAbschnitte(body, { mitCode = false } = {}) {
   const imFence = fenceLauf();
   const kopf = [];
   const abschnitte = [];
   let aktuell = null;
   for (const zeile of normalisiereZeilenenden(body).split("\n")) {
-    if (imFence(zeile)) continue;
+    if (imFence(zeile)) {
+      if (mitCode) (aktuell ? aktuell.zeilen : kopf).push(zeile);
+      continue;
+    }
     const m = ABSCHNITT_ZEILE.exec(zeile);
     if (m) {
       aktuell = { titel: kanonischeUeberschrift(m[1]), zeilen: [] };

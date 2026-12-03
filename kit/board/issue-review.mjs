@@ -3,7 +3,7 @@
  * board/issue-review.mjs — Issue-Review-Achse des Board-Werkzeugs (Issue #1221, Plan #1199, E17):
  * Reviewer-Auswahl, Pruefstufen, Verfuegbarkeit mit Probelauf und die Befehle
  * `issue-review reviewers | code-reviewer | roles | matrix | check | review-brief | start |
- * security-result | review-result`.
+ * security-result | review-result | fidelity-result`.
  *
  * Community und Pro pruefen gleich: mehrere Modelle mit Paarungen und Pruefstufen (Issue #2013,
  * Plan #2008 A4); kein Befehl dieser Achse fragt nach der Ausgabe.
@@ -27,13 +27,14 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BoardError, fail, out, loadConfig, findeImPath, umgebungsWert, configWurzel } from "./grundlagen.mjs";
-import { istFachlich, istPlan, herkunftNummern, normalisiereZeilenenden } from "./dokumente.mjs";
+import { istFachlich, istPlan, herkunftNummern, normalisiereZeilenenden, bodyHash, pruefrundenNachweise, nachweisWurzel } from "./dokumente.mjs";
 import { resolveTracker } from "./adapter.mjs";
-import { EINGABEWERTE, internerWert, leseMarker, text, ueberschriftZeile } from "./namen.mjs";
+import { EINGABEWERTE, erkenneLabel, internerWert, leseMarker, markerWerte, text, ueberschriftZeile } from "./namen.mjs";
 import { vorgeschichteAktiv, vorgeschichteSuchen } from "./vorgeschichte.mjs";
 import { repoNamen } from "./vertraege.mjs";
 import { arten } from "./arten.mjs";
 import { strengeVorgaben } from "./strenge.mjs";
+import { familieVon, LESESCHUTZ, MODELLVORGABE } from "./config-arten.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-issue-review.mjs (Issue #1526).
 import { TEXTE } from "../texte/board-issue-review.mjs";
@@ -75,12 +76,12 @@ const REVIEWER_KINDS = ["claude", "command"];
 // und Plan mit je zwei Reviewern, das Arbeitspaket mit einem.
 const REVIEW_STUFEN = ["fachlich", "plan", "issue"];
 
-// Rueckfallebene, wenn `reviewStufen` ganz fehlt: je Stufe die Rollen des Rollenkatalogs,
+// Vorgabe je Stufe, die weder `reviewStufen` noch die Strenge besetzt: die Rollen der Stufe,
 // ein Reviewer je Rolle (Plan #1375, E5). Jede Rolle braucht ihren Wortlaut unter
 // kit/rollen/ — eine Vorgaberolle ohne Datei liesse jeden Pruefer eines Projekts ohne
 // `reviewStufen` ausfallen. Die Stufe issue hat nur eine Rolle und darum einen Pruefer.
-// SYNC: STUFEN_VORGABE in kit/settings.mjs
-const REVIEW_STUFEN_DEFAULT = {
+// SYNC: REVIEWER_VORGABE in kit/board/strenge.mjs, die Rollen in kit/board/config-arten.mjs (ROLLEN)
+export const REVIEW_STUFEN_DEFAULT = {
   fachlich: { reviewer: 2, rollen: ["form-beobachtbarkeit", "abgrenzung"] },
   plan: { reviewer: 2, rollen: ["architektur-bestand", "schnitt-abhaengigkeiten"] },
   issue: { reviewer: 1, rollen: ["pruefbarkeit"] },
@@ -91,6 +92,22 @@ const REVIEW_STUFEN_DEFAULT = {
 // und wird nicht nach .claude/kit/ gespiegelt (Plan #1243, Review-Fund 1).
 // SYNC: ROLLEN_KATALOG.plan in kit/settings.mjs
 const PLAN_ROLLEN = ["architektur-bestand", "schnitt-abhaengigkeiten"];
+
+// Die Pruefrollen fuer Dokumente unter kit/rollen/, ohne `code-review`, `sicherheit` und
+// `auftragstreue`, die den Code pruefen (Plan #2593 E6, Plan #2581 E11). Ein Test haelt die Liste gleich dem Verzeichnis.
+// SYNC: DOKUMENT_ROLLEN in kit/settings.mjs
+const DOKUMENT_ROLLEN = ["abgrenzung", "architektur-bestand", "form-beobachtbarkeit", "pruefbarkeit", "schnitt-abhaengigkeiten"];
+
+/**
+ * Die feste Rollenliste einer Pruefstufe (Plan #2593 E6): zuerst die Rollen der Stufe aus
+ * `REVIEW_STUFEN_DEFAULT` (beim Plan dieselben wie `planReviewerAusLauf`), danach die uebrigen
+ * Dokument-Rollen in der Reihenfolge von `DOKUMENT_ROLLEN`. n Pruefer bekommen die ersten n, ohne
+ * Doppelung; mehr Pruefer, als die Liste traegt, weist `validateReviewStufen` ab.
+ */
+export function rollenDerStufe(stufe) {
+  const eigene = REVIEW_STUFEN_DEFAULT[stufe]?.rollen ?? [];
+  return [...eigene, ...DOKUMENT_ROLLEN.filter((r) => !eigene.includes(r))];
+}
 
 /**
  * Uebersetzt einen Autor-Wert auf einen Reviewer-Kurznamen (Issue #241).
@@ -177,6 +194,9 @@ function validatePairs(pairs, reviewers) {
 // Eine halb ausgefuellte Reviewer-Definition still zu ueberspringen wuerde einen
 // Tippfehler in einen unsichtbaren Ein-Reviewer-Lauf verwandeln — und der sieht am
 // Board aus wie ein vollstaendiger. Deshalb harter Fehler mit sprechender Meldung.
+/** Eine Liste von Umgebungsvariablen-Namen, wie `env` und `reviewEnv` sie tragen (Issue #2760). */
+const istVariablenListe = (wert) => Array.isArray(wert) && wert.every((n) => typeof n === "string" && /^[A-Za-z_]\w*$/.test(n));
+
 function validateReviewers(reviewers) {
   reviewers.forEach((r, i) => {
     const wo = `issueReview.reviewers[${i}]`;
@@ -187,10 +207,17 @@ function validateReviewers(reviewers) {
     if (r.kind === "claude" && !r.model) fail(t("reviewerFeldFehlt", { wo, name: r.name, feld: "model" }));
     if (r.kind === "command" && !r.command) fail(t("reviewerFeldFehlt", { wo, name: r.name, feld: "command" }));
     if (r.lesegrenze !== undefined && r.kind !== "command") fail(t("lesegrenzeNurCommand", { wo, name: r.name }));
-    if (r.lesegrenze !== undefined && typeof r.lesegrenze !== "string") fail(t("lesegrenzeKeinText", { wo, name: r.name }));
-    if (r.family !== undefined && typeof r.family !== "string") fail(t("familieKeinText", { wo, name: r.name }));
+    pruefeZusatzfelder(r, wo);
   });
   return reviewers;
+}
+
+/** Form von Lesegrenze, Familie und Variablen eines Eintrags; `env` gilt nur bei kind 'command' (Issue #2760). */
+function pruefeZusatzfelder(r, wo) {
+  if (r.lesegrenze !== undefined && typeof r.lesegrenze !== "string") fail(t("lesegrenzeKeinText", { wo, name: r.name }));
+  if (r.family !== undefined && typeof r.family !== "string") fail(t("familieKeinText", { wo, name: r.name }));
+  if (r.env !== undefined && r.kind !== "command") fail(t("envNurCommand", { wo, name: r.name }));
+  if (r.env !== undefined && !istVariablenListe(r.env)) fail(t("envKeineListe", { wo, name: r.name }));
 }
 
 /**
@@ -200,40 +227,63 @@ function validateReviewers(reviewers) {
  * und validatePairs: Ein stiller Skip verwandelt einen Tippfehler in einen unsichtbaren
  * unterbesetzten Lauf — und der sieht am Board aus wie ein vollstaendiger.
  *
- * Defaults greifen ausschliesslich, wenn der GESAMTE Block fehlt. Waere eine einzelne
- * vergessene Stufe auch still ergaenzt, liesse sie sich von einer bewussten
- * Rueckfallebene nicht unterscheiden.
+ * Der Block darf einzelne Stufen auslassen (Plan #2593 E5): Eine fehlende Stufe traegt
+ * `reviewer: null` und `rollen: null`, ihre Zahl bestimmt `besetzungDerStufe`. Eine genannte Stufe
+ * braucht weiter eine gueltige Zahl — ein Tippfehler darin bleibt ein harter Fehler.
  */
-// SYNC: die Regel rollen.length === reviewer prueft kit/settings.mjs (regelRollenzahl) vor dem Speichern.
+// SYNC: die Regel reviewer <= rollenDerStufe(stufe).length prueft kit/settings.mjs (regelRollenzahl) vor dem Speichern.
 function validateReviewStufen(block) {
-  if (block === undefined || block === null) {
-    return { stufen: Object.fromEntries(REVIEW_STUFEN.map((s) => [s, REVIEW_STUFEN_DEFAULT[s]])), stufenQuelle: "default" };
-  }
+  const leer = () => Object.fromEntries(REVIEW_STUFEN.map((s) => [s, { reviewer: null, rollen: null }]));
+  if (block === undefined || block === null) return { stufen: leer(), stufenQuelle: "default" };
   if (typeof block !== "object" || Array.isArray(block)) {
     fail(t("stufenKeinObjekt", { stufen: REVIEW_STUFEN.join(", ") }));
   }
-  const stufen = {};
+  const stufen = leer();
   for (const stufe of REVIEW_STUFEN) {
-    const wo = `reviewStufen.${stufe}`;
     const eintrag = block[stufe];
-    if (!eintrag || typeof eintrag !== "object" || Array.isArray(eintrag)) {
-      fail(t("stufeFehlt", { wo }));
-    }
-    const { reviewer, rollen } = eintrag;
-    if (!Number.isInteger(reviewer) || reviewer < 1) {
-      fail(t("stufeReviewer", { wo, wert: reviewer }));
-    }
-    if (!Array.isArray(rollen)) fail(t("stufeRollenListe", { wo }));
-    rollen.forEach((name, i) => {
-      if (typeof name !== "string" || !name) fail(t("stufeRolleLeer", { wo, i }));
-    });
-    if (new Set(rollen).size !== rollen.length) fail(t("stufeRolleDoppelt", { wo }));
-    if (rollen.length !== reviewer) {
-      fail(t("stufeRollenzahl", { wo, rollen: rollen.length, reviewer }));
-    }
-    stufen[stufe] = { reviewer, rollen };
+    if (eintrag !== undefined && eintrag !== null) stufen[stufe] = validateStufe(stufe, eintrag);
   }
   return { stufen, stufenQuelle: "stufen" };
+}
+
+/** Prueft eine genannte Stufe des Blocks und liefert `{ reviewer, rollen }`; jeder Fehler ist hart. */
+function validateStufe(stufe, eintrag) {
+  const wo = `reviewStufen.${stufe}`;
+  if (typeof eintrag !== "object" || Array.isArray(eintrag)) {
+    fail(t("stufeFehlt", { wo }));
+  }
+  const { reviewer } = eintrag;
+  if (!Number.isInteger(reviewer) || reviewer < 1) {
+    fail(t("stufeReviewer", { wo, wert: reviewer }));
+  }
+  const liste = rollenDerStufe(stufe);
+  if (reviewer > liste.length) fail(t("stufeZuVieleReviewer", { wo, reviewer, rollen: liste.length }));
+  // Die Rollen sind keine Einstellung mehr (Plan #2593 E2, E6): Beim Laden gestrichen, gelten
+  // die Rollen des Kits fuer die Stufe, die ersten `reviewer` davon.
+  const rollen = eintrag.rollen === undefined ? liste.slice(0, reviewer) : eintrag.rollen;
+  if (!Array.isArray(rollen)) fail(t("stufeRollenListe", { wo }));
+  rollen.forEach((name, i) => {
+    if (typeof name !== "string" || !name) fail(t("stufeRolleLeer", { wo, i }));
+  });
+  if (new Set(rollen).size !== rollen.length) fail(t("stufeRolleDoppelt", { wo }));
+  if (rollen.length !== reviewer) {
+    fail(t("stufeRollenzahl", { wo, rollen: rollen.length, reviewer }));
+  }
+  return { reviewer, rollen };
+}
+
+/**
+ * Besetzung einer Stufe nach der Regel aus E5 (Plan #2593): gesetzt in `reviewStufen`, sonst die
+ * Zahl der Strenge (Leicht: je einer fuer Fachplan und Plan), sonst die Vorgabe aus
+ * `REVIEW_STUFEN_DEFAULT`. Ohne eigene Rollen gelten die ersten `reviewer` aus `rollenDerStufe`.
+ * `stufenQuelle` ist `stufen`, wenn die Stufe gesetzt ist, sonst `default`.
+ */
+function besetzungDerStufe(config, stufe, reviewStufen) {
+  const eintrag = reviewStufen.stufen[stufe];
+  if (eintrag.reviewer !== null) return { ...eintrag, stufenQuelle: "stufen" };
+  const zahl = strengeVorgaben(config).pruefer?.[stufe];
+  const reviewer = Number.isInteger(zahl) && zahl >= 1 ? zahl : REVIEW_STUFEN_DEFAULT[stufe].reviewer;
+  return { reviewer, rollen: rollenDerStufe(stufe).slice(0, reviewer), stufenQuelle: "default" };
 }
 
 /**
@@ -289,40 +339,88 @@ function issueReviewConfig(config = loadConfig()) {
 //
 // Ein Modell derselben Familie teilt die blinden Flecken des Autors. Das selbsttaetige
 // Code-Review vergleicht darum Familien, nicht Namen wie `aufloesenAutor`. Bekannte Namen ordnet
-// `modellFamilie` zu; `reviewFamily` und das Feld `family` eines Eintrags uebersteuern das, und
-// ein unbekannter Name ist seine eigene Familie.
+// die Familienliste des Katalogs (`familieVon` in config-arten.mjs) zu; `reviewFamily` und das Feld
+// `family` eines Eintrags gelten vor ihr. Ein unbekannter Name ist nicht bestimmbar (Issue #2602,
+// Plan #2593 E7): Geraten haette er einen Pruefer derselben Familie verdecken koennen.
 
-/** Die Familie eines Modellnamens, kleingeschrieben; `null` ohne Namen. */
+/** Die Familie eines Modell- oder Programmnamens nach der Familienliste; `null`, wenn keine Regel greift. */
 export function modellFamilie(modell) {
-  const name = typeof modell === "string" ? modell.trim().toLowerCase() : "";
-  if (name === "") return null;
-  if (name.startsWith("claude") || ["opus", "sonnet", "fable", "haiku"].some((n) => name.includes(n))) return "claude";
-  if (name.startsWith("gpt") || name === "codex") return "openai";
-  return name;
+  return familieVon(modell);
 }
 
 const familieAus = (wert) => (typeof wert === "string" && wert.trim() !== "" ? wert.trim().toLowerCase() : null);
 
-/** Die Familie des eingestellten Pruefers: `reviewFamily`, sonst `reviewModel`, sonst das erste Wort von `reviewCommand`. */
+// Das Programm eines Aufrufs ohne Pfad, wie es auch die Tabelle der Lesegrenzen liest.
+const programmVon = (aufruf) => (typeof aufruf === "string" ? basename(woerter(aufruf)[0] ?? "") : undefined);
+
+/**
+ * Das Modell des eingestellten Pruefers: `reviewModel`, ohne `reviewCommand` sonst die Vorgabe des
+ * Katalogs. Die Modellvorgabe steht nicht mehr in der Datei, sie kommt mit jedem Update neu
+ * (Issue #2607, Plan #2593 E8).
+ */
+const prueferModell = (config) => config.reviewModel || (config.reviewCommand ? undefined : MODELLVORGABE);
+
+/** Die Familie des eingestellten Pruefers: `reviewFamily`, sonst sein Modell, sonst das Programm von `reviewCommand`. */
 export function prueferFamilie(config) {
   return familieAus(config.reviewFamily)
-    ?? modellFamilie(config.reviewModel)
-    ?? modellFamilie(typeof config.reviewCommand === "string" ? woerter(config.reviewCommand)[0] : undefined);
+    ?? modellFamilie(prueferModell(config))
+    ?? modellFamilie(programmVon(config.reviewCommand));
 }
 
-/** Die Familie eines Eintrags von `issueReview.reviewers`: `family`, sonst `model`, sonst `name`. */
+/** Die Familie eines Eintrags von `issueReview.reviewers`: `family`, sonst `model`, sonst das Programm von `command`. Der Name ist frei gewaehlt und zaehlt nicht. */
 export function eintragFamilie(eintrag) {
-  return familieAus(eintrag.family) ?? modellFamilie(eintrag.model ?? eintrag.name);
+  return familieAus(eintrag.family)
+    ?? modellFamilie(eintrag.model)
+    ?? (eintrag.kind === "command" ? modellFamilie(programmVon(eintrag.command)) : null);
 }
 
-/** Der eingestellte Pruefer als Eintrag, `null` ohne `reviewCommand` und `reviewModel`. */
+// Die Felder, wie sie in der Datei heissen: Wer eine Angabe nachtragen muss, sucht diesen Namen.
+const FELDER_EINGESTELLT = Object.freeze({ familie: "reviewFamily", lesegrenze: "reviewReadLimit" });
+const felderDesEintrags = (i) => Object.freeze({ familie: `issueReview.reviewers[${i}].family`, lesegrenze: `issueReview.reviewers[${i}].readLimit` });
+
+/**
+ * Die erste Angabe, die ein Pruefer braucht, weil das Kit sie nicht bestimmen kann: zuerst die
+ * Familie, dann der Leseschutz (ein Claude-Pruefer liest immer mit dem des Kits). Antwort
+ * `{ fehler, feld, grund }` oder `null`, wenn beides bestimmbar ist (Issue #2602, Plan #2593 E7).
+ */
+function fehlendeAngabe(pruefer, felder) {
+  if (pruefer.familie === null) return { fehler: "keine-familie", feld: felder.familie, grund: t("familieFehlt", { name: pruefer.name, feld: felder.familie }) };
+  if (pruefer.kind === "command" && lesegrenzeVon(pruefer) === null) {
+    return { fehler: "keine-lesegrenze", feld: felder.lesegrenze, grund: t("lesegrenzeFehlt", { name: pruefer.name, feld: felder.lesegrenze }) };
+  }
+  return null;
+}
+
+/** Der eingestellte Pruefer als Eintrag; ohne `reviewCommand` und `reviewModel` der Claude-Pruefer mit der Modellvorgabe. */
 function eingestellterPruefer(config) {
   const familie = prueferFamilie(config);
   if (config.reviewCommand) {
     return { name: "reviewCommand", kind: "command", command: config.reviewCommand, lesegrenze: config.reviewLesegrenze, familie };
   }
-  if (config.reviewModel) return { name: "reviewModel", kind: "claude", model: config.reviewModel, familie };
-  return null;
+  return { name: "reviewModel", kind: "claude", model: prueferModell(config), familie };
+}
+
+const gleicherName = (klein, wert) => typeof wert === "string" && wert.trim().toLowerCase() === klein;
+
+/**
+ * Die Familie eines Autor-Modells (Issue #2613): nach der Familienliste, sonst ueber den Pruefer der
+ * Config, dessen Familie, Modell oder Aufruf genau so heisst, sonst ueber das Programm eines
+ * Aufrufs. `null`, wenn nichts greift — dann ist nicht auszuschliessen, dass der Pruefer derselben
+ * Familie angehoert.
+ */
+function autorFamilie(name, config) {
+  const klein = name.toLowerCase();
+  const bekannt = modellFamilie(klein);
+  if (bekannt) return bekannt;
+  const eintraege = Array.isArray(config.issueReview?.reviewers)
+    ? config.issueReview.reviewers.filter((e) => e && typeof e === "object")
+    : [];
+  const pruefer = [
+    { familie: prueferFamilie(config), namen: [config.reviewFamily, prueferModell(config), config.reviewCommand] },
+    ...eintraege.map((e) => ({ familie: eintragFamilie(e), namen: [e.family, e.model, e.command] })),
+  ];
+  const treffer = pruefer.find((p) => p.familie !== null && p.namen.some((n) => gleicherName(klein, n)));
+  return treffer?.familie ?? modellFamilie(programmVon(klein));
 }
 
 /**
@@ -330,15 +428,21 @@ function eingestellterPruefer(config) {
  * `--authors` nennt die Autor-Modelle der gelesenen Karten, durch Komma getrennt; leer heisst,
  * keines ist bestimmbar. Der eingestellte Pruefer liest, wenn seine Familie keiner Autorfamilie
  * entspricht, sonst der erste Eintrag der Art `command` mit anderer Familie; gibt es keinen, ist
- * das Ergebnis `{ ausfall, grund }`. Ein Ausfall ist eine Antwort, kein Aufruffehler.
+ * das Ergebnis `{ ausfall, grund }`. Laesst sich ein genanntes Autor-Modell keiner Familie
+ * zuordnen, ist das Ergebnis ebenfalls ein Ausfall (Issue #2613). Ein Ausfall ist eine Antwort,
+ * kein Aufruffehler.
  */
 export function issueReviewCodeReviewer(args, config = loadConfig()) {
   if (args.authors === undefined) throw new BoardError(t("optionFehlt", { name: "authors" }));
   const liste = typeof args.authors === "string" ? args.authors.split(",") : [];
-  const autoren = [...new Set(liste.map(modellFamilie).filter(Boolean))];
+  const namen = [...new Set(liste.map((n) => n.trim()).filter((n) => n !== ""))];
+  const familien = namen.map((name) => ({ name, familie: autorFamilie(name, config) }));
+  const unbestimmt = familien.filter((a) => a.familie === null).map((a) => a.name);
+  if (unbestimmt.length > 0) return { ausfall: true, grund: t("autorOhneFamilie", { autoren: unbestimmt.join(", ") }) };
+  const autoren = [...new Set(familien.map((a) => a.familie))];
   const fremd = (familie) => familie !== null && !autoren.includes(familie);
   const eingestellt = eingestellterPruefer(config);
-  if (eingestellt && (autoren.length === 0 || fremd(eingestellt.familie))) return { reviewer: eingestellt };
+  if (autoren.length === 0 || fremd(eingestellt.familie)) return { reviewer: eingestellt };
   const ersatz = issueReviewConfig(config).reviewers
     .filter((r) => r.kind === "command")
     .map((r) => ({ ...r, familie: eintragFamilie(r) }))
@@ -356,7 +460,8 @@ export function issueReviewCodeReviewer(args, config = loadConfig()) {
 // fremde Werkzeuge nicht, darum zwei Quellen — eine kleine Tabelle fuer bekannte Werkzeuge
 // und das Feld `lesegrenze` (bzw. `reviewLesegrenze` fuer reviewCommand), das sie schlaegt.
 
-const LESEGRENZE_TABELLE = { codex: ["--sandbox", "read-only"] };
+// Die Tabelle steht im Katalog, damit der Installer dieselbe liest (Issue #2607, Plan #2593 E7).
+const LESEGRENZE_TABELLE = LESESCHUTZ;
 
 // Die Lesegrenze eines Claude-Pruefers ist der Leser-Agent mit der Positivliste Read, Grep, Glob.
 const CLAUDE_LESEGRENZE = "kit-pruefer";
@@ -499,19 +604,6 @@ export function issueReviewReviewers(args, config = loadConfig()) {
  * Synthese-Pruefung entfallen. Sie werden abgewiesen statt still uebergangen: Ein
  * stilles Flag waere eine zweite Wahrheit ueber das, was das Kommando tut.
  */
-/**
- * Besetzung einer Stufe aus Config oder Strenge (Issue #2111, Plan #2102 A3, A4): Ohne
- * eigenen Block `reviewStufen` gibt die Strenge die Prueferzahl vor (Leicht: je einer fuer
- * Fachplan und Plan), die Rollen werden auf die ersten gekuerzt. Ein eigener Block gilt.
- */
-function ausStrenge(config, stufe, reviewStufen) {
-  const eintrag = { ...reviewStufen.stufen[stufe], stufenQuelle: reviewStufen.stufenQuelle };
-  if (reviewStufen.stufenQuelle !== "default") return eintrag;
-  const zahl = strengeVorgaben(config).pruefer?.[stufe];
-  if (!Number.isInteger(zahl) || zahl < 1 || zahl >= eintrag.reviewer) return eintrag;
-  return { ...eintrag, reviewer: zahl, rollen: eintrag.rollen.slice(0, zahl) };
-}
-
 const ROLES_ENTFALLEN = ["issue", "role", "ausschluss"];
 
 export function issueReviewRoles(args, config = loadConfig(), env = process.env) {
@@ -534,10 +626,12 @@ export function issueReviewRoles(args, config = loadConfig(), env = process.env)
   const { reviewers, pairs, reviewStufen } = issueReviewConfig(config);
   // Bei der Stufe plan schlaegt die Pruefzahl des Laufs die Config (Issue #1245).
   // Verfuegbar ist, wen die Auswahl fuer zwei Plaetze faende — dieselbe Wahl wie unten.
+  const besetzung = besetzungDerStufe(config, stufe, reviewStufen);
   const ausLauf = stufe === "plan"
-    ? planReviewerAusLauf({ env, eintrag: reviewStufen.stufen.plan, verfuegbar: pickReviewers(reviewers, autor, 2, pairs).gewaehlt.length })
+    ? planReviewerAusLauf({ env, eintrag: besetzung, verfuegbar: pickReviewers(reviewers, autor, 2, pairs).gewaehlt.length })
     : null;
-  const { reviewer, rollen, stufenQuelle } = ausLauf ?? ausStrenge(config, stufe, reviewStufen);
+  const { reviewer, rollen, stufenQuelle } = ausLauf ?? besetzung;
+  const auswahl = pickReviewers(reviewers, autor, reviewer, pairs);
   return {
     stufe,
     reviewer,
@@ -547,8 +641,23 @@ export function issueReviewRoles(args, config = loadConfig(), env = process.env)
     rollenDateien: rollenDateien(rollen),
     stufenQuelle,
     autor,
-    ...pickReviewers(reviewers, autor, reviewer, pairs),
+    ...auswahl,
+    gewaehlt: mitFamilie(auswahl.gewaehlt, reviewers),
   };
+}
+
+/**
+ * Die gewaehlten Pruefer mit ihrer Familie (Issue #2602, Plan #2593 E7). Laesst sich Familie oder
+ * Leseschutz eines davon nicht bestimmen und fehlt die Angabe, wirft das mit dem Feld: Die Pruefung
+ * startet dann nicht. Ein nicht gewaehlter Eintrag haelt nichts an.
+ */
+function mitFamilie(gewaehlt, reviewers) {
+  return gewaehlt.map((r) => {
+    const mit = { ...r, familie: eintragFamilie(r) };
+    const fehlt = fehlendeAngabe(mit, felderDesEintrags(reviewers.indexOf(r)));
+    if (fehlt) throw new BoardError(fehlt.grund);
+    return mit;
+  });
 }
 
 // Die Tabelle, nach der man eigentlich fragt: wer prueft wen. Autoren sind alle
@@ -600,6 +709,11 @@ function pruefeReviewer(r, { verfuegbar, probe, nurPfad }) {
     : { ...basis, verfuegbar: false, geprueft: "probelauf", grund: lauf.grund };
 }
 
+/** Die Besetzung jeder Stufe nach `besetzungDerStufe`. */
+function besetzungen(config, reviewStufen) {
+  return Object.fromEntries(REVIEW_STUFEN.map((s) => [s, besetzungDerStufe(config, s, reviewStufen)]));
+}
+
 /** Die fehlenden Rollendateien je Stufe (Issue #1381). */
 function fehlendeRollen(stufen) {
   return Object.entries(stufen).flatMap(([stufe, { rollen: namen }]) =>
@@ -615,7 +729,7 @@ export function issueReviewCheck(args = {}, { config = loadConfig(), verfuegbar 
   const { reviewers, reviewStufen } = issueReviewConfig(config);
   // Fehlende Rollendateien aller Stufen (Issue #1381): Ein Pruefer ohne Rolle faellt im
   // Review aus — hier steht es vorher, auch wenn kein Reviewer konfiguriert ist.
-  const rollen = fehlendeRollen(reviewStufen.stufen);
+  const rollen = fehlendeRollen(besetzungen(config, reviewStufen));
   const ergebnis = reviewers.map(pruefen);
   // Ohne konfigurierte Reviewer waere `every()` auf dem leeren Array true — der Vorflug
   // haette einen Lauf durchgelassen, der garantiert nichts liefert: Jede Session startet,
@@ -640,14 +754,17 @@ export function issueReviewCheck(args = {}, { config = loadConfig(), verfuegbar 
 // Die Rollen liegen neben dem Teil board/, in der Quelle wie in der Kopie unter .claude/kit/.
 const ROLLEN_VERZEICHNIS = join(dirname(fileURLToPath(import.meta.url)), "..", "rollen");
 const ROLLEN_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+// Die Rolle, deren Material die Auftraege je Karte sind (Plan #2581 E11).
+const AUFTRAGSTREUE = "auftragstreue";
 const CHECKS_SUMMARY = join(".claude", "checks-summary.json");
 // Platzhalter und Blockmarken der Rollendateien: `{{NAME}}`, `{{#NAME}}`, `{{/NAME}}`.
 const PLATZHALTER = /\{\{([#/]?[A-Z_]+)\}\}/g;
 
 /** Pfad und Vorhandensein der Rollendatei je Rollenname. */
-function rollenDateien(namen) {
+/** Je Rolle der Pfad ihrer Datei unter `verzeichnis` und ob sie vorliegt; den Ort reicht nur ein Test herein. */
+export function rollenDateien(namen, verzeichnis = ROLLEN_VERZEICHNIS) {
   return namen.map((rolle) => {
-    const pfad = join(ROLLEN_VERZEICHNIS, `${rolle}.md`);
+    const pfad = join(verzeichnis, `${rolle}.md`);
     return { rolle, pfad, rolleVorhanden: existsSync(pfad) };
   });
 }
@@ -789,16 +906,30 @@ function fehlerArg(meldung) {
 // `--role` darf mehrfach stehen (Plan #1866 E8): `werte.role` aus parseArgs traegt alle Werte.
 function pruefauftragArgumente(args) {
   const wert = (name) => (args[name] === true ? fehlerArg(t("optionOhneWert", { name })) : args[name]);
-  const eingang = { rolle: wert("role"), datei: wert("file"), id: wert("id"), material: wert("material-file"), quellRef: wert("source-ref") };
+  const eingang = {
+    rolle: wert("role"), datei: wert("file"), id: wert("id"), material: wert("material-file"), quellRef: wert("source-ref"),
+    kartenAb: wert("cards-from"), nurKarten: kartenListe(args["cards-only"]),
+  };
   if (!eingang.rolle) fehlerArg(t("optionFehlt", { name: "role" }));
   eingang.rollen = args.werte?.role ?? [eingang.rolle];
   for (const rolle of eingang.rollen) {
     if (!ROLLEN_NAME.test(rolle)) fehlerArg(t("keinRollenname", { rolle }));
   }
   if (!eingang.datei) fehlerArg(t("optionFehlt", { name: "file" }));
-  if (Boolean(eingang.id) === Boolean(eingang.material)) fehlerArg(t("idOderMaterial"));
-  if (eingang.quellRef && !eingang.material) fehlerArg(t("quellRefOhneMaterial"));
+  // Die Auftragstreue liest die Auftraege je Karte statt Material (Plan #2581 E11, E12); ohne
+  // `--cards-from` bleibt ihr `{{AUFTRAEGE}}` offen, und die Montage weist mit `platzhalter-offen` ab.
+  const nurAuftragstreue = eingang.rollen.every((r) => r === AUFTRAGSTREUE) && !eingang.id && !eingang.material;
+  if (!nurAuftragstreue && Boolean(eingang.id) === Boolean(eingang.material)) fehlerArg(t("idOderMaterial"));
+  if (eingang.quellRef && !eingang.material && !eingang.kartenAb) fehlerArg(t("quellRefOhneMaterial"));
+  if (eingang.nurKarten && !eingang.kartenAb) fehlerArg(t("optionFehlt", { name: "cards-from" }));
   return eingang;
+}
+
+/** `--cards-only N,M` als Liste der Nummern; ein leerer Wert ist die leere Liste, ohne Option `null` (Issue #2720). */
+function kartenListe(wert) {
+  if (wert === undefined) return null;
+  if (wert === true) fehlerArg(t("optionOhneWert", { name: "cards-only" }));
+  return String(wert).split(",").map((nr) => nr.trim().replace(/^#/, "")).filter(Boolean);
 }
 
 /**
@@ -833,9 +964,19 @@ function montiere(rahmen, werte) {
  * `--source-ref <commit>` (nur mit `--material-file`, Issue #2181) nimmt die Blob-Quellen aus dem
  * Baum dieses Commits statt aus dem Arbeitsbaum: Das Material ueber einen frueheren Commit zeigt
  * dessen Blobs. Ein unbekannter Commit ist `commit-unbekannt`, und es entsteht keine Datei.
+ *
+ * `--cards-from <commit>` (Issue #2584, Plan #2581 E12) fuellt `{{AUFTRAEGE}}` der Rolle
+ * `auftragstreue` mit den Karten der Commits von dort bis `--source-ref` (sonst `HEAD`), und die
+ * Antwort nennt `karten`, `ohneKriterium` und `ohneKarte`. Ein Auftrag nur mit dieser Rolle braucht
+ * weder `--id` noch `--material-file`; ohne die Option bleibt der Platzhalter offen.
+ * `--cards-only <N,M>` (Issue #2720) beschraenkt die Karten auf diese, das Buendel des Code-Reviews.
+ *
+ * Die Rollen `code-review` und `auftragstreue` bekommen die Fundkarten vom Board (`{{FUNDKARTEN}}`)
+ * und die noch leere Stelle der vermerkten Funde (`{{VERMERKTE_FUNDE}}`, Issue #2842, Plan #2837 E6,
+ * E9); laesst sich das Board nicht lesen, ist das `fundkarten-nicht-lesbar`, und es entsteht keine Datei.
  */
 export async function issueReviewPruefauftrag(args, { config = loadConfig(), board = null, lies = liesDatei, blobQuellen: vorgabe, wurzel = configWurzel() } = {}) {
-  const { rolle, rollen, datei, id, material, quellRef } = pruefauftragArgumente(args);
+  const { rolle, rollen, datei, id, material, quellRef, kartenAb, nurKarten } = pruefauftragArgumente(args);
   const quellen = quellenFuer(quellRef, vorgabe, wurzel);
   if (quellen === null) return { ok: false, fehler: "commit-unbekannt", commit: quellRef };
   const rahmen = {};
@@ -845,7 +986,9 @@ export async function issueReviewPruefauftrag(args, { config = loadConfig(), boa
     if (rahmen[name] === null) return { ok: false, fehler: "rolle-fehlt", rolle: name, pfad };
   }
 
-  const { werte, fehler, blobsGekuerzt, blobsErhalten } = await auftragWerte({ config, board, id, material, lies, blobQuellen: quellen });
+  const { werte, fehler, blobsGekuerzt, blobsErhalten, karten = {} } = await auftragWerte({
+    config, board, id, material, lies, blobQuellen: quellen, bereich: { wurzel, von: kartenAb, bis: quellRef, nur: nurKarten }, rollen,
+  });
   if (fehler) return fehler;
 
   const materialAmEnde = rollen.length > 1 && material;
@@ -862,8 +1005,23 @@ export async function issueReviewPruefauftrag(args, { config = loadConfig(), boa
   writeFileSync(datei, auftrag);
   const gekuerzt = blobFelder({ blobsGekuerzt, blobsErhalten });
   return rollen.length === 1
-    ? { ok: true, rolle, datei, zeichen: auftrag.length, ...gekuerzt }
-    : { ok: true, rollen, datei, zeichen: auftrag.length, ...gekuerzt };
+    ? { ok: true, rolle, datei, zeichen: auftrag.length, ...gekuerzt, ...karten }
+    : { ok: true, rollen, datei, zeichen: auftrag.length, ...gekuerzt, ...karten };
+}
+
+/**
+ * Die Karten des Bereichs `--cards-from <von>` bis `--source-ref` (sonst `HEAD`) fuer
+ * `{{AUFTRAEGE}}` (Plan #2581 E12), `{ text, karten, ohneKriterium, ohneKarte, … }` oder `{ fehler }`.
+ * Der Teil kommt erst mit der Option: Er laedt die Nummernerkennung aus kit/checks.mjs.
+ */
+async function kartenWerte({ config, board, wurzel, von, bis, nur, quellen }) {
+  const { kartenDesBereichs } = await import("./auftragstreue.mjs");
+  const ergebnis = await kartenDesBereichs({
+    wurzel, von, bis: bis ?? "HEAD", nur, board: board ?? resolveTracker(config), kuerzen: (patch) => blobsKuerzen(patch, { quellen }),
+  });
+  if (!ergebnis.ok) return { fehler: ergebnis };
+  const { text: auftraege, karten, ohneKriterium, ohneKarte, blobsGekuerzt, blobsErhalten } = ergebnis;
+  return { auftraege, karten: { karten, ohneKriterium, ohneKarte }, blobsGekuerzt, blobsErhalten };
 }
 
 /**
@@ -1054,8 +1212,12 @@ export function blobsKuerzen(text, { quellen } = {}) {
   return { text: anzahl > 0 ? zeilen.join("\n") : text, anzahl, erhalten };
 }
 
-/** Die Werte fuer die Platzhalter aller Rollen, `{ werte }` oder `{ fehler }`. */
-async function auftragWerte({ config, board, id, material, lies, blobQuellen: quellen }) {
+/**
+ * Die Werte fuer die Platzhalter aller Rollen, `{ werte }` oder `{ fehler }`; mit `bereich`
+ * (`von` aus `--cards-from`) dazu `{{AUFTRAEGE}}` und `karten` fuer die Antwort, mit `code-review`
+ * oder `auftragstreue` unter `rollen` die Fundkarten (Issue #2842).
+ */
+async function auftragWerte({ config, board, id, material, lies, blobQuellen: quellen, bereich, rollen = [] }) {
   let werte;
   let blobsGekuerzt = 0;
   let blobsErhalten = 0;
@@ -1063,6 +1225,8 @@ async function auftragWerte({ config, board, id, material, lies, blobQuellen: qu
     const ergebnis = await dokumentWerte(board ?? resolveTracker(config), config, id);
     if (ergebnis.fehler) return { fehler: ergebnis.fehler };
     werte = ergebnis.werte;
+  } else if (!material) {
+    werte = {};
   } else {
     const inhalt = lies(material);
     if (inhalt === null) return { fehler: { ok: false, fehler: "material-fehlt", pfad: material } };
@@ -1075,7 +1239,77 @@ async function auftragWerte({ config, board, id, material, lies, blobQuellen: qu
   const repos = repoNamen(config.vertragsRepos);
   werte.VERTRAGSREPOS = repos.length > 0 ? repos.join(t("und")) : null;
   werte.ARTEN = arten().arten.map((a) => `${a.name} — ${a.erklaerung}`).join("\n");
-  return { werte, blobsGekuerzt, blobsErhalten };
+  // Die Fundkarten lesen nur die Rollen, die einen Fund mit `Bekannt: #N` zuordnen (Issue #2842).
+  if (rollen.some((r) => FUND_ROLLEN.has(r))) {
+    const fund = await fundkartenWerte(board ?? resolveTracker(config));
+    if (fund.fehler) return { fehler: fund.fehler };
+    Object.assign(werte, fund.werte);
+  }
+  if (!bereich?.von) return { werte, blobsGekuerzt, blobsErhalten };
+  const karten = await kartenWerte({ config, board, ...bereich, quellen });
+  if (karten.fehler) return { fehler: karten.fehler };
+  werte.AUFTRAEGE = karten.auftraege;
+  return { werte, blobsGekuerzt: blobsGekuerzt + karten.blobsGekuerzt, blobsErhalten: blobsErhalten + karten.blobsErhalten, karten: karten.karten };
+}
+
+// Die Rollen, die einen Fund einer genannten Karte mit `Bekannt: #N` zuordnen (Issue #2842, Plan #2837 E6).
+const FUND_ROLLEN = new Set(["code-review", AUFTRAGSTREUE]);
+// Die Spalten einer offenen Fundkarte, in der Reihenfolge des Boards.
+const OFFENE_SPALTEN = Object.freeze(["backlog", "ready", "in_progress", "in_review"]);
+// Die Stelle einer Fundkarte: die Zeilen `- `<stelle>` — <titel>` ihrer Aufgabe. SYNC: stellenZeilen in kit/board/sicherheit.mjs
+const KARTEN_STELLE = /^- `([^`]+)` — /gm;
+// Die Laenge eines Abweisungsgrunds im Auftrag; der Pruefer braucht den Anfang, nicht den ganzen Kommentar.
+const GRUND_LAENGE = 300;
+
+/** Ob eine Karte das Label der Sache traegt, gleich in welcher Sprache. */
+const traegtLabel = (karte, sache) => (karte?.labels ?? []).some((l) => erkenneLabel(typeof l === "string" ? l : l?.name) === sache);
+
+/** Ein Titel ohne Praefix der Art (`[Task] …`). */
+const ohneArtPraefix = (titel) => String(titel ?? "").replace(/^\[[^\]]+\]\s*/, "");
+
+/** Die Stellen einer Fundkarte aus ihrem Body, `?` ohne Stelle. */
+function kartenStellen(body) {
+  const stellen = [...new Set([...String(body ?? "").matchAll(KARTEN_STELLE)].map((m) => m[1]))];
+  return stellen.length > 0 ? stellen.join(", ") : "?";
+}
+
+/** Der Grund der juengsten Abweisung (`Abgewiesen: <grund>`) an einer Karte, in einer Zeile; ohne Abweisung `null`. */
+function abweisungsGrund(kommentare) {
+  const gefunden = (kommentare ?? []).map((c) => leseMarker(c?.body)).findLast((m) => m?.sache === "abgewiesen");
+  if (!gefunden) return null;
+  const grund = gefunden.rest.replace(/^[\s:]+/, "").replaceAll(/\s+/g, " ").trim() || "?";
+  return grund.length <= GRUND_LAENGE ? grund : `${grund.slice(0, GRUND_LAENGE - 1).trimEnd()}…`;
+}
+
+/**
+ * Die Fundkarten fuer den Auftrag von `code-review` und `auftragstreue` (Issue #2842, Plan #2837 E6, E9):
+ * `{{FUNDKARTEN}}` nennt die offenen Karten mit `kit:review-finding` (Backlog, Ready, In progress,
+ * In review) und die abgewiesenen in Done mit `kit:review-finding` oder `kit:repair`, je mit Nummer,
+ * Titel, Fundstelle und bei der Abweisung ihrem Grund; `{{VERMERKTE_FUNDE}}` bleibt leer, bis #2657
+ * den Vermerk baut. Ein Board, das sich nicht lesen laesst, ist `fundkarten-nicht-lesbar`: Ohne die
+ * Liste erkennt der Pruefer keinen bekannten Fund, und jede Karte entstuende doppelt.
+ */
+async function fundkartenWerte(board) {
+  const zeilen = [];
+  try {
+    for (const spalte of OFFENE_SPALTEN) {
+      for (const karte of await board.listIssues(spalte)) {  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
+        if (!traegtLabel(karte, "reviewFinding")) continue;
+        const body = karte.body ?? (await board.getIssue(String(karte.id)))?.body;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Body fehlt nur bei manchen Trackern
+        zeilen.push(t("fundkarteOffen", { nummer: karte.id, titel: ohneArtPraefix(karte.title), spalte, fundstelle: kartenStellen(body) }));
+      }
+    }
+    const erledigt = (await board.listIssues("done")).filter((k) => traegtLabel(k, "reviewFinding") || traegtLabel(k, "repair"));
+    for (const karte of erledigt) {
+      const voll = await board.getIssue(String(karte.id));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
+      const grund = abweisungsGrund(voll?.comments);
+      if (grund === null) continue;
+      zeilen.push(t("fundkarteAbgewiesen", { nummer: karte.id, titel: ohneArtPraefix(karte.title), fundstelle: kartenStellen(voll?.body ?? karte.body), grund }));
+    }
+  } catch (e) {
+    return { fehler: { ok: false, fehler: "fundkarten-nicht-lesbar", grund: e.message } };
+  }
+  return { werte: { FUNDKARTEN: zeilen.length > 0 ? zeilen.join("\n") : t("keineFundkarten"), VERMERKTE_FUNDE: t("keineVermerktenFunde") } };
 }
 
 /** Der montierte Auftrag einer Rolle, `{ auftrag }` oder `{ offen }`. */
@@ -1121,13 +1355,53 @@ function startPruefer(args, config) {
   if (codeReview === Boolean(name)) fehlerStart(t("reviewerOderCodeReview"));
   if (codeReview) {
     if (!config.reviewCommand) fehlerStart(t("codeReviewOhneKommando"));
-    return { name: "reviewCommand", command: config.reviewCommand, lesegrenze: config.reviewLesegrenze };
+    const pruefer = { name: "reviewCommand", kind: "command", command: config.reviewCommand, lesegrenze: config.reviewLesegrenze, env: config.reviewEnv };
+    return { ...pruefer, familie: prueferFamilie(config), felder: FELDER_EINGESTELLT };
   }
   const { reviewers } = issueReviewConfig(config);
-  const reviewer = reviewers.find((r) => r.name === name);
+  const i = reviewers.findIndex((r) => r.name === name);
+  const reviewer = reviewers[i];
   if (!reviewer) fehlerStart(t("reviewerUnbekannt", { name }));
   if (reviewer.kind !== "command") fehlerStart(t("reviewerClaude", { name, kind: reviewer.kind }));
-  return reviewer;
+  return { ...reviewer, familie: eintragFamilie(reviewer), felder: felderDesEintrags(i) };
+}
+
+// Die Umgebung eines fremden Pruefers (Issue #2744): Er bekommt nur, was ein Programm zum Starten,
+// fuer Dateien, Sprache und Netzweg braucht, dazu die Anmeldedaten des Anbieters seiner Familie.
+// Zugangsschluessel des Aufrufers (Board, GitHub, Pro, alles Uebrige) erreichen ihn nicht: Ein
+// manipuliertes Pruefprogramm koennte sie sonst lesen und in seiner Antwort ausgeben. Die Namen
+// gelten ohne Gross- und Kleinschreibung, wie Windows sie fuehrt. Braucht ein eigener Pruefer eine
+// weitere Variable, etwa die Anmeldung eines Anbieters ohne Familie, nennt sein Eintrag sie in `env`
+// (bei reviewCommand `reviewEnv`); genau diese Namen kommen hinzu (Issue #2760).
+const GRUND_VARIABLEN = new Set([
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "TERM", "TZ",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+  "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+]);
+const GRUND_PRAEFIXE = Object.freeze(["LC_"]);
+// Je Familie die Praefixe der Anmeldedaten ihres Anbieters; eine Familie ohne Eintrag bekommt keine.
+const ANBIETER_PRAEFIXE = Object.freeze({
+  openai: Object.freeze(["OPENAI_", "CODEX_", "AZURE_OPENAI_"]),
+  claude: Object.freeze(["ANTHROPIC_", "CLAUDE_CODE_"]),
+});
+
+/** Die knappe Umgebung eines fremden Pruefers der Familie `familie` aus `env`, dazu die Variablen aus `namen` (Issue #2744, #2760). */
+export function prueferUmgebung(env, familie, namen = []) {
+  const anbieter = ANBIETER_PRAEFIXE[familie] ?? [];
+  const genannt = new Set((Array.isArray(namen) ? namen : []).filter((n) => typeof n === "string").map((n) => n.toUpperCase()));
+  const umgebung = {};
+  for (const [name, wert] of Object.entries(env ?? {})) {
+    if (wert === undefined) continue;
+    const gross = name.toUpperCase();
+    const erlaubt = GRUND_VARIABLEN.has(gross)
+      || GRUND_PRAEFIXE.some((p) => gross.startsWith(p))
+      || anbieter.some((p) => gross.startsWith(p))
+      || genannt.has(gross);
+    if (erlaubt) umgebung[name] = wert;
+  }
+  return umgebung;
 }
 
 /** Das Ende von stderr, bei einem Lauf ohne Exit-Status der Startfehler oder das Signal. */
@@ -1143,7 +1417,9 @@ function ausfallGrund(res) {
  * Schalter, der sie aufhebt, startet nichts (A6). Exit ungleich 0 ist ein Ausfall mit dem Ende
  * von stderr; die Ausgabedatei entsteht dann nicht, damit kein halber Befund als ganzer gilt.
  * Mit `--timeout-min <n>` beendet das Kit den Pruefer nach n Minuten und meldet `zeitgrenze`,
- * ebenfalls ohne Ausgabedatei (Issue #1991, Plan #1988, E3).
+ * ebenfalls ohne Ausgabedatei (Issue #1991, Plan #1988, E3). Der Pruefer laeuft mit der knappen
+ * Umgebung aus `prueferUmgebung`, ohne die Zugangsschluessel des Aufrufers (Issue #2744); was der
+ * Eintrag in `env` nennt, kommt hinzu (Issue #2760).
  */
 export function issueReviewStart(args, { config = loadConfig(), spawn = spawnSync, verfuegbar = kommandoVerfuegbar, env = process.env } = {}) {
   const pruefer = startPruefer(args, config);
@@ -1152,6 +1428,9 @@ export function issueReviewStart(args, { config = loadConfig(), spawn = spawnSyn
   const reviewer = pruefer.name;
   const timeout = zeitgrenzeMs(args);
 
+  // Ohne bestimmbare Familie oder Leseschutz startet nichts, und die Antwort nennt das Feld (Issue #2602).
+  const fehlt = fehlendeAngabe(pruefer, pruefer.felder);
+  if (fehlt) return { ok: false, reviewer, ...fehlt };
   const start = startArgumente(pruefer.command, pruefer.lesegrenze);
   if (start.fehler) return { ok: false, reviewer, ...start };
   const prompt = liesDatei(auftrag);
@@ -1159,7 +1438,7 @@ export function issueReviewStart(args, { config = loadConfig(), spawn = spawnSyn
   const { datei, ok, pfad } = verfuegbar(pruefer.command);
   if (!ok) return { ok: false, reviewer, fehler: "nicht-im-path", grund: t("nichtImPath", { datei }) };
 
-  const optionen = { input: prompt, encoding: "utf-8", env, maxBuffer: START_PUFFER };
+  const optionen = { input: prompt, encoding: "utf-8", env: prueferUmgebung(env, pruefer.familie, pruefer.env), maxBuffer: START_PUFFER };
   if (timeout !== undefined) optionen.timeout = timeout;
   const res = spawn(pfad, start.argumente, optionen);
   if (timeout !== undefined && (res.error?.code === "ETIMEDOUT" || (res.status === null && res.signal === "SIGTERM"))) {
@@ -1183,6 +1462,115 @@ export function stufeAusTitel(title) {
   if (istFachlich(title)) return "fachlich";
   if (istPlan(title)) return "plan";
   return "issue";
+}
+
+// ============================================================
+// Liegengebliebene Pruefrunde (Issue #2666, Plan #2658 E7, Regel R-review-resume)
+// ============================================================
+
+// Je Kopf einer Pruefrunde die Stufe, wie `roles --stage` sie nimmt, und der Marker im Body.
+// SYNC: PRUEFRUNDEN in kit/board/dokumente.mjs, das den Hash des geprueften Bodys anhaengt.
+const RUNDEN_KOEPFE = Object.freeze({
+  fachplanReviewRunde: { stufe: "requirement", marker: "fachplanReview" },
+  planReviewRunde: { stufe: "plan", marker: "planReview" },
+  issueReviewRunde: { stufe: "issue", marker: "issueReview" },
+});
+
+/** Kopf und Rundennummer eines Kommentars, dessen erste Zeile eine Pruefrunde oder Einarbeitung ist. */
+function rundenKopf(kommentar) {
+  const erste = String(kommentar?.body ?? "").split(/\r\n|\r|\n/).find((z) => z.trim() !== "");
+  const marker = leseMarker(erste ?? "");
+  if (!marker) return null;
+  const runde = Number(/^\s*(\d+)/.exec(marker.rest)?.[1] ?? Number.NaN);
+  return Number.isInteger(runde) ? { sache: marker.sache, runde } : null;
+}
+
+/** Der Kalendertag `JJJJ-MM-TT` am Anfang eines Zeitstempels, sonst `null`. */
+const tagVon = (zeit) => /^\d{4}-\d{2}-\d{2}/.exec(String(zeit ?? ""))?.[0] ?? null;
+
+/**
+ * Ob die juengste Pruefrunde einer Karte liegengeblieben ist, allein aus Body und Kommentaren —
+ * ohne Board-Zugriff, damit der Durchgang des Taktgebers dieselbe Erkennung nutzt (E10).
+ * Liegengeblieben ist sie, wenn der juengste Kopf `## <Stufe>-Review, Runde <n>` mindestens einen
+ * Prueferkopf `### Reviewer` traegt und ihm kein `## Einarbeitung, Runde <n>` folgt, auch nicht
+ * als Halt aus `issue stop-question`. Dann `nachschreiben`, wenn der Body den Marker der Stufe mit
+ * einem Datum ab dem Tag der Runde traegt — an einem Tag, an dem schon eine fruehere Runde begann,
+ * nur mit einer Body-Aenderung nach dem Review-Kommentar —; `neu`, wenn der Body nach dem Review-Kommentar
+ * geaendert wurde; sonst `einarbeiten`. Geaendert ist er, wenn sein Hash nicht mehr der Zeile
+ * `Geprüfter Body:` des Review-Kommentars gleicht (Issue #2688); traegt der Kommentar keine, wenn
+ * `bodyGeaendertAm` nach ihm liegt. Koepfe und Marker gelten in beiden Sprachen. Antwort
+ * `{ zustand, runde, stufe, grund }`, `zustand` null, wenn nichts liegengeblieben ist.
+ *
+ * Fortgesetzt wird nur eine Runde, deren Kommentar das Kit nachweislich geschrieben hat (Issue #2689):
+ * `nachweise` sind die Eintraege aus `pruefrundenNachweise` fuer diese Karte. Ein Kommentar ohne
+ * passenden Nachweis — fremd, nachtraeglich geaendert oder eine weitere Kopie eines echten — setzt
+ * nichts fort; ohne `nachweise` ist keiner nachgewiesen.
+ */
+export function liegengebliebeneRunde({ body = "", comments = [], bodyGeaendertAm = null, nachweise = [] } = {}) {
+  const kommentare = Array.isArray(comments) ? comments : [];
+  const index = kommentare.findLastIndex((k) => Object.hasOwn(RUNDEN_KOEPFE, rundenKopf(k)?.sache ?? ""));
+  if (index === -1) return { zustand: null, runde: null, stufe: null, grund: t("resumeKeineRunde") };
+  const review = kommentare[index];
+  const { sache, runde } = rundenKopf(review);
+  const { stufe, marker } = RUNDEN_KOEPFE[sache];
+  const ergebnis = (zustand, schluessel) => ({ zustand, runde, stufe, grund: t(schluessel, { runde }) });
+
+  if (markerWerte(review.body, "reviewer").length === 0) return ergebnis(null, "resumeOhnePruefer");
+  if (!nachgewiesen(kommentare, index, { sache, runde }, nachweise)) return ergebnis(null, "resumeNichtNachgewiesen");
+  const eingearbeitet = kommentare.slice(index + 1).some((k) => {
+    const kopf = rundenKopf(k);
+    return kopf?.sache === "einarbeitungRunde" && kopf.runde === runde;
+  });
+  if (eingearbeitet) return ergebnis(null, "resumeEingearbeitet");
+
+  // Der Marker traegt nur den Tag. Begann an seinem Tag schon eine fruehere Runde, kann er von ihr
+  // stammen und belegt diese Runde erst mit einer Body-Aenderung nach ihrem Kommentar (Issue #2687).
+  const reviewTag = tagVon(review.createdAt);
+  const nachDerRunde = bodyNachDerRunde(body, review, bodyGeaendertAm);
+  const fruehereTage = new Set(kommentare.slice(0, index).filter((k) => rundenKopf(k)).map((k) => tagVon(k.createdAt)));
+  const markerTage = markerWerte(body, marker).map((rest) => /\((\d{4}-\d{2}-\d{2})/.exec(rest)?.[1]).filter(Boolean);
+  const belegt = (tag) => tag >= reviewTag && (nachDerRunde || !fruehereTage.has(tag));
+  if (reviewTag && markerTage.some(belegt)) return ergebnis("nachschreiben", "resumeNachschreiben");
+  if (nachDerRunde) return ergebnis("neu", "resumeNeu");
+  return ergebnis("einarbeiten", "resumeEinarbeiten");
+}
+
+// Ob der Kommentar an `index` nachgewiesen ist: Je Nachweis gleicher Stufe, Runde und gleichen Hashs
+// gilt ein Kommentar mit diesem Inhalt, in der Reihenfolge am Board. Eine fremde Kopie eines echten
+// Kommentars findet so keinen Nachweis mehr, der echte zuerst geschriebene behaelt seinen.
+function nachgewiesen(kommentare, index, { sache, runde }, nachweise) {
+  const hash = bodyHash(kommentare[index].body);
+  const gedeckt = (Array.isArray(nachweise) ? nachweise : [])
+    .filter((n) => n?.sache === sache && Number(n?.runde) === runde && n?.kommentar === hash).length;
+  const gleiche = kommentare.slice(0, index + 1).filter((k) => bodyHash(k?.body) === hash).length;
+  return gleiche <= gedeckt;
+}
+
+// Ob der Body nach dem Review-Kommentar geaendert wurde: am Hash, den `issue comment` an den
+// Kommentar haengt; ein Kommentar ohne Hash (vor Issue #2688) faellt auf den Zeitpunkt zurueck.
+function bodyNachDerRunde(body, review, bodyGeaendertAm) {
+  const gepruefter = /^\s*sha256\s+([0-9a-f]{12})\b/i.exec(markerWerte(review.body, "gepruefterBody").at(-1) ?? "")?.[1];
+  if (gepruefter) return bodyHash(body) !== gepruefter.toLowerCase();
+  const geaendert = Date.parse(bodyGeaendertAm ?? "");
+  return !Number.isNaN(geaendert) && geaendert > Date.parse(review.createdAt);
+}
+
+/**
+ * `issue-review resume <id>`: liest Body und Kommentare der Karte und die Nachweise ihrer Runden aus
+ * der Hauptkopie und gibt aus, ob `/issue-review` eine liegengebliebene Runde fortsetzt. Eine Body-Aenderung erkennt es am Hash im Review-Kommentar;
+ * fehlt der, nimmt es den Zeitpunkt der letzten Body-Aenderung, wenn das Board ihn als `bodyUpdatedAt` liefert.
+ */
+export async function issueReviewResume(args, { tracker = null, nachweise = (id) => pruefrundenNachweise(nachweisWurzel(), id) } = {}) {
+  const id = args._?.[0];
+  if (!id) throw new BoardError(t("resumeOhneId"));
+  const board = tracker ?? resolveTracker(loadConfig());
+  const karte = await board.getIssue(String(id));
+  return {
+    id: String(id),
+    ...liegengebliebeneRunde({
+      body: karte.body ?? "", comments: karte.comments ?? [], bodyGeaendertAm: karte.bodyUpdatedAt ?? null, nachweise: nachweise(String(id)),
+    }),
+  };
 }
 
 // `pruefauftrag` und `start`: Ein Aufruffehler wirft und wird zu fail, eine Antwort mit
@@ -1214,6 +1602,8 @@ export async function dispatchIssueReview(command, args, hilfe) {
         throw err;
       }
     case "check": return out(issueReviewCheck(args));
+    // Die liegengebliebene Pruefrunde (Issue #2666, Plan #2658 E7).
+    case "resume": return antwortMitExit(async () => ({ ok: true, ...(await issueReviewResume(args)) }));
     case "matrix": return out(issueReviewMatrix());
     // Die Auswertung der Sicherheitspruefung vor dem Push (Issue #1992, Plan #1988 E6, E7).
     case "security-result": {
@@ -1224,6 +1614,11 @@ export async function dispatchIssueReview(command, args, hilfe) {
     case "review-result": {
       const { reviewResult } = await import("./sicherheit.mjs");
       return antwortMitExit(() => ({ ok: true, ...reviewResult(args, { config: loadConfig() }) }));
+    }
+    // Die Auswertung der Pruefung auf Auftragstreue (Issue #2585, Plan #2581 E5 bis E8).
+    case "fidelity-result": {
+      const { fidelityResult } = await import("./sicherheit.mjs");
+      return antwortMitExit(() => ({ ok: true, ...fidelityResult(args, { config: loadConfig() }) }));
     }
     case "roles":
       // Den BoardError der Pruefzahl aus dem Lauf macht erst der Befehl zu fail (A8).

@@ -19,7 +19,7 @@
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, lstatSync, openSync, closeSync, constants as fsKonstanten } from "node:fs";
 import { resolve, join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -764,9 +764,25 @@ class GitHubCodeHost {
     return { abgebrochen: true };
   }
 
-  /** Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll der roten Jobs des Laufs `id` (E6, Issue #2362). */
+  /**
+   * Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem vollen Protokoll des Laufs
+   * `id` (E6, Issue #2362). Voll, nicht `--log-failed`: Nennt das Gate nur verletzte Bedingungen,
+   * bleibt der Schritt gruen, und seine Zeilen `Gate verletzt:` stehen nur dort (Issue #2893, Plan
+   * #2858, E17). Die Herkunft einer Zeile der Codeanalyse ist der Schritt, den gh vor die Zeile setzt
+   * (Issue #2677).
+   */
   async getVerursacher(id) {
-    return verursacherZeilen(ciText("gh", ["run", "view", String(id), "--log-failed"]));
+    return verursacherZeilen(ciText("gh", ["run", "view", String(id), "--log"]), (roh) => GH_PRAEFIX.exec(roh)?.[1] ?? null);
+  }
+
+  /**
+   * Die Zeilen des Messschritts der Codeanalyse aus dem vollen Protokoll des Laufs `id` (Issue #2767,
+   * Plan #2755, E1). `getCiStatus` nennt je Job nur die Kennung des Laufs, darum ohne `--job`; voll,
+   * nicht `--log-failed`, denn der Messschritt endet gruen. Es zaehlt nur ein Schritt, dessen Name
+   * im Praefix von gh in `MESSUNG_HERKUNFT` steht.
+   */
+  async getCodeanalyseMessung(id) {
+    return messungZeilen(ciText("gh", ["run", "view", String(id), "--log"]), (roh) => GH_PRAEFIX.exec(roh)?.[1] ?? null);
   }
 
   /**
@@ -976,30 +992,79 @@ function ciText(datei, args) {
 }
 
 // Die Zeile schreibt `checks.mjs` im Build-Dienst in der Sprache des Projekts
-// (`verursacherZeile`). gh setzt Job, Schritt und Zeitstempel davor, GitLab Farbcodes.
-const VERURSACHER_ZEILE = /(?:Verursacher|Causers) \(.*?\): .*$/;
+// (`verursacherZeile`). gh setzt Job, Schritt und Zeitstempel davor, GitLab Farbcodes. Sie zaehlt
+// nur am Zeilenanfang nach diesem Praefix: Mitten in fremdem Text, etwa der Beschreibung eines
+// Sonar-Funds, ist sie Daten und keine Steuerzeile (Issue #2670, fremder-text-steuert).
+const VERURSACHER_ZEILE = /^(?:Verursacher|Causers) \(.*?\): .*$/;
 // Die Zeile des Sonar-Scanners bei durchgefallenem Quality Gate (Issue #2362), mit der Adresse des
 // Dashboards; der Scanner setzt Uhrzeit und `ERROR` davor.
 const QUALITY_GATE_ZEILE = /QUALITY GATE STATUS: FAILED\b.*$/;
 const ANSI = new RegExp(String.raw`${String.fromCodePoint(0x1b)}\[[0-9;]*[A-Za-z]`, "g");
+// Die Zeilen der Codeanalyse aus `tools/sonar-gate-zeilen.mjs` (Issue #2650, Plan #2645, A2, E4, E9,
+// E13), deutsch und englisch. Sie zaehlen nur am Zeilenanfang nach dem Praefix von gh bzw. den
+// Farbcodes von GitLab, damit ein „Befund:“ in der Ausgabe eines roten Tests kein Fund wird.
+// `Befund:` nur in fester Form `<datei>:<zeile|-> <regel> <schwere> [<art>] — <text>`.
+// Zeilenanfang und Form pruefen keine Herkunft: Die Ausgabe eines Testschritts bestimmt, wer einen
+// Test beitraegt oder eine Abhaengigkeit kompromittiert. Darum zaehlen sie nur aus dem Schritt (gh)
+// bzw. Job (GitLab) mit einem dieser Namen; aus jedem anderen sind sie Daten (Issue #2677,
+// fremder-text-steuert).
+const CODEANALYSE_HERKUNFT = new Set(["Verletzte Gate-Bedingungen nennen", "Name violated gate conditions"]);
+const CODEANALYSE_ZEILE = new RegExp([
+  String.raw`^(?:Gate verletzt|Gate violated): \S.*$`,
+  String.raw`^(?:Befund|Finding): \S+:(?:\d+|-) \S+ \S+(?: \S+)? — \S.*$`,
+  String.raw`^(?:Befunde unvollständig|Findings incomplete): \S.*$`,
+  "^WARNUNG: Gate-Status nicht abrufbar$",
+].join("|"));
 
-/** Die Zeilen `Verursacher (<cmd>): …` und `QUALITY GATE STATUS: FAILED …` eines Protokolls, ohne Praefix; ohne Treffer leer. */
-function verursacherZeilen(protokoll) {
+/**
+ * Die Zeilen `Verursacher (<cmd>): …`, `QUALITY GATE STATUS: FAILED …` und die der Codeanalyse
+ * eines Protokolls, ohne Praefix; ohne Treffer leer. Eine Zeile der Codeanalyse kommt zuerst und
+ * ganz: Was in ihrer Beschreibung steht, liefert die Codeanalyse und wird nicht zur Steuerzeile
+ * (Issue #2670). Sie zaehlt nur, wenn `herkunft(roh)` einen Namen aus `CODEANALYSE_HERKUNFT`
+ * nennt; sonst faellt die Zeile ganz weg (Issue #2677).
+ */
+function verursacherZeilen(protokoll, herkunft) {
   const zeilen = [];
-  for (const zeile of String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)) {
-    const treffer = VERURSACHER_ZEILE.exec(zeile) ?? QUALITY_GATE_ZEILE.exec(zeile);
+  for (const roh of String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)) {
+    const zeile = roh.replace(GH_PRAEFIX, "").trimEnd();
+    const analyse = CODEANALYSE_ZEILE.exec(zeile);
+    if (analyse && !CODEANALYSE_HERKUNFT.has(herkunft(roh))) continue;
+    const treffer = analyse ?? VERURSACHER_ZEILE.exec(zeile) ?? QUALITY_GATE_ZEILE.exec(zeile);
     if (treffer) zeilen.push(treffer[0].trimEnd());
   }
   return zeilen;
 }
 
+// Der Messschritt der Codeanalyse (Issue #2767, Plan #2755, E1, E13), deutsch und englisch: Er schreibt
+// bei jedem Urteil die Funde des neuen Codes und die Zahl geaenderter Zeilen. Wie bei
+// `CODEANALYSE_HERKUNFT` zaehlen seine Zeilen nur aus dem Schritt (gh) bzw. Job (GitLab) dieses
+// Namens; die des Reparaturschritts sind fuer die Messung Daten.
+const MESSUNG_HERKUNFT = new Set(["Funde der Codeanalyse messen", "Measure code analysis findings"]);
+const MESSUNG_ZEILE = new RegExp([
+  String.raw`^(?:Befund|Finding): \S+:(?:\d+|-) \S+ \S+(?: \S+)? — \S.*$`,
+  String.raw`^(?:Befunde unvollständig|Findings incomplete): \S.*$`,
+  String.raw`^(?:Geänderte Zeilen|Changed lines): \d+$`,
+].join("|"));
+
+/** Die Zeilen des Messschritts eines Protokolls, ohne Praefix; nur aus einer Herkunft in `MESSUNG_HERKUNFT`. */
+function messungZeilen(protokoll, herkunft) {
+  const zeilen = [];
+  for (const roh of String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)) {
+    if (!MESSUNG_HERKUNFT.has(herkunft(roh))) continue;
+    const treffer = MESSUNG_ZEILE.exec(roh.replace(GH_PRAEFIX, "").trimEnd());
+    if (treffer) zeilen.push(treffer[0]);
+  }
+  return zeilen;
+}
+
 // Die Zeilen, die checks.mjs je roter Pruefung schreibt (Issue #2090): `Fund (<cmd>): …` mit der
-// ersten Zeile des Funds und bei einem Fund an der Umgebung `Umgebung (<cmd>): <Handgriff>`.
-const FUND_ZEILE = /(?:Fund|Finding) \((.*?)\): (.*)$/;
-const UMGEBUNG_ZEILE = /(?:Umgebung|Environment) \((.*?)\): (.*)$/;
-const VERURSACHER_TEILE = /(?:Verursacher|Causers) \((.*?)\): (.*)$/;
-// Was gh vor jede Zeile von --log-failed setzt: Job, Schritt, Zeitstempel.
-const GH_PRAEFIX = /^[^\t\n]*\t[^\t\n]*\t\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/;
+// ersten Zeile des Funds und bei einem Fund an der Umgebung `Umgebung (<cmd>): <Handgriff>`. Wie
+// die Verursacher-Zeile nur am Zeilenanfang nach dem Praefix (Issue #2670).
+const FUND_ZEILE = /^(?:Fund|Finding) \((.*?)\): (.*)$/;
+const UMGEBUNG_ZEILE = /^(?:Umgebung|Environment) \((.*?)\): (.*)$/;
+const VERURSACHER_TEILE = /^(?:Verursacher|Causers) \((.*?)\): (.*)$/;
+// Was gh vor jede Zeile von --log und --log-failed setzt: Job, Schritt (Gruppe 1), Zeitstempel.
+const GH_PRAEFIX = /^[^\t\n]*\t([^\t\n]*)\t\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/;
 /** Die Laenge, auf die ein Fund gekuerzt wird — dieselbe wie `fund` in der Zusammenfassung (E2). */
 const FUND_HOECHSTENS = 2000;
 
@@ -1323,9 +1388,23 @@ class GitLabCodeHost {
     return { abgebrochen: true };
   }
 
-  /** Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll des Jobs `id` (E6, Issue #2362). */
-  async getVerursacher(id) {
-    return verursacherZeilen(ciText("glab", ["ci", "trace", String(id)]));
+  /**
+   * Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll des Jobs `id` (E6,
+   * Issue #2362). Das Protokoll nennt keinen Schritt, die Herkunft einer Zeile der Codeanalyse ist
+   * der Name `job` des Jobs aus `getCiStatus` (Issue #2677).
+   */
+  async getVerursacher(id, { job = null } = {}) {
+    return verursacherZeilen(ciText("glab", ["ci", "trace", String(id)]), () => job);
+  }
+
+  /**
+   * Die Zeilen des Messschritts der Codeanalyse aus dem Protokoll des Jobs `id` (Issue #2767, Plan
+   * #2755, E1). Das Protokoll kennt keine Schritte: Der Messschritt ist ein eigener Job, und es
+   * zaehlt nur ein Job, dessen Name `job` aus `getCiStatus` in `MESSUNG_HERKUNFT` steht.
+   */
+  async getCodeanalyseMessung(id, { job = null } = {}) {
+    if (!MESSUNG_HERKUNFT.has(job)) return [];
+    return messungZeilen(ciText("glab", ["ci", "trace", String(id)]), () => job);
   }
 
   /**
@@ -1380,6 +1459,33 @@ function issuesDir(config) {
   return resolve(config.local?.issuesDir || "issues");
 }
 
+// Kartendateien werden ohne Folgen eines symbolischen Links geoeffnet (Issue #2948): Ein
+// eingeschleuster Link `issues/0042.md -> ../anderes-projekt/AGENTS.md` lenkte sonst Lesen
+// und Schreiben auf die fremde Datei. Die Pruefung per `lstat` in `_filePath` weist ihn
+// vorher mit klarer Meldung ab; `O_NOFOLLOW` schliesst zusaetzlich den Austausch der Datei
+// gegen einen Link zwischen Pruefung und Oeffnen. Windows kennt `O_NOFOLLOW` nicht, dort
+// bleibt die Pruefung davor.
+const NICHT_FOLGEN = fsKonstanten.O_NOFOLLOW ?? 0;
+
+function kartenOeffnen(p, flags) {
+  try {
+    return openSync(p, flags | NICHT_FOLGEN, 0o666);
+  } catch (e) {
+    if (e.code === "ELOOP") throw new BoardError(t("issueDateiLink", { pfad: p }));
+    throw e;
+  }
+}
+
+function kartenLesen(p) {
+  const fd = kartenOeffnen(p, fsKonstanten.O_RDONLY);
+  try { return readFileSync(fd, "utf-8"); } finally { closeSync(fd); }
+}
+
+function kartenSchreiben(p, inhalt) {
+  const fd = kartenOeffnen(p, fsKonstanten.O_WRONLY | fsKonstanten.O_CREAT | fsKonstanten.O_TRUNC);
+  try { writeFileSync(fd, inhalt, "utf-8"); } finally { closeSync(fd); }
+}
+
 function padId(n) {
   return String(n).padStart(4, "0");
 }
@@ -1421,8 +1527,17 @@ class LocalIssueTracker {
     return issuesDir(this._cfg);
   }
 
-  _allFiles() {
+  // Der Kartenordner selbst darf kein symbolischer Link sein (Issue #2948): Ein Link
+  // `issues -> ../anderes-projekt` machte dessen Dateien zu Karten, die das Board beschreibt.
+  // Gilt fuer jeden Zugriff, bevor gelesen, angelegt oder geschrieben wird.
+  _sichererOrdner() {
     const dir = this._dir();
+    if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new BoardError(t("kartenordnerLink", { pfad: dir }));
+    return dir;
+  }
+
+  _allFiles() {
+    const dir = this._sichererOrdner();
     if (!existsSync(dir)) return [];
     return readdirSync(dir)
       .filter((f) => f.endsWith(".md"))
@@ -1436,14 +1551,23 @@ class LocalIssueTracker {
       .sort((a, b) => (a < b ? -1 : Number(a > b)));
   }
 
+  // Der Pfad bleibt im Kartenordner: Eine Kennung mit Pfadanteil (etwa `id: ../x` aus dem
+  // Frontmatter) wird abgewiesen, bevor gelesen oder geschrieben wird (Issue #2947). Ebenso
+  // eine Kartendatei, die keine gewoehnliche Datei ist, vor allem ein symbolischer Link nach
+  // aussen (Issue #2948). Mit Ordner ohne Link, Name ohne Pfadtrenner und Datei ohne Link
+  // liegt das tatsaechliche Ziel im Kartenordner.
   _filePath(id) {
-    return join(this._dir(), `${padId(id)}.md`);
+    if (/[\\/]/.test(String(id))) throw new BoardError(t("issueKennungUngueltig", { id }));
+    const p = join(this._sichererOrdner(), `${padId(id)}.md`);
+    const art = lstatSync(p, { throwIfNoEntry: false });
+    if (art && !art.isFile()) throw new BoardError(t("issueDateiLink", { pfad: p }));
+    return p;
   }
 
   _read(id) {
     const p = this._filePath(id);
     if (!existsSync(p)) throw new BoardError(t("issueDateiFehlt", { id, pfad: p }));
-    const { meta, body, comments } = this._teile(readFileSync(p, "utf-8"));
+    const { meta, body, comments } = this._teile(kartenLesen(p));
     const type = meta.type || "task";
     // Fuer ein Vorhaben ist `status` bedingungslos null — ein etwaiges Feld im
     // Frontmatter wird ignoriert. `createIssue` schreibt bei Epics keins, aber
@@ -1481,7 +1605,7 @@ class LocalIssueTracker {
   }
 
   async createIssue({ title, body, type, parent, color, shortcode }) {
-    const dir = this._dir();
+    const dir = this._sichererOrdner();
     mkdirSync(dir, { recursive: true });
     const n = this._nextId();
     const id = padId(n);
@@ -1505,7 +1629,7 @@ class LocalIssueTracker {
     if (!body) rumpf = VORLAGE;
     else if (nurAutorZeile) rumpf = `${body.trimEnd()}\n${VORLAGE}`;
     const content = serializeFrontmatter(meta, rumpf);
-    writeFileSync(this._filePath(n), content, "utf-8");
+    kartenSchreiben(this._filePath(n), content);
     return { id, path: this._filePath(n) };
   }
 
@@ -1555,9 +1679,13 @@ class LocalIssueTracker {
   // (das Vorhaben ausschliesst) und listEpics (das genau sie braucht) — ohne die
   // Trennung liefe listEpics nach dem Epic-Ausschluss leer (Issue #377).
   _alleItems() {
+    // Eine Kartendatei, die keine gewoehnliche Datei ist (etwa ein symbolischer Link nach
+    // aussen), erscheint nicht in der Liste: Ihr Inhalt ist keine Karte (Issue #2948).
+    const dir = this._sichererOrdner();
     return this._allFiles()
+      .filter((f) => lstatSync(join(dir, f)).isFile())
       .map((f) => {
-        const raw = readFileSync(join(this._dir(), f), "utf-8");
+        const raw = kartenLesen(join(dir, f));
         const { meta, body } = parseFrontmatter(raw);
         const labels = labelsAusFrontmatter(meta);
         return { id: meta.id || basename(f, ".md"), type: meta.type || "task", parent: meta.parent || "", color: meta.color || "", shortcode: meta.shortcode || "", title: meta.title || "", status: meta.status || "backlog", labels, body };
@@ -1582,18 +1710,18 @@ class LocalIssueTracker {
     const p = this._filePath(id);
     if (!existsSync(p)) throw new BoardError(t("issueDateiFehlt", { id, pfad: p }));
     // Body und Kommentarbloecke gehen ausdruecklich getrennt zurueck (Issue #1888).
-    const { meta, body, rest } = this._teile(readFileSync(p, "utf-8"));
+    const { meta, body, rest } = this._teile(kartenLesen(p));
     meta.status = to;
-    writeFileSync(p, serializeFrontmatter(meta, body + rest), "utf-8");
+    kartenSchreiben(p, serializeFrontmatter(meta, body + rest));
   }
 
   async commentIssue(id, text) {
     const p = this._filePath(id);
     if (!existsSync(p)) throw new BoardError(t("issueDateiFehlt", { id, pfad: p }));
-    const raw = readFileSync(p, "utf-8");
+    const raw = kartenLesen(p);
     const timestamp = new Date().toISOString().replace("T", " ").slice(0, 16);
     const comment = `\n\n---\n**Kommentar** (${timestamp})\n\n${text}`;
-    writeFileSync(p, raw + comment, "utf-8");
+    kartenSchreiben(p, raw + comment);
     return null; // Die Kennung des Kommentars liefert nur der Toolbox-Tracker (Issue #2526).
   }
 
@@ -1623,7 +1751,7 @@ class LocalIssueTracker {
   async kommentareStreng(id) {
     const p = this._filePath(id);
     if (!existsSync(p)) throw new BoardError(t("issueDateiFehlt", { id, pfad: p }));
-    const raw = readFileSync(p, "utf-8");
+    const raw = kartenLesen(p);
     return this._kommentarBloecke(raw).map((b) => ({
       author: "", body: raw.slice(b.start, b.ende), createdAt: b.createdAt, id: b.id,
     }));
@@ -1635,14 +1763,14 @@ class LocalIssueTracker {
   async ersetzeKommentar(id, kommentarId, text) {
     const p = this._filePath(id);
     if (!existsSync(p)) throw new BoardError(t("issueDateiFehlt", { id, pfad: p }));
-    const raw = readFileSync(p, "utf-8");
+    const raw = kartenLesen(p);
     const block = this._kommentarBloecke(raw).find((b) => b.id === String(kommentarId));
     if (!block) throw new BoardError(t("kommentarFehlt", { kommentar: kommentarId, id }));
     const lauf = text.match(/^Bericht-Lauf:.*$/m)?.[0];
     if (lauf && !raw.slice(block.start, block.ende).split(/\r?\n/).includes(lauf)) {
       throw new BoardError(t("kommentarOhneLaufzeile", { kommentar: kommentarId, id, zeile: lauf }));
     }
-    writeFileSync(p, raw.slice(0, block.start) + text + raw.slice(block.ende), "utf-8");
+    kartenSchreiben(p, raw.slice(0, block.start) + text + raw.slice(block.ende));
   }
 
   async updateIssue(id, { body }) {
@@ -1652,10 +1780,10 @@ class LocalIssueTracker {
     // mit dem Zeichen davor und dem Anschluss danach: Ein Body, der auf `… (x)\n` endet,
     // wird mit dem naechsten Block zum vollstaendigen Kopf (Issue #1888).
     if (this._kommentarBloecke(`\n${body}\n\n`).length > 0) throw new BoardError(t("bodyMitKommentarkopf", { id }));
-    const { meta, rest } = this._teile(readFileSync(p, "utf-8"));
+    const { meta, rest } = this._teile(kartenLesen(p));
     // Nur der Body wird ersetzt; Status, Titel und Labels gehoeren anderen Kommandos,
     // die Kommentarbloecke der Datei gehen Byte fuer Byte dahinter zurueck.
-    writeFileSync(p, serializeFrontmatter(meta, body + rest), "utf-8");
+    kartenSchreiben(p, serializeFrontmatter(meta, body + rest));
   }
 
   // Nur das Feld `labels` wird angefasst — alle uebrigen Metadaten, der Body und die
@@ -1665,13 +1793,13 @@ class LocalIssueTracker {
   async labelIssue(id, name, aktion) {
     const p = this._filePath(id);
     if (!existsSync(p)) throw new BoardError(t("issueDateiFehlt", { id, pfad: p }));
-    const { meta, body, rest } = this._teile(readFileSync(p, "utf-8"));
+    const { meta, body, rest } = this._teile(kartenLesen(p));
     const vorhanden = labelsAusFrontmatter(meta);
     const ergaenzt = vorhanden.includes(name) ? vorhanden : [...vorhanden, name];
     const neu = aktion === "add" ? ergaenzt : vorhanden.filter((l) => l !== name);
     if (neu.length > 0) meta.labels = neu.join(", ");
     else delete meta.labels;
-    writeFileSync(p, serializeFrontmatter(meta, body + rest), "utf-8");
+    kartenSchreiben(p, serializeFrontmatter(meta, body + rest));
   }
 }
 
@@ -1706,6 +1834,9 @@ class LocalCodeHost {
 
   // Ohne Build-Dienst gibt es kein Protokoll, also keine Verursacher.
   async getVerursacher() { return []; }
+
+  // Ebenso keine Messung der Codeanalyse (Issue #2767).
+  async getCodeanalyseMessung() { return []; }
 
   // Ebenso keine Funde aus einem Build-Dienst (Issue #2094).
   async getFunde() { return []; }
@@ -1751,20 +1882,33 @@ function appZugangToken(env, argv) {
  * Vor allen dreien steht env.KIT_APP_TOKEN, der Zugang der App (siehe appZugangToken).
  * Fail-fast: ein Klartext-Token in der Config (cfg.toolbox.token) bricht immer ab —
  * Secrets gehoeren nicht ins eingecheckte Repo.
+ *
+ * `host` ist das Ziel der Anfrage. Jedes Token, gleich aus welcher Quelle, geht nur an den Host
+ * aus der config.json des globalen tbx-Logins (Issue #2573, fuer alle Quellen Issue #2873): Sie
+ * liegt ausserhalb des Projekts, `toolbox.host` dagegen kommt aus der Projektkonfiguration und
+ * darf kein Token umlenken. Die Pruefung laeuft vor dem Lesen der Token-Datei, deren Pfad aus
+ * derselben Projektkonfiguration stammt. Ohne `host` (nur die Frage, ob ein Token da ist)
+ * entfaellt sie; jede Anfrage ans Board gibt ihn mit.
  */
-export function resolveToolboxToken({ cfg, env, readFile, argv = [] }) {
+export function resolveToolboxToken({ cfg, env, readFile, argv = [], host }) {
   if (cfg?.toolbox?.token) {
     throw new BoardError(t("klartextToken"));
   }
+  const dir = env?.TBX_CONFIG_DIR || join(homedir(), ".config", "toolbox-cli");
+  const gebunden = (quelle, token) => {
+    if (host !== undefined) pruefeBestaetigtenHost(dir, readFile, host, quelle);
+    return token;
+  };
 
   const appToken = appZugangToken(env, argv);
-  if (appToken) return appToken;
+  if (appToken) return gebunden("quelleApp", appToken);
 
   const envToken = (env?.TBX_TOKEN || "").trim();
-  if (envToken) return envToken;
+  if (envToken) return gebunden("quelleUmgebung", envToken);
 
   const tokenFile = cfg?.toolbox?.tokenFile;
   if (tokenFile) {
+    gebunden("quelleDatei");
     let content;
     try {
       content = readFile(resolve(tokenFile));
@@ -1776,15 +1920,41 @@ export function resolveToolboxToken({ cfg, env, readFile, argv = [] }) {
     return fileToken;
   }
 
-  const dir = env?.TBX_CONFIG_DIR || join(homedir(), ".config", "toolbox-cli");
   let storedToken = "";
   try {
     const tokens = JSON.parse(readFile(join(dir, "tokens.json")));
     if (typeof tokens?.token === "string") storedToken = tokens.token.trim();
   } catch { /* kein oder kaputter tbx-Login — faellt in die Fehlermeldung unten */ }
-  if (storedToken) return storedToken;
+  if (storedToken) return gebunden("quelleLogin", storedToken);
 
   throw new BoardError(t("keinToken"));
+}
+
+/** Der Ursprung einer Adresse (Schema, Host, Port), bei einer unlesbaren Adresse null. */
+function ursprungVon(adresse) {
+  try {
+    return new URL(String(adresse)).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Wirft, wenn `host` nicht der Host aus `<dir>/config.json` ist, dem einzigen Ursprung ausserhalb
+ * des Projekts (Issue #2573, #2873). `quelle` ist der Textschluessel der Zugangsquelle.
+ */
+function pruefeBestaetigtenHost(dir, readFile, host, quelle) {
+  const datei = join(dir, "config.json");
+  let gespeichert = null;
+  try {
+    const stored = JSON.parse(readFile(datei));
+    if (typeof stored?.host === "string" && stored.host.trim()) gespeichert = stored.host.trim();
+  } catch { /* keine oder kaputte config.json — bestaetigt keinen Host */ }
+  if (!gespeichert) throw new BoardError(t("loginOhneHost", { quelle: t(quelle), datei, ziel: host }));
+  const ziel = ursprungVon(host);
+  if (!ziel || ziel !== ursprungVon(gespeichert)) {
+    throw new BoardError(t("loginAndererHost", { quelle: t(quelle), datei, gespeichert, ziel: host }));
+  }
 }
 
 /**
@@ -1864,7 +2034,8 @@ function kommentarKennung(daten) {
  *
  * Auth: Token per resolveToolboxToken() (TBX_TOKEN > toolbox.tokenFile > globaler tbx-Login,
  * #135); Host aus ~/.config/toolbox-cli/config.json (dieselbe Quelle wie das tbx-CLI, #367),
- * per config.toolbox.host ueberschreibbar. Alle Aufrufe tragen den Header X-Kanban-Token,
+ * per config.toolbox.host ueberschreibbar; jedes Token geht nur an den Host dieser config.json
+ * (#2573, #2873), und keiner Weiterleitung wird gefolgt (#2573). Alle Aufrufe tragen den Header X-Kanban-Token,
  * unbeaufsichtigt zusaetzlich X-Agent-Model als Selbstauskunft (siehe agentModelHeader) und
  * `X-Night-Run` als Laufkennung (siehe nightRunHeader).
  *
@@ -1909,6 +2080,7 @@ export class ToolboxIssueTracker {
       env: process.env,
       readFile: (path) => readFileSync(path, "utf-8"),
       argv: process.argv.slice(2),
+      host: this._host(),
     });
   }
 
@@ -1991,7 +2163,8 @@ export class ToolboxIssueTracker {
       let res = null;
       let wurf = null;
       try {
-        res = await fetch(`${host}${path}`, { ...rest, headers, signal: AbortSignal.timeout(versuchMs) });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Versuch wartet per Definition auf den vorigen
+        // Keiner Weiterleitung folgen (Issue #2573): Sie truege X-Kanban-Token an ein anderes Ziel.
+        res = await fetch(`${host}${path}`, { ...rest, headers, redirect: "manual", signal: AbortSignal.timeout(versuchMs) });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Versuch wartet per Definition auf den vorigen
       } catch (e) {
         wurf = e;
       }
@@ -2458,7 +2631,10 @@ export class ToolboxIssueTracker {
     }
   }
 
-  /** Eine Karte nach Nummer, auch archiviert; `null`, wenn der Server sie mit 404 nicht kennt. */
+  /**
+   * Eine Karte nach Nummer, auch archiviert, mit ihren Kommentaren (Issue #2614); `null`, wenn der
+   * Server sie mit 404 nicht kennt.
+   */
   async karteNachNummer(n) {
     let res;
     try {
@@ -2470,7 +2646,7 @@ export class ToolboxIssueTracker {
       throw e;
     }
     const detail = await res.json();
-    return { nummer: detail.item?.number, titel: detail.item?.title, body: detail.item?.body ?? "", archiviert: Boolean(detail.archived) };
+    return { nummer: detail.item?.number, titel: detail.item?.title, body: detail.item?.body ?? "", archiviert: Boolean(detail.archived), comments: normalizeComments(detail.comments ?? []) };
   }
 
   /**
@@ -2487,6 +2663,27 @@ export class ToolboxIssueTracker {
       archiviert: Boolean(g.archived),
       gap: Boolean(g.gap),
     }));
+  }
+
+  /**
+   * Meldet die Messung der Codeanalyse einer Veroeffentlichung an den Leitstand (Issue #2769,
+   * Plan #2755, E8, V1): `POST /api/kanban/code-analysis-measurements`, der Rumpf unveraendert,
+   * der veroeffentlichte Commit als `Idempotency-Key` — eine zweite Meldung desselben Commits
+   * aendert dort nichts. Ein Fehler kommt als `{ ok: false, status, fehler }` zurueck und wird
+   * nicht geworfen: Die Warteliste (E9) behaelt die Messung und sendet sie beim naechsten Mal.
+   */
+  async codeanalyseMessungMelden(body) {
+    try {
+      await this._fetch("/api/kanban/code-analysis-measurements", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        idempotencyKey: body?.publishedCommit,
+      });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, status: e?.status ?? null, fehler: e?.message ?? String(e) };
+    }
   }
 }
 

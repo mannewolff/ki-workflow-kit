@@ -127,6 +127,7 @@
  *
  * Aufruf im Projekt-Root:  node .claude/kit/checks.mjs plan [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--hotfix] [--part <i>/<n>] [--in <pfad>]
  *                          node .claude/kit/checks.mjs run  [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <pfad>] [--coverage-dir <pfad>] [--in <pfad>]
+ *                          node .claude/kit/checks.mjs run  --only <cmd> [--since <ref>] [--fresh] [--retry] [--in <pfad>]
  *                          node .claude/kit/checks.mjs areas
  *
  * `bereiche` (Issue #1004, Plan #1001) rechnet keine Auswahl, sondern den Zuschnitt: je
@@ -165,6 +166,10 @@ const namen = await import(new URL("./board/namen.mjs", import.meta.url).href).c
 // wie bisher den vollen Umfang.
 const strengeModul = await import(new URL("./board/strenge.mjs", import.meta.url).href).catch(() => null);
 
+// Die Ermittlung der Hauptkopie aus dem Board-Teil arbeitskopie (Issue #2660, Plan #2658, E1),
+// abgefangen wie der Normalisierer: Fehlt board/arbeitskopie.mjs, liest `settingsEnv` nur die Wurzel.
+const arbeitskopie = await import(new URL("./board/arbeitskopie.mjs", import.meta.url).href).catch(() => null);
+
 /** Der Text zu `schluessel` aus `TEXTE` in der Sprache des Prozesses; ohne Register deutsch. */
 function t(schluessel, werte = {}) {
   if (namen) return namen.text(TEXTE, schluessel, werte);
@@ -177,7 +182,7 @@ const spracheJetzt = () => (namen ? namen.prozessSprache() : "de");
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.3.0";
+const KIT_VERSION = "6.4.0";
 
 // Die Variablen, die der Runner seinen Sessions setzt (Issue #1282), aus dem Blatt-Modul
 // neben session.mjs. Fehlt der Nachbar, bleibt die Umgebung, wie sie ist.
@@ -280,7 +285,7 @@ export function zusammenfassungPfad(root = wurzel()) {
  * Bericht und in der Zusammenfassung.
  *
  * SYNC: dieselbe Funktion steckt in kit/findings.mjs, kit/night.mjs,
- * kit/effectiveness.mjs und kit/board/issue-review.mjs — Aenderungen dort nachziehen. Die Kit-Werkzeuge sind bewusst eigenstaendige
+ * kit/effectiveness.mjs, kit/board/issue-review.mjs und kit/board/arbeitskopie.mjs — Aenderungen dort nachziehen. Die Kit-Werkzeuge sind bewusst eigenstaendige
  * Single-File-Tools ohne gemeinsames Modul (#440); geteilte Logik wird dupliziert
  * und hier markiert.
  *
@@ -320,6 +325,10 @@ const ARTEN = ["hinweis", "mutation"];
 
 // Die Zeilenform, in der eine Hinweis-Pruefung ihre Funde meldet (Issue #1155).
 const HINWEIS_ZEILE = /^Hinweis: (.+)$/;
+// Die Zeile einer Meldung in der Ausgabe eines Kommandos (Issue #2883, Plan #2858, E4): der
+// Vertrag, ueber den eine Projektpruefung eine Grenze der Gruppe 2 meldet, ohne rot zu werden.
+// Fest deutsch wie `Hinweis:` — sie ist eine Schnittstelle und kein Text an den Menschen.
+const MELDUNG_ZEILE = /^Meldung: (.+?) \| (.+?) — (.+)$/;
 
 // Ab diesem Rueckgabewert gilt ein Hinweis-Werkzeug als gescheitert statt fuendig: Exit 1
 // ist bei Pruefwerkzeugen ueblicherweise "Fund", Exit 2 und mehr "eigener Fehler".
@@ -354,44 +363,29 @@ export const PRUEFDAUER_OBERGRENZE_MS = 30_000;
 // reissen, verlaengerte die Suite, deren Laufzeit die Grenze gerade begrenzen soll.
 export const OBERGRENZE_ENV = "KIT_CHECKS_PRUEFDAUER_OBERGRENZE_MS";
 
-// Die Abbruchgrenze einer haengenden Pruefung (Issue #1077). Anders als die Obergrenze
-// darueber, die nur vermerkt, bricht diese ab: Am 30.09.2026 hing ein Test
-// 30 Minuten, bis das Werkzeug der Session aufgab. Die Grenze soll nur einen echten
-// Haenger treffen, nie einen langsamen, aber normalen Lauf — darum das Fuenffache des
-// Medians der gruenen Laeufe desselben Kommandos und derselben Art, mindestens drei Minuten, ohne
-// Historie 15 Minuten. Faktor, Mindestwert und Vorgabe sind kein Config-Feld aus demselben Grund
-// wie bei der Obergrenze; einstellbar ist allein die feste Obergrenze dahinter (`obergrenzeMs`).
+// Die Abbruchgrenze einer haengenden Pruefung (Issue #1077, seit Issue #2885 die Stille). Anders
+// als die Obergrenze darueber, die nur vermerkt, bricht diese ab: Am 30.09.2026 hing ein Test
+// 30 Minuten, bis das Werkzeug der Session aufgab. Haengend ist eine Pruefung, die
+// `checkLimits.silenceMin` lang (Vorgabe 15 Minuten) nichts ausgibt (Plan #2858, E5) — dieselbe
+// Einstellung, mit der der Runner seine Sitzungen bewacht. Das Fuenffache des Medians frueherer
+// Laeufe zaehlt nicht mehr: Es traf langsame, aber gesunde Laeufe (Issue #1822, #2216).
 //
-// Ohne Historie zaehlt zusaetzlich das Fuenffache der laengsten Pruefung, die im selben Lauf
-// schon gruen endete (Issue #1822): Im Build-Dienst gibt es nie eine Historie, und dort riss
-// `node tools/frischer-checkout.mjs` die 15 Minuten, ohne zu haengen — die ganze Suite in
-// einem Aufruf auf vier Kernen. Die laengste Pruefung desselben Laufs misst die Maschine.
-//
-// Im Build-Dienst (Umgebungsvariable `CI` gesetzt) ist die Vorgabe ohne Historie 120 Minuten,
-// gleich der Frist, mit der `/push-main` auf ihn wartet (Issue #1828): Am 2026-10-20 riss dort
-// die Gruppe `test/ablauf-night-*.test.mjs` die 15 Minuten, ohne zu haengen — sie lief frueh im
-// Lauf, und vor ihr war noch keine lange Pruefung gruen geworden. Lokal bleibt es bei 15 Minuten.
-export const HAENGEN_FAKTOR = 5;
-export const HAENGEN_MINDEST_MS = 3 * 60_000;
-export const HAENGEN_VORGABE_MS = 15 * 60_000;
+// Im Build-Dienst (Umgebungsvariable `CI` gesetzt) gilt keine Stille, sondern eine Gesamtdauer von
+// 120 Minuten, gleich der Frist, mit der `/push-main` auf ihn wartet (Issue #1828).
 export const HAENGEN_VORGABE_BUILDDIENST_MS = 120 * 60_000;
 // Zwischen SIGTERM an die Prozessgruppe und SIGKILL.
 export const HAENGEN_FRIST_MS = 5_000;
-// So viele gruene Laeufe je Kommando gehen hoechstens in den Median — die juengsten.
-const HAENGEN_HISTORIE = 10;
 // Allein fuer Tests, wie OBERGRENZE_ENV: niemand soll Minuten schlafen muessen.
-const HAENGEN_MINDEST_ENV = "KIT_CHECKS_HAENGEN_MINDEST_MS";
 const HAENGEN_VORGABE_ENV = "KIT_CHECKS_HAENGEN_VORGABE_MS";
 const HAENGEN_FRIST_ENV = "KIT_CHECKS_HAENGEN_FRIST_MS";
-// Die feste Obergrenze hinter der Historie (Issue #2388, Plan #2386, E2); nur fuer Tests, wie OBERGRENZE_ENV.
+// Die Obergrenze je Art (Issue #2388, Plan #2386, E2): Seit Issue #2885 (Plan #2858, E6) meldet
+// sie nur, statt abzubrechen. Die Umgebungsvariable dient allein den Tests, wie OBERGRENZE_ENV.
 export const HAENGEN_OBERGRENZE_ENV = "KIT_CHECKS_HAENGEN_OBERGRENZE_MS";
 const HAENGEN_OBERGRENZE_ARBEIT_MS = 10 * 60_000;
-// So lange darf eine Mutationspruefung nichts ausgeben (Issue #2390, Plan #2386, E6): Ihre Dauer
-// haengt am Umfang der Aenderungen, frueheren Laeufe sagen darueber nichts. Das Projekt stellt
-// `checkLimits.silenceMin` ein; die Umgebungsvariable dient allein den Tests, wie OBERGRENZE_ENV.
-const HAENGEN_STILLE_VORGABE_MS = 5 * 60_000;
+// So lange darf eine Pruefung nichts ausgeben (Issue #2390, Plan #2386, E6; fuer jede Pruefung und
+// einstellbar seit Issue #2885, Plan #2858, E5). Die Umgebungsvariable dient allein den Tests.
+export const HAENGEN_STILLE_VORGABE_MS = 15 * 60_000;
 const HAENGEN_STILLE_ENV = "KIT_CHECKS_HAENGEN_STILLE_MS";
-const STILLE_EINSTELLUNG = "checkLimits.silenceMin";
 
 // Die Obergrenze des ganzen Integrationslaufs (Issue #1982, Plan #1969, E8): die Vorgabe aus
 // #1799 fuer Laeufe vor dem Veroeffentlichen. Danach bricht er ab, sein Ergebnis ist `offen`.
@@ -440,7 +434,7 @@ const HERVORHEBUNG_AB_KOMMANDOS = 3;
 // festgefahren (Issue #1388, Plan #1386, E11) — Rueckfall, wenn `night.festgefahrenNach`
 // fehlt oder kein gueltiger Wert ist. Hier oben, weil die Hilfe sie nennt.
 // SYNC: die Vorgabe von night.festgefahrenNach in templates/workflow.config.schema.json.
-const FESTGEFAHREN_VORGABE = 3;
+export const FESTGEFAHREN_VORGABE = 3;
 const FESTGEFAHREN_MINDEST = 2;
 
 /**
@@ -542,7 +536,7 @@ export const TEXTE = Object.freeze({
     obergrenze: " — Obergrenze {grenze} s um {ueber} s ueberschritten",
     haengend: "haengend: nach {grenze} s Grenze abgebrochen",
     haengendObergrenze: "haengend: an der Obergrenze von {grenze} s abgebrochen — das Projekt hebt sie mit {einstellung} in .claude/workflow.config.json an",
-    haengendStille: "haengend: nach {grenze} s ohne Ausgabe abgebrochen — eine Mutationspruefung muss Fortschritt ausgeben; die erlaubte Stille stellt das Projekt mit {einstellung} in .claude/workflow.config.json ein",
+    haengendStille: "haengend: nach {grenze} s ohne Ausgabe abgebrochen — eine Pruefung muss Fortschritt ausgeben; das Projekt stellt die erlaubte Stille mit checkLimits.silenceMin in .claude/workflow.config.json ein",
     // Teil 3 (#1496): ab `berichtszeilen`.
     // Der Vermerk hinter der Dauer einer gleichzeitig gelaufenen Pruefung (Issue #1071).
     nebenMarke: "neben anderen gemessen",
@@ -611,8 +605,8 @@ export const TEXTE = Object.freeze({
     mutationZeile: "Mutationstest: {cmd} → {ergebnis} ({wie}), {dauer} — nur berichtet, haelt nicht an",
     mutationAusgelassen: "Mutationstest: ausgelassen, die Pruefung ist rot",
     mutationOhneDatei: "Mutationstest: {cmd} → ausgelassen, keine geaenderte Datei unter dem Platzhalter",
-    mutationAngekuendigtHalt: "danach einmal der Mutationstest {cmd}, haelt unter der Marke {marke} %",
-    mutationStartHalt: "Mutationstest — laeuft einmal, haelt unter der Marke {marke} %",
+    mutationAngekuendigtHalt: "danach einmal der Mutationstest {cmd}, meldet unter der Marke {marke} %",
+    mutationStartHalt: "Mutationstest — laeuft einmal, meldet unter der Marke {marke} %",
     mutationZeileWert: "Mutationstest: {cmd} → {ergebnis} ({wie}), {dauer} — {wert}: {folge}",
     mutationWert: "Anteil {anteil} %, Marke {marke} %",
     mutationWertUnter: "Anteil {anteil} % unter der Marke {marke} %",
@@ -621,6 +615,10 @@ export const TEXTE = Object.freeze({
     mutationFolgeBericht: "nur berichtet, haelt nicht an",
     mutationFolgeGenuegt: "genuegt",
     mutationFolgeHalt: "haelt an",
+    mutationFolgeGemeldet: "gemeldet, haelt nicht an",
+    meldungMarke: "Anteil {anteil} % unter der Marke {marke} % — beheben oder Marke anheben",
+    meldungBudget: "ungueltiger Wert {wert}, es gilt die Vorgabe {vorgabe} min — Wert berichtigen oder Eintrag entfernen",
+    meldungPruefzeit: "lief {dauer} s, ueber der Obergrenze von {grenze} s aus {einstellung} — Pruefung beschleunigen oder {einstellung} in .claude/workflow.config.json anheben",
     strengeLuecke: "Luecke ({zeile}): {fehlt} — haelt nicht an",
     lueckeOhneMutation: "kein mutationCommand",
     lueckeOhneMarke: "kein mutationQuality",
@@ -644,6 +642,11 @@ export const TEXTE = Object.freeze({
     bereichsabgleichLuecke: "- {test} laedt {datei} aus Bereich {bereich}, den {kommando} nicht ausloest",
     bereichsabgleichFehler: "Abgleich der Pruefbereiche nicht moeglich: {grund}",
     keinVerzeichnis: "--in '{pfad}' ist kein Verzeichnis.",
+    nurBefehlOhneWert: "--only ohne Befehl. Erwartet: --only \"<cmd>\" mit dem genauen Wortlaut eines Eintrags aus buildChecks.",
+    nurBefehlUnbekannt: "--only '{cmd}' steht nicht in buildChecks — es laeuft nichts. Erwartet wird der genaue Wortlaut eines Eintrags: {liste}.",
+    nurBefehlMitEingrenzung: "--only und {schalter} zusammen: Der Einzelnachweis faehrt genau eine Pruefung, ohne weitere Eingrenzung.",
+    grundNurBefehl: "Einzelnachweis (--only)",
+    grundNurBefehlAnderer: "Einzelnachweis einer anderen Pruefung (--only)",
     integrationMitSince: "--integration und --since zusammen: Der Integrationslauf bestimmt seinen Nullpunkt selbst.",
     integrationMitEingrenzung: "--integration und {schalter} zusammen: Der Integrationslauf faehrt den vollen Umfang der Paketstufe, ohne Eingrenzung.",
     hotfixOhnePush: "--hotfix gilt nur zusammen mit --stage push: Der Hotfix prueft den Stand, der hinausgeht.",
@@ -759,7 +762,7 @@ export const TEXTE = Object.freeze({
     obergrenze: " — limit {grenze} s exceeded by {ueber} s",
     haengend: "hanging: aborted after the {grenze} s limit",
     haengendObergrenze: "hanging: aborted at the upper limit of {grenze} s — projects raise it with {einstellung} in .claude/workflow.config.json",
-    haengendStille: "hanging: aborted after {grenze} s without output — a mutation check must print progress; projects set the allowed silence with {einstellung} in .claude/workflow.config.json",
+    haengendStille: "hanging: aborted after {grenze} s without output — a check must print progress; projects set the allowed silence with checkLimits.silenceMin in .claude/workflow.config.json",
     nebenMarke: "measured alongside others",
     berichtKopf: "For the completion report:",
     berichtGelaufen: "ran: {cmd} → {ergebnis}, {dauer}{zusatz} — {grund}",
@@ -826,8 +829,8 @@ export const TEXTE = Object.freeze({
     mutationZeile: "Mutation test: {cmd} → {ergebnis} ({wie}), {dauer} — reported only, does not stop",
     mutationAusgelassen: "Mutation test: skipped, the check is red",
     mutationOhneDatei: "Mutation test: {cmd} → skipped, no changed file under the placeholder",
-    mutationAngekuendigtHalt: "then once the mutation test {cmd}, stops below the marker {marke} %",
-    mutationStartHalt: "mutation test — runs once, stops below the marker {marke} %",
+    mutationAngekuendigtHalt: "then once the mutation test {cmd}, reports below the marker {marke} %",
+    mutationStartHalt: "mutation test — runs once, reports below the marker {marke} %",
     mutationZeileWert: "Mutation test: {cmd} → {ergebnis} ({wie}), {dauer} — {wert}: {folge}",
     mutationWert: "score {anteil} %, marker {marke} %",
     mutationWertUnter: "score {anteil} % below the marker {marke} %",
@@ -836,6 +839,10 @@ export const TEXTE = Object.freeze({
     mutationFolgeBericht: "reported only, does not stop",
     mutationFolgeGenuegt: "sufficient",
     mutationFolgeHalt: "stops",
+    mutationFolgeGemeldet: "reported, does not stop",
+    meldungMarke: "score {anteil} % below the marker {marke} % — fix it or raise the marker",
+    meldungBudget: "invalid value {wert}, the default {vorgabe} min applies — correct the value or remove the entry",
+    meldungPruefzeit: "ran {dauer} s, above the upper limit of {grenze} s from {einstellung} — speed up the check or raise {einstellung} in .claude/workflow.config.json",
     strengeLuecke: "Gap ({zeile}): {fehlt} — does not stop",
     lueckeOhneMutation: "no mutationCommand",
     lueckeOhneMarke: "no mutationQuality",
@@ -859,6 +866,11 @@ export const TEXTE = Object.freeze({
     bereichsabgleichLuecke: "- {test} loads {datei} from area {bereich}, which {kommando} does not trigger",
     bereichsabgleichFehler: "Comparison of the check areas not possible: {grund}",
     keinVerzeichnis: "--in '{pfad}' is not a directory.",
+    nurBefehlOhneWert: "--only without a command. Expected: --only \"<cmd>\" with the exact wording of an entry of buildChecks.",
+    nurBefehlUnbekannt: "--only '{cmd}' is not in buildChecks — nothing runs. Expected is the exact wording of an entry: {liste}.",
+    nurBefehlMitEingrenzung: "--only and {schalter} together: the single proof runs exactly one check, without further restriction.",
+    grundNurBefehl: "single proof (--only)",
+    grundNurBefehlAnderer: "single proof of another check (--only)",
     integrationMitSince: "--integration and --since together: the integration run determines its zero point itself.",
     integrationMitEingrenzung: "--integration and {schalter} together: the integration run runs the full scope of the package stage, without restriction.",
     hotfixOhnePush: "--hotfix only together with --stage push: the hotfix checks the state that goes out.",
@@ -914,6 +926,7 @@ const HILFE = `checks.mjs (claude-workflow-kit v{version}) — due checks
   node checks.mjs run  [--since <ref>] [--stage <stage>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <path>] [--coverage-dir <path>] [--in <path>]
   node checks.mjs run  --release-only --release-stage <minor|major> --since <base> [--in <path>]
   node checks.mjs run  --integration [--in <path>]
+  node checks.mjs run  --only <cmd> [--since <ref>] [--fresh] [--retry] [--in <path>]
   node checks.mjs integration [--pushed <commit>] [--in <path>]
   node checks.mjs areas
   node checks.mjs areas suggest [--json]
@@ -986,15 +999,16 @@ run   Executes exactly this selection in phases and writes the summary
       summary carries 'teillauf': true and the report block marks the partial
       run before its lines. After a fix the same call as before is therefore
       enough. '--fresh' skips the partial run and runs everything at once.
-      A hanging check is aborted: the limit is five times the median of its
-      green runs of the same kind (work, completion, publishing, integration)
-      from .claude/ausfuehrungen.tsv, at least 3 min, without history 15 min,
-      and never above the upper limit checkLimits.workMin (work and completion,
-      default 10 min) or checkLimits.publishMin (publishing and integration,
-      default 20 min); on the build service no upper limit applies. The whole
-      process group receives SIGTERM, SIGKILL after 5 s; the check stands red
-      with the limit it hit and its reason, 'historie' or 'obergrenze' (field
-      'haengend' in laufen[]).
+      A hanging check is aborted: one that prints nothing for
+      checkLimits.silenceMin (default 15 min); on the build service a total of
+      120 min applies instead. The whole process group receives SIGTERM,
+      SIGKILL after 5 s; the check stands red with the limit it hit and its
+      reason, 'stille', 'builddienst' or, at the end of the integration run,
+      'obergrenze' (field 'haengend' in laufen[]). A check above the upper
+      limit checkLimits.workMin (work and completion, default 10 min) or
+      checkLimits.publishMin (publishing and integration, default 20 min) runs
+      to the end and keeps its result; the run carries an entry 'pruefzeit'
+      in 'meldungen' and a line 'Meldung:'.
       With --finish or --retry every red check is repeated exactly once on the
       same state, immediately and before the phase stops; the output says so.
       Red then green is a flaky check: result 'gruen', field 'gewackelt'
@@ -1220,6 +1234,13 @@ release-only
                   one entry in 'laufen', then the checks with stage merge run.
                   Not with --stage, --area, --finish, --hotfix, --catch-up,
                   --integration or --part.
+  --only <cmd>    Only for 'run': runs exactly the check of buildChecks whose
+                  command is <cmd>, word for word, whatever its stage or areas —
+                  the single proof of a repair. A command that is not in
+                  buildChecks aborts with exit 1, and nothing runs. The summary
+                  carries 'nurBefehl', a partial proof the commit gate does not
+                  accept. Not with --stage, --area, --finish, --hotfix,
+                  --catch-up, --integration, --release-only or --part.
   --in <path>     Working directory of the run instead of the process working
                   directory: config, anchor, commands and summary apply there.
                   For the worktree of the release skills — so the call stands
@@ -1917,6 +1938,48 @@ function umAbhaengigeErweitern(zuordnung, geaendert, nurBlobs, bereichsdefinitio
   return { ...zuordnung, beruehrt, abhaengig };
 }
 
+/** `git <args>` in `wurzel` fuer die erzeugten Dateien; die Ausgabe oder `null`, wenn git nicht antwortet. */
+function gitAusgabeErzeugt(wurzel, args, input = undefined) {
+  const res = spawnSync("git", args, { encoding: "utf-8", cwd: wurzel, input, maxBuffer: 64 * 1024 * 1024 });
+  return res.status === 0 ? res.stdout : null;
+}
+
+/**
+ * Die Pfade unter `pfade`, die das Git-Attribut `linguist-generated` setzen (gesetzt oder `true`) —
+ * `null`, wenn git nicht antwortet (Issue #2392, #2762). Eine Stelle fuer den Umfang im Laufbericht
+ * (kit/night/bericht.mjs), das Material des Code-Reviews (kit/night/kartenpruefung.mjs) und den
+ * Auftrag der Auftragstreue (kit/board/auftragstreue.mjs).
+ */
+export function erzeugtePfade(wurzel, pfade) {
+  if (pfade.length === 0) return new Set();
+  const ausgabe = gitAusgabeErzeugt(wurzel, ["check-attr", "-z", "--stdin", "linguist-generated"], pfade.join("\0"));
+  if (ausgabe === null) return null;
+  const felder = ausgabe.split("\0");
+  const erzeugt = new Set();
+  for (let i = 0; i + 2 < felder.length; i += 3) {
+    if (felder[i + 2] === "set" || felder[i + 2] === "true") erzeugt.add(felder[i]);
+  }
+  return erzeugt;
+}
+
+/**
+ * Die erzeugten Pfade, die `git <args>` mit `--name-only -z --no-renames` nennt, in der Folge von
+ * git — etwa `["diff", von, bis]` oder `["show", "--format=", sha]` (Issue #2762). Ohne
+ * Umbenennungserkennung stehen alter und neuer Name einzeln da, so dass das Weglassen keine Haelfte
+ * zuruecklaesst. Antwortet git nicht, ist die Liste leer: Dann wird nichts weggelassen.
+ */
+export function erzeugteGeaenderte(wurzel, args) {
+  const [befehl, ...rest] = args;
+  const ausgabe = gitAusgabeErzeugt(wurzel, [befehl, "--name-only", "-z", "--no-renames", ...rest]);
+  if (ausgabe === null) return [];
+  const pfade = [...new Set(ausgabe.split("\0").filter((p) => p !== ""))];
+  const erzeugt = erzeugtePfade(wurzel, pfade);
+  return erzeugt === null ? [] : pfade.filter((p) => erzeugt.has(p));
+}
+
+/** Die Pfadangaben, die `pfade` aus einem `git diff` oder `git show` nehmen, nach `--`. */
+export const ohnePfade = (pfade) => (pfade.length === 0 ? [] : ["--", ...pfade.map((p) => `:(exclude,literal)${p}`)]);
+
 /**
  * Die Pruefbereiche, die eine Dateiliste voraussichtlich beruehrt (Issue #1788, Plan #1404,
  * E9): dieselbe Zuordnung wie in `auswahlPlanen` — Muster, Freistellungen, Ableitung fuer
@@ -2225,8 +2288,6 @@ function auswahlEintrag(check, grund) {
   const eintrag = { cmd: check.cmd, stufe: check.stufe, grund };
   if (check.guete) eintrag.guete = check.guete;
   if (check.art) eintrag.art = check.art;
-  // Ein eigenes Feld (Plan #2386, E5): `fundVon` ueberschreibt `art` bei einem roten Lauf.
-  if (check.art === "mutation") eintrag.stille = true;
   if (check.beschreibung) eintrag.beschreibung = check.beschreibung;
   return eintrag;
 }
@@ -2356,25 +2417,6 @@ function befehlszeile(eintrag) {
 /** Ein Pfad als Wort der Shell, in einfachen Anfuehrungszeichen, wenn er mehr als Pfadzeichen traegt. */
 function shellPfad(pfad) {
   return /^[\w@%+=:,./-]+$/.test(pfad) ? pfad : ["'", pfad.replaceAll("'", String.raw`'\''`), "'"].join("");
-}
-
-/**
- * Wie viele Dateien eine Kommandozeile faehrt (Issue #2216) — gleich gezaehlt fuer eine Teilzeile
- * und fuer den aufgeloesten Ausdruck einer Config-Zeile: jedes Wort ohne Anfuehrungszeichen und
- * ohne fuehrenden Bindestrich als Pfadpraefix oder Glob ueber `dateien` (`dateienUnter`). Trifft
- * keines, ist die Zahl nicht bestimmbar: `null`.
- */
-export function dateizahl(zeile, dateien = baumDateien()) {
-  const ausdruck = zeile.split(/\s+/).map((wort) => wort.replaceAll(/["']/g, "")).filter((wort) => wort !== "" && !wort.startsWith("-")).join(" ");
-  const zahl = ausdruck === "" ? 0 : dateienUnter(ausdruck, dateien).length;
-  return zahl > 0 ? zahl : null;
-}
-
-/** Die versionierten und die neuen, nicht ignorierten Dateien des Arbeitsbaums; leer, wenn git scheitert. */
-function baumDateien() {
-  const ls = gitSpawn(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: wurzel(), encoding: "utf-8" });
-  if (ls.status !== 0) return [];
-  return [...new Set(ls.stdout.split("\0").filter(Boolean).map((pfad) => pfad.replaceAll("\\", "/")))];
 }
 
 /** Die vorhandenen Dateien aus `geaendert`, die unter einem Teil des Ausdrucks liegen (Praefix oder Glob). */
@@ -2608,8 +2650,9 @@ function auswahlPlanen(args) {
   const abschluss = args.abschluss === true;
   if (abschluss) pruefeAbschlussGate(checks);
 
-  // Der Integrationslauf (Issue #1982) hat seinen eigenen Anker und keine Eingrenzung.
-  if (args.integration === true) return integrationsAuswahl(checks, config);
+  // Integrationslauf und Einzelnachweis haben ihre eigene Auswahl ohne Bereiche.
+  const eigene = eigeneAuswahl(args, checks, config);
+  if (eigene !== null) return eigene;
 
   // Derselbe Weg wie beim vertippten Bereichsnamen einer Pruefung: Abbruch statt
   // stiller Wahl. Ein Tippfehler im Flag liefe sonst auf einen Bereich, den keine
@@ -2900,6 +2943,48 @@ function strengeAnkuendigung(auswahl) {
  * Suche. Laesst sich kein Nullpunkt bestimmen, laeuft derselbe Umfang mit `vollerUmfang` —
  * es gibt dann keine Menge „seit dem Nullpunkt", aus der Verursacher zu nennen waeren.
  */
+/**
+ * Die Laeufe mit eigener Auswahl ohne Bereiche, sonst `null`: der Integrationslauf (Issue #1982)
+ * mit eigenem Anker und ohne Eingrenzung, und der Einzelnachweis (Issue #2699), der genau eine
+ * Pruefung ueber ihren Wortlaut waehlt.
+ */
+function eigeneAuswahl(args, checks, config) {
+  if (args.integration === true) return integrationsAuswahl(checks, config);
+  if (args.nurBefehl !== undefined) return nurBefehlAuswahl(checks, args);
+  return null;
+}
+
+/**
+ * Die Auswahl des EINZELNACHWEISES (Issue #2699, Plan #2642, E11): genau die Pruefung aus
+ * `buildChecks`, deren `cmd` dem Wortlaut von `--only` gleicht, gleich welcher Stufe und welcher
+ * Bereiche; jede andere bleibt mit Grund aus. Ein Befehl, den `buildChecks` nicht kennt, bricht
+ * ab, bevor etwas laeuft — der Einzelnachweis ist die Pruefung des Projekts, kein beliebiges
+ * Kommando. `geaendert` und `hashes` kommen wie sonst aus dem Anker; das Feld `nurBefehl` ist
+ * die Marke des TEILNACHWEISES, an der Wiederverwendung (`gleicheAuswahlBasis`) und Commit-Gate
+ * (.githooks/gate.mjs) den Lauf von einem vollen unterscheiden.
+ */
+function nurBefehlAuswahl(checks, args) {
+  const cmd = args.nurBefehl;
+  const gewaehlt = checks.find((check) => check.cmd === cmd);
+  if (gewaehlt === undefined) {
+    const liste = checks.map((check) => `'${check.cmd}'`).join(", ");
+    fail(t("nurBefehlUnbekannt", { cmd, liste: liste === "" ? t("keinerBereich") : liste }));
+  }
+  const refText = args.since ?? "HEAD";
+  const basis = ankerAufloesen(refText);
+  const laufen = [auswahlEintrag(gewaehlt, t("grundNurBefehl"))];
+  const ausgelassen = checks.filter((check) => check !== gewaehlt).map((check) => auswahlEintrag(check, t("grundNurBefehlAnderer")));
+  // Die Stufe des Laufs ist die Paketstufe, auch fuer eine Pruefung einer spaeteren Stufe: Der
+  // Einzelnachweis ist kein Lauf der Veroeffentlichung und zieht weder Mutationstest noch
+  // Push-Pruefung nach sich. Die Stufe der Pruefung selbst steht an ihrem Eintrag.
+  const stufe = STUFEN[0];
+  const auswahl = basis === null
+    ? bauen({ basis: refText, stufe, vollerUmfang: true, laufen, ausgelassen })
+    : bauen({ basis, stufe, geaendert: geaenderteDateien(basis), laufen, ausgelassen });
+  auswahl.nurBefehl = cmd;
+  return auswahl;
+}
+
 function integrationsAuswahl(checks, config) {
   const nullpunkt = nullpunktBestimmen(config);
   const verteilt = { laufen: [], ausgelassen: [] };
@@ -3157,14 +3242,13 @@ export function settingsEnv(basis = wurzel()) {
   return merged;
 }
 
-/** Die Hauptkopie, wenn `basis` ein verknuepfter Worktree ist, sonst `null` (Issue #2183). */
+/**
+ * Die Hauptkopie, wenn `basis` ein verknuepfter Worktree ist, sonst `null` (Issue #2183) — die
+ * Funktion aus kit/board/arbeitskopie.mjs (Issue #2660), mit dem git-Aufruf dieses Moduls.
+ */
 function hauptkopieVonWorktree(basis) {
-  const res = gitIn(basis, "rev-parse", "--git-dir", "--git-common-dir");
-  if (res.status !== 0 || typeof res.stdout !== "string") return null;
-  const [gitDir, commonDir] = res.stdout.split("\n").map((zeile) => zeile.trim());
-  if (!gitDir || !commonDir) return null;
-  const common = resolve(basis, commonDir);
-  return resolve(basis, gitDir) === common ? null : dirname(common);
+  if (!arbeitskopie) return null;
+  return arbeitskopie.hauptkopieVonWorktree(basis, (cwd, gitArgs) => gitIn(cwd, ...gitArgs));
 }
 
 /**
@@ -3576,10 +3660,13 @@ function gueltigeFolgen(alt) {
   return folgen;
 }
 
-/** Die Grenze aus `night.festgefahrenNach`, sonst die Vorgabe (E11). */
-function festgefahrenGrenze() {
-  const wert = ladeConfig().night?.festgefahrenNach;
-  return Number.isInteger(wert) && wert >= FESTGEFAHREN_MINDEST ? wert : FESTGEFAHREN_VORGABE;
+/**
+ * Die Grenze aus `night.festgefahrenNach`, sonst `vorgabe` (E11) — ein Test reicht damit eine
+ * Grenze am Leser vorbei (Plan #2593, E13).
+ */
+export function festgefahrenGrenze(config = ladeConfig(), vorgabe = FESTGEFAHREN_VORGABE) {
+  const wert = config?.night?.festgefahrenNach;
+  return Number.isInteger(wert) && wert >= FESTGEFAHREN_MINDEST ? wert : vorgabe;
 }
 
 /** Unbeaufsichtigt heisst im ganzen Kit: `KIT_AGENT_MODEL` ist gesetzt (E5, wie `kit/board/hook.mjs`). */
@@ -3735,8 +3822,9 @@ function verursacherKartennummern(verursacher) {
  * Pakete des Stands.
  *
  * `mutation` ist das Feld des Mutationstests aus dem Lauf an `--stage push` (Issue #1673,
- * Plan #1671, E4), sonst `null`. Es faerbt nur, wenn er anhielt (`haelt` und rot, Issue #2108):
- * Dann ist der Lauf rot, und `rot.pruefung` nennt sein Kommando.
+ * Plan #1671, E4), sonst `null`. Es faerbt nur, wenn er haltend ohne auswertbaren Wert blieb
+ * (Issue #2108); unter der Marke meldet er nur (Issue #2883). Dann ist der Lauf rot, und
+ * `rot.pruefung` nennt sein Kommando.
  *
  * Exportiert fuer das Notfall-Gate in board/schutz.mjs (Plan #1405, E9) und den Runner:
  * Beide legen dieselbe Frage, wann ein Lauf gruen ist, nicht ein zweites Mal fest. Liegt hier
@@ -3753,7 +3841,7 @@ export function zusammenfassungBezeugt(pfad, pakete) {
   const offen = laufen.filter((e) => e.ergebnis === "rot" || e.ergebnis === "nicht gestartet");
   const gewackelt = laufen.filter((e) => e?.gewackelt).map((e) => e.cmd);
   const mutation = daten?.mutation && typeof daten.mutation === "object" ? daten.mutation : null;
-  const mutationRot = mutationHaeltAn(mutation);
+  const mutationRot = mutationOhneUrteil(mutation);
   if (daten?.abgeschlossen === true && offen.length === 0 && !mutationRot) return { ergebnis: "gruen", stufe: daten.stufe ?? null, rot: null, gewackelt, mutation };
 
   const roteCmds = [...laufen.filter((e) => e.ergebnis === "rot").map((e) => e.cmd), ...(mutationRot ? [mutation.cmd] : [])];
@@ -4087,50 +4175,6 @@ function positiveZahl(env, name, vorgabe) {
   return Number.isFinite(zahl) && zahl > 0 ? zahl : vorgabe;
 }
 
-/**
- * Die Abbruchgrenze einer Pruefung (Issue #1077): das Vielfache des Medians der
- * juengsten gruenen Laeufe desselben Kommandos, mindestens der Mindestwert; ohne gruene
- * Historie die Vorgabe, im Build-Dienst die laengere (Issue #1828), mindestens das
- * Vielfache der laengsten Dauer in `laufDauern` (Issue #1822). Rote Laeufe zaehlen nicht — ein abgebrochener Haenger steht
- * als rot im Protokoll und zoege den Median sonst selbst nach oben.
- *
- * `zeilen` sind Eintraege `{ cmd, ergebnis, dauerMs }`, wie `ausfuehrungenLesen` sie
- * liefert; `laufDauern` die Dauern der Pruefungen, die in diesem Lauf schon gruen endeten.
- * Ein Lauf mit einem `anlass` misst nur an frueheren Laeufen derselben Klasse (Issue #2388,
- * Plan #2386, E1; fuer die Integration schon Issue #1982): Ein langer Lauf vor dem
- * Veroeffentlichen hebt die Grenze eines kurzen Arbeitslaufs nicht an. Ohne `anlass` kein Filter.
- *
- * Bezugsgroesse ist die Dauer je Testdatei (Issue #2216): `anstehend` ist die Dateizahl des
- * anstehenden Laufs (`dateizahl`), und jede gruene Zeile geht mit `dauerMs / Dateizahl ×
- * anstehend` in den Median ein — die Dateizahl eines Teillaufs aus seiner Teilzeile, die eines
- * vollen aus dem aufgeloesten Ausdruck von `cmd`. Im Lauf 2026-11-04-142114 riss die Gruppe
- * `test/ablauf-night-*.test.mjs` sonst achtmal die Grenze kleiner Teillaeufe, ohne zu haengen.
- * Ohne bestimmbare Dateizahl — eine aeltere Zeile ohne Spalte `teil`, ein Kommando ohne
- * Dateiausdruck, `anstehend` null — geht die Dauer unveraendert ein. `dateien` ist die Liste,
- * gegen die gezaehlt wird, ohne Angabe die des Arbeitsbaums.
- * Exportiert, damit die Tests die Rechnung ohne Subprozess pruefen.
- */
-export function haengeGrenzeMs(cmd, zeilen, env = umgebungsVariablen(), laufDauern = [], anlass = "", anstehend = null, dateien = null) {
-  const mindest = positiveZahl(env, HAENGEN_MINDEST_ENV, HAENGEN_MINDEST_MS);
-  const vorgabe = positiveZahl(env, HAENGEN_VORGABE_ENV, imBuildDienst(env) ? HAENGEN_VORGABE_BUILDDIENST_MS : HAENGEN_VORGABE_MS);
-  const klasse = ANLASS_KLASSEN.get(anlass);
-  const dauern = zeilen
-    .filter((z) => z.cmd === cmd && z.ergebnis === "gruen" && Number.isFinite(z.dauerMs))
-    .filter((z) => klasse === undefined || ANLASS_KLASSEN.get(z.anlass) === klasse)
-    .slice(-HAENGEN_HISTORIE)
-    .map((z) => {
-      if (anstehend === null || z.teil === undefined) return z.dauerMs;
-      dateien ??= baumDateien();
-      const gefahren = dateizahl(z.teil === "" ? ausdruckEinsetzen(z.cmd) : z.teil, dateien);
-      return gefahren === null ? z.dauerMs : (z.dauerMs / gefahren) * anstehend;
-    })
-    .sort((a, b) => a - b);
-  if (dauern.length === 0) return Math.max(vorgabe, HAENGEN_FAKTOR * Math.max(0, ...laufDauern));
-  const mitte = Math.floor(dauern.length / 2);
-  const median = dauern.length % 2 === 1 ? dauern[mitte] : (dauern[mitte - 1] + dauern[mitte]) / 2;
-  return Math.max(mindest, HAENGEN_FAKTOR * median);
-}
-
 /** Gesetztes `CI`: Der Lauf steht im Build-Dienst (Issue #1828). */
 function imBuildDienst(env) {
   return (env.CI ?? "").trim() !== "";
@@ -4142,8 +4186,9 @@ function einstellungMs(minuten, vorgabeMs) {
 }
 
 /**
- * Die feste Obergrenze einer Pruefung fuer einen Lauf mit `anlass` (Issue #2388, Plan #2386, E2),
- * aus `pruefGrenzen`. Sie gilt auch fuer einen gesunden Lauf, darum ist sie einstellbar. Im
+ * Die Obergrenze einer Pruefung fuer einen Lauf mit `anlass` (Issue #2388, Plan #2386, E2), aus
+ * `pruefGrenzen`. Seit Issue #2885 (Plan #2858, E6) bricht sie nicht ab: Wer sie ueberschreitet,
+ * laeuft zu Ende, und der Lauf traegt einen Eintrag (`pruefzeitMeldung`). Im
  * Build-Dienst gibt es keine, dort misst die Vorgabe von 120 Minuten (Issue #1828). Die
  * Umgebungsvariable der Tests geht vor, damit sie dort dasselbe messen wie lokal.
  */
@@ -4156,12 +4201,31 @@ export function obergrenzeMs(anlass, env = umgebungsVariablen()) {
 }
 
 /**
- * Die erlaubte Stille einer Mutationspruefung (Issue #2390, Plan #2386, E6). Im Build-Dienst gibt
- * es keine, auch nicht im Test: Genau das belegen die Tests dort.
+ * Die erlaubte Stille einer Pruefung (Issue #2390, Plan #2386, E6; fuer jede Pruefung seit Issue
+ * #2885, Plan #2858, E5): `checkLimits.silenceMin`, ohne gueltige Zahl die Vorgabe. Im Build-Dienst
+ * gibt es keine, auch nicht im Test: Genau das belegen die Tests dort.
  */
 function stilleGrenzeMs(env = umgebungsVariablen()) {
   if (imBuildDienst(env)) return Infinity;
   return positiveZahl(env, HAENGEN_STILLE_ENV, einstellungMs(ladeConfig({ ohneDateiLeer: true }).pruefGrenzen?.stilleMin, HAENGEN_STILLE_VORGABE_MS));
+}
+
+/** Die Gesamtdauer einer Pruefung im Build-Dienst (Issue #1828), lokal keine: Dort wacht die Stille. */
+function builddienstGrenzeMs(env = umgebungsVariablen()) {
+  return imBuildDienst(env) ? positiveZahl(env, HAENGEN_VORGABE_ENV, HAENGEN_VORGABE_BUILDDIENST_MS) : Infinity;
+}
+
+/**
+ * Der Eintrag einer Pruefung ueber der Obergrenze ihrer Art (Issue #2885, Plan #2858, E6): Sie lief
+ * zu Ende, ihr Ergebnis bleibt, und der Mensch erfaehrt Grenze, gemessene Dauer und die zwei Wege.
+ * Gegenstand ist das Kommando aus der Config — so bleibt der Schluessel ueber Laeufe derselbe, und
+ * jede Pruefung hat ihren eigenen. Unter der Grenze und ohne Grenze (Build-Dienst) `null`.
+ */
+function pruefzeitMeldung(cmd, dauerMs, anlass, env = umgebungsVariablen()) {
+  const grenzeMs = obergrenzeMs(anlass, env);
+  if (!Number.isFinite(grenzeMs) || dauerMs <= grenzeMs) return null;
+  const einstellung = KLASSEN_GRENZEN.get(ANLASS_KLASSEN.get(anlass))?.einstellung ?? GRENZE_ARBEIT.einstellung;
+  return { regel: "pruefzeit", gegenstand: cmd, text: t("meldungPruefzeit", { dauer: sekunden(dauerMs), grenze: sekunden(grenzeMs), einstellung }) };
 }
 
 /** Die Frist zwischen SIGTERM und SIGKILL beim Abbruch (Issue #1077). */
@@ -4239,12 +4303,14 @@ export function obergrenzeZusatz(dauerMs, grenzeMs = PRUEFDAUER_OBERGRENZE_MS) {
 }
 
 /**
- * Der Vermerk einer abgebrochenen, haengenden Pruefung (Issue #1077). Hat die Obergrenze
- * abgebrochen, nennt er sie als Grund und die Einstellung der Art von `anlass` (Issue #2388).
- * Nach Stille sagt er, dass die Pruefung Fortschritt ausgeben muss (Issue #2390).
+ * Der Vermerk einer abgebrochenen, haengenden Pruefung (Issue #1077). Hat die Restzeit des
+ * Integrationslaufs abgebrochen (`obergrenze`), nennt er sie als Grund und die Einstellung der Art
+ * von `anlass` (Issue #2388). Nach Stille sagt er, dass die Pruefung Fortschritt ausgeben muss, und
+ * nennt `checkLimits.silenceMin` (Issue #2390, #2885); die Gesamtdauer im Build-Dienst
+ * (`builddienst`) nennt nur die Grenze.
  */
-export function haengendText(grenzeMs, grund = "historie", anlass = "") {
-  if (grund === "stille") return t("haengendStille", { grenze: sekunden(grenzeMs), einstellung: STILLE_EINSTELLUNG });
+export function haengendText(grenzeMs, grund = "builddienst", anlass = "") {
+  if (grund === "stille") return t("haengendStille", { grenze: sekunden(grenzeMs) });
   if (grund !== "obergrenze") return t("haengend", { grenze: sekunden(grenzeMs) });
   const einstellung = KLASSEN_GRENZEN.get(ANLASS_KLASSEN.get(anlass))?.einstellung ?? GRENZE_ARBEIT.einstellung;
   return t("haengendObergrenze", { grenze: sekunden(grenzeMs), einstellung });
@@ -4565,8 +4631,8 @@ export function hashesGleich(a, b) {
 function frueheresErgebnis(alt, auswahl, hashes, configHash) {
   if (!gleicheAuswahlBasis(alt, auswahl, configHash)) return null;
   if (!alt.laufen.every((e) => e?.ergebnis === "gruen")) return null;
-  // Ein haltender Mutationstest, der anhielt, ist ein rotes Ergebnis (Issue #2108).
-  if (mutationHaeltAn(alt.mutation)) return null;
+  // Ein haltender Mutationstest ohne auswertbaren Wert ist ein rotes Ergebnis (Issue #2108).
+  if (mutationOhneUrteil(alt.mutation)) return null;
   if (!listenGleich(alt.geaendert, auswahl.geaendert)) return null;
   if (!hashesGleich(alt.hashes, hashes)) return null;
   return alt;
@@ -4594,6 +4660,9 @@ function gleicheAuswahlBasis(alt, auswahl, configHash) {
   // umgekehrt liesse der volle Lauf die verschobenen Pruefungen fuer immer aus. `?? false`
   // liest eine Zusammenfassung aus einer Fassung vor diesem Feld als vollen Lauf.
   if ((alt.abschluss ?? false) !== (auswahl.abschluss ?? false)) return false;
+  // Ebenso der Einzelnachweis (Issue #2699): Er faehrt eine einzige Pruefung, und ein voller
+  // Lauf duerfte sein Ergebnis nie uebernehmen — und umgekehrt.
+  if ((alt.nurBefehl ?? null) !== (auswahl.nurBefehl ?? null)) return false;
   // Ebenso der Integrationslauf (Issue #1982): Er traegt intern die Stufe `push`, laesst deren
   // Pruefungen aber aus — ein Push-Lauf duerfte sein Ergebnis nie uebernehmen.
   if (Boolean(alt.integration) !== Boolean(auswahl.integration)) return false;
@@ -4685,6 +4754,10 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
   const formatFix = frueher.formatFix && typeof frueher.formatFix === "object" ? frueher.formatFix : null;
   // Der Mutationstest gehoert zum gemessenen Stand (Issue #1673): uebernommen, nicht neu gefahren.
   const mutation = mutationFeld(frueher);
+  // Die Eintraege des gemessenen Stands gehen mit (Issue #2883); die der Budget-Zahlen haengen an
+  // der Config ausserhalb des Fingerabdrucks und werden neu erhoben.
+  const uebernommeneMeldungen = Array.isArray(frueher.meldungen) ? frueher.meldungen.filter((m) => !istBudgetMeldung(m)) : [];
+  const meldungen = meldungenZusammen(budgetMeldungen(), uebernommeneMeldungen);
   const zeilen = [
     ...(frueher.teillauf === true ? [t("teillauf")] : []),
     ...formatFixZeilen(formatFix),
@@ -4720,6 +4793,7 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
     ...(formatFix ? { formatFix } : {}),
     // `undefined` faellt beim Schreiben weg: ohne Mutationstest kein Feld.
     mutation,
+    meldungen,
     uebernommen: original,
     hinweise: hinweiseVon(frueher.laufen),
     berichtszeilen: zeilen,
@@ -4735,6 +4809,7 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
   aufStdout(`${t("standUnveraendert", { zeitpunkt: original, marke: UEBERNAHME_MARKE, befund })}\n`);
   bereichsabgleichMelden(frueher.bereichsabgleich);
   berichtsblockSchreiben(zeilen, wartezeitZeile(wartezeitMs, wartezeitKarte));
+  meldungenAusgeben(meldungen);
   aufStdout(`\n${t("zusammenfassung", { pfad })}\n`);
   return ungruen === null ? 0 : 1;
 }
@@ -4770,15 +4845,18 @@ function bewerten(eintrag, gruen, ausgabe, schreibe = (text) => aufStdout(text),
   const bestanden = gruen && merkmal === null;
   if (!eintrag.guete) return { bestanden, guete: null };
 
-  // Die Guetemessung faerbt ihr eigenes Kommando: Ein Anteil unter der Marke oder
-  // ein nicht auswertbares Ergebnis ist derselbe rote Lauf wie jeder rote
-  // Pflichtcheck — kein eigener Stop-Punkt (Issue #763).
+  // Ein nicht auswertbares Ergebnis faerbt das Kommando rot wie jeder rote Pflichtcheck
+  // (Issue #763): Ohne Anteil gibt es keine Messung, die bestanden haben koennte. Ein
+  // gemessener Anteil unter der Marke ist dagegen eine Grenze der Gruppe 2 (Issue #2883,
+  // Plan #2858, E11): Er meldet in jeder Strenge, und das Kommando bleibt gruen.
   const grund = merkmal === null
     ? t("gueteKommandoRot")
     : t("gueteMerkmal", { merkmal });
   const guete = gueteErgebnis(eintrag, bestanden, ausgabe, grund);
   schreibe(`${gueteZeile(guete)}\n`);
-  return { bestanden: bestanden && guete.erfuellt, guete };
+  const gemessen = guete.anteil !== null;
+  const meldung = gemessen && !guete.erfuellt ? markenMeldung("guetemarke", eintrag.cmd, guete.anteil, guete.marke) : null;
+  return { bestanden: bestanden && gemessen, guete, meldung };
 }
 
 /**
@@ -4802,6 +4880,76 @@ function hinweisBewerten(eintrag, ausgabe, code, schreibe) {
     schreibe(`${zeile}\n`);
   }
   return { bestanden: true, guete: null };
+}
+
+/**
+ * Die Zeilen `Meldung: <regel> | <gegenstand> — <text>` am Zeilenanfang einer Ausgabe als
+ * Eintraege `{ regel, gegenstand, text }` (Issue #2883, Plan #2858, E4). Sie aendern am Urteil
+ * ueber das Kommando nichts: gruen bleibt gruen, rot bleibt rot.
+ */
+function meldungenAus(ausgabe) {
+  return String(ausgabe ?? "")
+    .split("\n")
+    .map((zeile) => MELDUNG_ZEILE.exec(zeile.replace(/\r$/, "")))
+    .filter((treffer) => treffer !== null)
+    .map(([, regel, gegenstand, text]) => ({ regel: regel.trim(), gegenstand: gegenstand.trim(), text: text.trim() }));
+}
+
+/** Der Eintrag fuer eine verfehlte Marke (Issue #2883, E11): Wert, Marke und die zwei Wege. */
+function markenMeldung(regel, gegenstand, anteil, marke) {
+  return { regel, gegenstand, text: t("meldungMarke", { anteil, marke }) };
+}
+
+/** Die Grenzen aus `checkLimits` mit ihrer Vorgabe, deren Zahl `budgetMeldungen` prueft. */
+const BUDGET_GRENZEN = [
+  GRENZE_ARBEIT,
+  GRENZE_VEROEFFENTLICHEN,
+  { feld: "stilleMin", einstellung: "checkLimits.silenceMin", vorgabeMs: HAENGEN_STILLE_VORGABE_MS },
+];
+
+/**
+ * Je ungueltiger Zahl in `checkLimits` ein Eintrag (Issue #2883, Plan #2858, E21): Gilt an ihrer
+ * Stelle die Vorgabe — das tut `einstellungMs` schon —, erfaehrt der Mensch davon, statt dass
+ * die Vorgabe still wirkt. Ein fehlender Wert ist keine ungueltige Zahl.
+ */
+function budgetMeldungen(config = ladeConfig({ ohneDateiLeer: true })) {
+  const grenzen = config?.pruefGrenzen;
+  if (grenzen === null || typeof grenzen !== "object") return [];
+  return BUDGET_GRENZEN
+    .filter((g) => grenzen[g.feld] !== undefined && !(Number.isFinite(grenzen[g.feld]) && grenzen[g.feld] > 0))
+    .map((g) => ({
+      regel: "budget",
+      gegenstand: g.einstellung,
+      text: t("meldungBudget", { wert: JSON.stringify(grenzen[g.feld]), vorgabe: g.vorgabeMs / 60_000 }),
+    }));
+}
+
+/** Ob ein Eintrag aus `budgetMeldungen` stammt — er wird je Lauf neu erhoben, nie uebernommen. */
+function istBudgetMeldung(meldung) {
+  return meldung.regel === "budget" && BUDGET_GRENZEN.some((g) => g.einstellung === meldung.gegenstand);
+}
+
+/**
+ * Der Eintrag eines Mutationstests unter der Marke (Issue #2883, Plan #2858, E11): nur, wo die
+ * Strenge frueher anhielt (`mutation halt`); sonst bleibt es beim Bericht in seiner Zeile.
+ * Gegenstand ist das Kommando aus der Config, nicht die Zeile mit eingesetzten Dateien — so
+ * bleibt der Schluessel ueber Laeufe derselbe.
+ */
+function mutationMeldungen(mutation) {
+  if (mutation?.haelt !== true || typeof mutation.anteil !== "number" || mutation.erfuellt !== false) return [];
+  return [markenMeldung("mutationsmarke", configKommando("mutationCommand") ?? mutation.cmd, mutation.anteil, mutation.marke)];
+}
+
+/** Die Eintraege eines Laufs, je Schluessel `<regel> | <gegenstand>` einmal, der letzte gilt. */
+function meldungenZusammen(...listen) {
+  const nachSchluessel = new Map();
+  for (const meldung of listen.flat()) nachSchluessel.set(`${meldung.regel} | ${meldung.gegenstand}`, meldung);
+  return [...nachSchluessel.values()];
+}
+
+/** Die Zeilen `Meldung: …` am Ende eines Laufs (E4): interaktiv entsteht daraus keine Karte. */
+function meldungenAusgeben(meldungen) {
+  for (const m of meldungen) aufStdout(`Meldung: ${m.regel} | ${m.gegenstand} — ${m.text}\n`);
 }
 
 /** Die Hinweise eines Laufs je Kommando fuer die Zusammenfassung (Issue #1155). */
@@ -5329,11 +5477,6 @@ async function ausfuehren(args) {
  */
 async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHash, startNs, vorige, rote = null, bereichsabgleich = null, platz = null, plaetze = null }) {
   const grenzeMs = pruefdauerObergrenzeMs();
-  // Einmal je Lauf gelesen (Issue #1077): Die Abbruchgrenze jedes Kommandos folgt
-  // seiner Historie, und die Zeilen dieses Laufs sollen sie nicht mehr verschieben.
-  const historie = ausfuehrungenLesen();
-  // Die Dateiliste fuer die Dateizahl der Haengegrenze, einmal je Lauf (Issue #2216).
-  const baum = einmal(baumDateien);
 
   // Woher die Zeilen dieses Laufs im Protokoll stammen (Issue #948). Einmal gebildet und
   // an jede Zeile gegeben, damit alle Zeilen EINES `run`-Aufrufs dieselbe Laufkennung
@@ -5412,6 +5555,9 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   let mutationEntfallen = false;
   // Nur der erste Durchgang wiederholt; der nach dem Fix laeuft genau einmal (E1).
   let wiederholen = auswahl.wiederholen === true;
+  // Die Eintraege des Laufs (Issue #2883, E4): Budget-Zahlen, Ausgaben, Marken.
+  const budget = budgetMeldungen();
+  const meldungenVon = (stand) => meldungenZusammen(budget, stand.meldungen ?? [], mutationMeldungen(mutation));
   const zeilenVon = (stand) => [
     ...(stand.teillauf ? [t("teillauf")] : []),
     ...formatFixZeilen(formatFix),
@@ -5427,6 +5573,7 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     ...(formatFix ? { formatFix } : {}),
     mutation,
     hinweise: hinweiseVon(stand.laufen),
+    meldungen: meldungenVon(stand),
     berichtszeilen: zeilenVon(stand),
     ...wartezeit,
     ...pruefplatzFelderVon(plaetze, platz),
@@ -5448,6 +5595,7 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     const stand = {
       laufen: auswahl.laufen.map((e) => ({ ...e, ergebnis: "nicht gestartet", dauerMs: null })),
       rot: false, guete: null, verursacher: null, teillauf: nur !== null, obergrenze: false,
+      meldungen: [],
     };
     const restzeit = () => (integrationsEnde === null ? Infinity : integrationsEnde - Date.now());
     // Vor jedem Start: Nach einem Rot oder an der Obergrenze beginnt keine weitere Pruefung.
@@ -5469,16 +5617,11 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       delete eintrag.haengend;
       delete eintrag.fehlermerkmal;
       const start = process.hrtime.bigint();
-      const laufDauern = stand.laufen.filter((e) => e.ergebnis === "gruen").map((e) => e.dauerMs);
-      // Eine Mutationspruefung bewacht lokal allein die Stille (Issue #2390, Plan #2386, E6); die
-      // Restzeit des Integrationslaufs gilt auch fuer sie. Im Build-Dienst gibt es keine Stille,
-      // dort misst sie wie jede andere Pruefung.
-      const stilleMs = eintrag.stille ? stilleGrenzeMs(env) : Infinity;
-      const nachDauer = !Number.isFinite(stilleMs);
-      const historieMs = nachDauer
-        ? haengeGrenzeMs(eintrag.cmd, historie, env, laufDauern, herkunft.anlass, dateizahl(befehlszeile(eintrag), baum()), baum())
-        : Infinity;
-      const eigeneMs = nachDauer ? Math.min(historieMs, obergrenzeMs(herkunft.anlass, env)) : Infinity;
+      // Jede Pruefung bewacht lokal allein die Stille (Issue #2885, Plan #2858, E5; zuerst die
+      // Mutationspruefung, Issue #2390); die Restzeit des Integrationslaufs gilt auch fuer sie. Im
+      // Build-Dienst gibt es keine Stille, dort gilt die Gesamtdauer der Vorgabe (Issue #1828).
+      const stilleMs = stilleGrenzeMs(env);
+      const eigeneMs = builddienstGrenzeMs(env);
       const restMs = Math.max(1, restzeit());
       const haengeMs = Math.min(eigeneMs, restMs);
       // Ein Teilaufruf faehrt seine Teilzeile; Grenze und Protokoll bleiben bei `cmd` (Issue #1980).
@@ -5490,8 +5633,8 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       if (haengend && !still && restMs < eigeneMs) stand.obergrenze = true;
       const dauerMs = Math.round(Number(process.hrtime.bigint() - start) / 1e6);
       // Das Feld fehlt ohne Abbruch (Issue #1077) — wie `ueberObergrenzeMs`.
-      // Unter der Historie liegt nur eine Obergrenze: die der Pruefung oder die Restzeit des Integrationslaufs.
-      let grund = haengeMs < historieMs ? "obergrenze" : "historie";
+      // Unter der Gesamtdauer des Build-Dienstes liegt nur die Restzeit des Integrationslaufs.
+      let grund = haengeMs < eigeneMs ? "obergrenze" : "builddienst";
       if (still) grund = "stille";
       const abbruchMs = still ? stilleMs : haengeMs;
       if (haengend) eintrag.haengend = { grenzeMs: abbruchMs, grund };
@@ -5500,6 +5643,9 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       if (haengend) schreibe(haengeText);
       const bewertung = bewerten(eintrag, gruen, ausgabe, schreibe, code);
       stand.guete = bewertung.guete ?? stand.guete;
+      stand.meldungen.push(...meldungenAus(ausgabe), ...(bewertung.meldung ? [bewertung.meldung] : []));
+      const pruefzeit = haengend ? null : pruefzeitMeldung(eintrag.cmd, dauerMs, herkunft.anlass, env);
+      if (pruefzeit) stand.meldungen.push(pruefzeit);
       return { bestanden: bewertung.bestanden, dauerMs, ausgabe, abgelegt: ausgabe + haengeText };
     };
 
@@ -5663,8 +5809,12 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   // `zeitpunkt` — sonst wiese das Gate den Commit wegen der geaenderten Blobs ab. Die
   // Laufkennung (`herkunft.lauf`) bleibt die des Aufrufs: Im Ausfuehrungsprotokoll und in
   // der Wartezeit ist es ein Lauf. Der Fix selbst ist keine Pruefung und bekommt keine Zeile.
+  //
+  // Beim Einzelnachweis (`--only`, Issue #2815) nicht: Er traegt die Paketstufe, misst aber den
+  // Stand eines Reparaturcommits, den der Reparatur-Kreislauf schon bestimmt hat. Was der Fix
+  // schriebe, landete in keinem Commit, und der Nachweis bestaetigte einen anderen Stand.
   const fixCmd = formatFixKommando();
-  if (stand.rot && auswahl.stufe === STUFEN[0] && fixCmd !== null) {
+  if (stand.rot && auswahl.stufe === STUFEN[0] && auswahl.nurBefehl === undefined && fixCmd !== null) {
     aufStdout(`\n${t("formatFixStart", { cmd: fixCmd })}\n\n$ ${fixCmd}\n`);
     const fix = await kommandoAusfuehren(fixCmd, env);
     aufStdout(fix.ausgabe);
@@ -5726,10 +5876,12 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   festgefahrenMelden(stand.laufen, festgefahrenNach(festgefahrenBasis, stand.laufen));
   bereichsabgleichMelden(bereichsabgleich);
   berichtsblockSchreiben([...(plaetze?.pruefplatzZeilen(platz) ?? []), ...zeilenVon(stand)], wartezeitZeile(wartezeitMs, wartezeitKarte));
+  meldungenAusgeben(meldungenVon(stand));
   aufStdout(`\n${t("zusammenfassung", { pfad })}\n`);
-  // Ein haltender Mutationstest unter der Marke oder ohne auswertbaren Wert macht den Lauf rot
-  // (Issue #2108, Plan #2102, A6), ohne Eintrag in `laufen`: Er bleibt kein buildChecks-Eintrag.
-  return stand.rot || mutationHaeltAn(mutation) ? 1 : 0;
+  // Ein haltender Mutationstest ohne auswertbaren Wert macht den Lauf rot (Issue #2108, Plan
+  // #2102, A6), ohne Eintrag in `laufen`: Er bleibt kein buildChecks-Eintrag. Unter der Marke
+  // meldet er nur (Issue #2883, Plan #2858, E11).
+  return stand.rot || mutationOhneUrteil(mutation) ? 1 : 0;
 }
 
 /** Die Werte von `ausgang` in `laufen[]` (Issue #2133), fest wie `ergebnis` und ohne Uebersetzung. */
@@ -6046,8 +6198,12 @@ function mutationHaltMarke(auswahl) {
   return auswahl.strenge?.mutation === "halt" ? mutationMarke() : null;
 }
 
-/** Ob ein gefahrener Mutationstest den Lauf anhaelt: haltend und rot (Issue #2108). */
-function mutationHaeltAn(mutation) {
+/**
+ * Ob ein gefahrener Mutationstest den Lauf rot macht: haltend und rot (Issue #2108). Rot ist er
+ * dort nur noch ohne auswertbaren Wert — ein Ausfall ohne Urteil wie bei der Guetemessung; ein
+ * gemessener Anteil unter der Marke meldet (Issue #2883, Plan #2858, E11).
+ */
+function mutationOhneUrteil(mutation) {
   return mutation?.haelt === true && mutation.ergebnis === "rot";
 }
 
@@ -6059,8 +6215,9 @@ function mutationHaeltAn(mutation) {
  * Mit Marke (`guete`, Issue #2108, Plan #2102, A6) wertet `gueteAuswerten` seine Ausgabe aus,
  * dieselbe Wertung wie bei der Guetemessung, und das Feld traegt `anteil`, `marke`, `erfuellt`
  * und `grund`. Endet er mit Exit ungleich 0 oder abgebrochen, wird nichts ausgewertet — ein
- * Ausfall, wie bei `gueteErgebnis`. Haelt er an (`haelt`), ist er unter der Marke und beim
- * Ausfall rot und traegt `haelt: true`; sonst bleibt `ergebnis` beim Rueckgabewert. Jede nicht
+ * Ausfall, wie bei `gueteErgebnis`. Haelt er an (`haelt`), ist er beim Ausfall rot und traegt
+ * `haelt: true`; unter der Marke meldet er nur (Issue #2883). Sonst bleibt `ergebnis` beim
+ * Rueckgabewert. Jede nicht
  * gruene Ausgabe geht ueber `ablegen` in die Ablage, ihr Pfad steht im Feld `protokoll` (E10).
  */
 async function mutationFahren(cmd, env, { guete = null, haelt = false, ablegen } = {}) {
@@ -6068,7 +6225,7 @@ async function mutationFahren(cmd, env, { guete = null, haelt = false, ablegen }
   aufStdout(`\n$ ${cmd} — ${start}\n`);
   const beginn = process.hrtime.bigint();
   const stilleMs = stilleGrenzeMs(env);
-  const grenzeMs = imBuildDienst(env) ? positiveZahl(env, HAENGEN_VORGABE_ENV, HAENGEN_VORGABE_BUILDDIENST_MS) : Infinity;
+  const grenzeMs = builddienstGrenzeMs(env);
   const lauf = await kommandoAusfuehren(cmd, env, { grenzeMs, stilleMs, fristMs: haengenFristMs(env) });
   const dauerMs = Math.round(Number(process.hrtime.bigint() - beginn) / 1e6);
   let ausgabe = lauf.ausgabe;
@@ -6090,7 +6247,8 @@ function mutationGueteSetzen(mutation, lauf, guete, haelt) {
   Object.assign(mutation, { anteil: auswertung.anteil, marke: guete.marke, erfuellt: auswertung.erfuellt, grund: auswertung.grund });
   if (haelt) {
     mutation.haelt = true;
-    if (!auswertung.erfuellt) mutation.ergebnis = "rot";
+    // Unter der Marke meldet er nur (Issue #2883, E11); rot bleibt allein der Ausfall.
+    if (auswertung.anteil === null) mutation.ergebnis = "rot";
   }
 }
 
@@ -6121,7 +6279,8 @@ function mutationZeilen(mutation, entfallen) {
   if (mutation.anteil === null) wert = t("mutationOhneWert", { grund: mutation.grund, marke: mutation.marke });
   else wert = t(haelt && !mutation.erfuellt ? "mutationWertUnter" : "mutationWert", { anteil: mutation.anteil, marke: mutation.marke });
   let folge = t("mutationFolgeBericht");
-  if (haelt) folge = t(mutation.erfuellt ? "mutationFolgeGenuegt" : "mutationFolgeHalt");
+  if (haelt && mutation.erfuellt) folge = t("mutationFolgeGenuegt");
+  else if (haelt) folge = t(mutation.anteil === null ? "mutationFolgeHalt" : "mutationFolgeGemeldet");
   return [t("mutationZeileWert", { ...felder, wert, folge })];
 }
 
@@ -6211,6 +6370,7 @@ function pruefeKombinationen(args) {
   pruefeHotfix(args);
   pruefeNachholen(args);
   pruefeReleaseOnly(args);
+  pruefeNurBefehl(args);
   if (args.abschluss !== true) return;
   if (args.stufe === "push" || args.stufe === "merge") {
     fail(t("abschlussMitStufe", { stufe: args.stufe, paket: configWert("buildChecks[].stufe", STUFEN[0]) }));
@@ -6231,6 +6391,20 @@ function pruefeIntegration(args) {
   if (args.since !== undefined) fail(t("integrationMitSince"));
   for (const [feld, schalter] of [["stufe", "--stage"], ["bereich", "--area"], ["abschluss", "--finish"]]) {
     if (args[feld] !== undefined) fail(t("integrationMitEingrenzung", { schalter }));
+  }
+}
+
+/**
+ * Was `--only` verlangt (Issue #2699, Plan #2642, E11): einen Befehl, und keine andere
+ * Eingrenzung — der Einzelnachweis faehrt genau eine Pruefung, gleich welcher Stufe und welcher
+ * Bereiche. Ein fehlender Wert und ein Wert, der selbst eine Option ist, brechen ab: Sonst liefe
+ * still nichts oder das Falsche.
+ */
+function pruefeNurBefehl(args) {
+  if (args.nurBefehl === undefined) return;
+  if (args.nurBefehl === "" || args.nurBefehl.startsWith("--")) fail(t("nurBefehlOhneWert"));
+  for (const [feld, schalter] of [["stufe", "--stage"], ["bereich", "--area"], ["abschluss", "--finish"], ["hotfix", "--hotfix"], ["nachholen", "--catch-up"], ["integration", "--integration"], ["releaseOnly", "--release-only"], ["teil", "--part"]]) {
+    if (args[feld] !== undefined) fail(t("nurBefehlMitEingrenzung", { schalter }));
   }
 }
 
@@ -6344,12 +6518,15 @@ function teilLesen(wert) {
  *     Beleg selbst.
  *   - `--in`: das Arbeitsverzeichnis des Laufs (Issue #1372). Ein fehlender oder ungueltiger
  *     Wert bricht ab: Der Lauf maesse sonst still den falschen Baum.
+ *   - `--only`: der Befehl des Einzelnachweises (Issue #2699), geprueft in `pruefeNurBefehl`
+ *     und gegen `buildChecks` in `auswahlPlanen`.
  */
 const WERT_OPTIONEN = Object.freeze({
   "--summary-file": "dauerTabelle",
   "--coverage-dir": "abdeckung",
   "--release-stage": "releaseStufe",
   "--in": "in",
+  "--only": "nurBefehl",
 });
 
 function parseArgs(rest) {

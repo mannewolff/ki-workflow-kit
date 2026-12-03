@@ -5,7 +5,7 @@
 Whatever is not marked as Pro belongs to Community.
 
 ## Review of requirement and plan
-<!-- de: 1bc01388ffad -->
+<!-- de: 13c5fb80b054 -->
 
 <!-- rule: R-reviewed-documents -->
 
@@ -15,6 +15,10 @@ What gets checked are the requirement and the plan document: `/issue-review` has
 
 **The call is always the same: `/issue-review #N`.** Which stage applies — requirement, plan document or work package — the skill reads from the title prefix; there is deliberately no command of its own per stage. That applies interactively just as unattended: a plan document can be checked interactively at any time. The marker the check leaves behind is a trace and not a release. Besides, the check sets the label `review:done` as a visible trace on the board; it has to be created once per board (GitHub and GitLab as a repo label, kanban-kit via `POST /api/boards/{boardId}/labels`).
 The label remains a trace of the check and does not release the content; the chain does require this trace as a precondition, though — a marked card without `review:done` is skipped even if it carries the chain label; that applies to the requirement as well as to the plan document. Alongside it, the label `kit:clarified` shows on the board that no question to the PO is open on a business requirement; `/issue-review` and `/groom` set it as soon as the first line under `## Offene Fragen an den PO` begins with `Keine`. It is a help, not a criterion: the chain keeps checking the note, not the label. Only the human removes it. A business requirement can also wait for an external event, say until a tariff can be chosen. What counts is the line `Waiting for event: <reason>` in the section `## Goal`; the label `kit:on-hold` shows the waiting on the board and is a help, not a criterion. `node .claude/kit/board.mjs issue hold <N> --reason "<reason>"` sets line and label, `issue hold <N> --lift` removes both. Only the human lifts it, the kit never does. As long as the line stands, the chain skips the requirement and every plan for it and names the reason in the report; `kit:night` stays on the card and applies again after lifting. Waiting is not an open question: no answer is missing, an event is. `kit:clarify` and `## Open questions for the PO` stay separate from it, `--lift` touches neither of them. The check run keeps running, and lifting needs no new check.
+
+<!-- rule: R-review-resume -->
+
+**A round left lying is incorporated, not checked again.** A round is left lying if the latest `## <stage>-Review, Runde <n>` carries at least one reviewer block and no incorporation of the same round follows it, not even as a halt. Only a review comment that `issue comment` wrote and recorded as proof in the main copy can count; the kit does not resume a foreign one, one changed afterwards or a further copy of a genuine one, and the review runs as usual. Then `/issue-review` starts no reviewers but incorporates this round, interactively as well as unattended. If the body already carries the marker of the stage from the date of the round on, it only writes the incorporation comment, the booking and `review:done` afterwards; if the body was changed without a marker, it checks again. If a triggered check ends with a round left lying, the pacer books no failure once, and the next pass incorporates; if this attempt fails too, the failure counts.
 
 ---
 

@@ -41,7 +41,7 @@ Jede Unklarheit, die beim Schreiben des Pakets auftaucht und nicht in der Stopp-
 Entscheidung: <Frage>. Gewählt: <Weg>. Verworfen: <Alternative>. Grund: <ein Satz>. Rückbau: <trivial | eine Datei | Migration>.
 ```
 
-Eine Frage aus der Stopp-Klasse stellt er dem Menschen — genau eine je Halt —, bevor etwas entsteht. Stopp-Klasse und Format stehen nur dort; der Skill wiederholt sie nicht.
+Eine Frage aus der Stopp-Klasse — Datenverlust oder Sicherheit — stellt er dem Menschen, genau eine je Halt, bevor etwas entsteht. Was früher eine Stopp-Frage war (Vertrag nach außen, Widerspruch im Fachplan, Änderung am Prozess, Abweichung von Vorlage oder Ziel), entscheidet er selbst; die `Entscheidung:`-Zeile endet dann mit `Gemeldet: <frühere Klasse>` (Regel `R-decision-format`). Bei einem Vertrag mit dem anderen Projekt entscheidet er nur die eigene Seite. Eine Änderung an Prüfungen oder Prozess, die die Strenge absenkt, bleibt eine Stopp-Frage. Stopp-Klasse und Format stehen nur dort; der Skill wiederholt sie nicht.
 
 ### 3. Den Body schreiben
 

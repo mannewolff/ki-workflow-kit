@@ -56,6 +56,9 @@ export const TEXTE = Object.freeze({
     schutzLocal: "Bei codeHost local gibt es keinen Code-Host, der einen Push abweisen koennte: "
       + "Haupt- und Veroeffentlichungszweig bleiben ungeschuetzt.",
     issueDateiFehlt: "Issue {id} nicht gefunden: {pfad}",
+    issueKennungUngueltig: "Issue-Kennung {id} ist kein Dateiname im Kartenordner",
+    issueDateiLink: "Kartendatei {pfad} ist keine gewoehnliche Datei (etwa ein symbolischer Link) — nicht gelesen und nicht geschrieben",
+    kartenordnerLink: "Kartenordner {pfad} ist ein symbolischer Link — keine Karte gelesen oder geschrieben",
     kommentarFehlt: "Kommentar {kommentar} an Issue {id} nicht gefunden.",
     kommentarOhneLaufzeile: "Kommentar {kommentar} an Issue {id} traegt nicht die Zeile '{zeile}' — kein Ersetzen.",
     bodyMitKommentarkopf: "Der neue Body von Issue {id} enthaelt einen Kommentarkopf ('---' und '**Kommentar** (…)'). Im lokalen Tracker beginnt dort ein Kommentar — Body nicht geschrieben, Kommentare per 'issue comment' anhaengen.",
@@ -65,6 +68,15 @@ export const TEXTE = Object.freeze({
     keinToken: "Kein Toolbox-Token gefunden. Drei Wege: TBX_TOKEN als Umgebungsvariable setzen, "
       + "toolbox.tokenFile in workflow.config.json auf eine Token-Datei zeigen lassen, "
       + "oder Token in der Web-UI erzeugen und 'tbx auth login' ausfuehren.",
+    loginOhneHost: "{quelle} gilt fuer keinen bestaetigten Host ({datei} ohne host) — das Token geht nicht an {ziel}. "
+      + "Bestaetigt wird ein Host nur ausserhalb des Projekts: 'tbx auth login' fuer diesen Host ausfuehren oder ihn als host in {datei} eintragen.",
+    loginAndererHost: "{quelle} gilt fuer {gespeichert}, toolbox.host in workflow.config.json nennt {ziel} — "
+      + "das Token geht nicht an einen anderen Host. Bestaetigt wird ein Host nur ausserhalb des Projekts: "
+      + "'tbx auth login' fuer diesen Host ausfuehren oder ihn als host in {datei} eintragen.",
+    quelleLogin: "Der globale tbx-Login",
+    quelleUmgebung: "TBX_TOKEN",
+    quelleDatei: "Das Token aus toolbox.tokenFile",
+    quelleApp: "Der Zugang der App (KIT_APP_TOKEN)",
     createAntwortUnerwartet: "Unerwartete Create-Response der Kanban-API (weder 'number' noch 'id'): {antwort}",
     keinHost: "Kein Toolbox-Host gefunden. toolbox.host in workflow.config.json setzen oder 'tbx auth login' ausfuehren.",
     tokenUngueltig: "Token ungueltig oder widerrufen. Bitte 'tbx auth login' erneut ausfuehren.",
@@ -130,6 +142,9 @@ export const TEXTE = Object.freeze({
     schutzLocal: "With codeHost local there is no code host that could reject a push: "
       + "the main and release branches stay unprotected.",
     issueDateiFehlt: "Issue {id} not found: {pfad}",
+    issueKennungUngueltig: "Issue id {id} is not a file name in the issues folder",
+    issueDateiLink: "Issue file {pfad} is not a regular file (for example a symbolic link) — neither read nor written",
+    kartenordnerLink: "Issues folder {pfad} is a symbolic link — no issue read or written",
     kommentarFehlt: "Comment {kommentar} on issue {id} not found.",
     kommentarOhneLaufzeile: "Comment {kommentar} on issue {id} does not carry the line '{zeile}' — not replaced.",
     bodyMitKommentarkopf: "The new body of issue {id} contains a comment header ('---' and '**Kommentar** (…)'). In the local tracker a comment starts there — body not written, add comments with 'issue comment'.",
@@ -139,6 +154,15 @@ export const TEXTE = Object.freeze({
     keinToken: "No Toolbox token found. Three ways: set TBX_TOKEN as an environment variable, "
       + "point toolbox.tokenFile in workflow.config.json to a token file, "
       + "or create a token in the web UI and run 'tbx auth login'.",
+    loginOhneHost: "{quelle} is valid for no confirmed host ({datei} without host) — the token is not sent to {ziel}. "
+      + "A host is confirmed only outside the project: run 'tbx auth login' for this host or enter it as host in {datei}.",
+    loginAndererHost: "{quelle} is valid for {gespeichert}, toolbox.host in workflow.config.json names {ziel} — "
+      + "the token is not sent to another host. A host is confirmed only outside the project: "
+      + "run 'tbx auth login' for this host or enter it as host in {datei}.",
+    quelleLogin: "The global tbx login",
+    quelleUmgebung: "TBX_TOKEN",
+    quelleDatei: "The token from toolbox.tokenFile",
+    quelleApp: "The app's access (KIT_APP_TOKEN)",
     createAntwortUnerwartet: "Unexpected create response of the Kanban API (neither 'number' nor 'id'): {antwort}",
     keinHost: "No Toolbox host found. Set toolbox.host in workflow.config.json or run 'tbx auth login'.",
     tokenUngueltig: "Token invalid or revoked. Please run 'tbx auth login' again.",

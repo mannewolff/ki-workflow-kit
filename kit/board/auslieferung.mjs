@@ -272,6 +272,17 @@ async function buildNachtragen({ tracker, host, config, wurzel }) {
   return [...nichtGemeldet];
 }
 
+/**
+ * Die Freigabe aus `code delivery begin` (Issue #2843, Plan #2837 E3): `{ versuch, stage,
+ * freigegebenVon, zeitpunkt }` aus der Versuchsdatei in `wurzel`, oder `null`, wenn sie fehlt,
+ * unlesbar ist oder keine gueltige Kennung und Stufe traegt. `code-review-run` rechnet aus
+ * `zeitpunkt` die Frist des Code-Reviews in `push main`.
+ */
+export function versuchLesen(wurzel = process.cwd()) {
+  const gelesen = jsonLesen(join(wurzel, ...VERSUCH_DATEI));
+  return typeof gelesen?.versuch === "string" && STUFEN.includes(gelesen.stage) ? gelesen : null;
+}
+
 /** `code delivery begin`: Kennung, Stufe, Name und Zeitpunkt der Freigabe (E3, E4), danach der Nachtrag (E5). */
 export async function deliveryBegin({ stage, tracker, host, config, wurzel = process.cwd() }) {
   if (!STUFEN.includes(stage)) throw new BoardError(t("stufeUnbekannt", { wert: stage, erwartet: STUFEN.join(", ") }));
@@ -297,8 +308,7 @@ export async function deliveryBegin({ stage, tracker, host, config, wurzel = pro
 export async function deliveryEnd({ commit, base, way, outcome, model, buildResult, inPath, pr, tracker, host, config, wurzel = process.cwd() }) {
   eingabenPruefen({ way, outcome, buildResult });
   const versuchsPfad = join(wurzel, ...VERSUCH_DATEI);
-  const gelesen = jsonLesen(versuchsPfad);
-  const versuch = typeof gelesen?.versuch === "string" && STUFEN.includes(gelesen.stage) ? gelesen : null;
+  const versuch = versuchLesen(wurzel);
   const { stufe: ausgangStufe, wort: ausgangSache } = AUSGAENGE[outcome];
   const stufe = versuch?.stage ?? ausgangStufe;
   if (ausgangStufe !== stufe) throw new BoardError(t("ausgangPasstNicht", { wert: outcome, stufe }));

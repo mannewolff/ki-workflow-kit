@@ -37,24 +37,26 @@ Whatever is not marked as Pro belongs to Community.
 **Pro.** **Board dialog mode.** `/triage`, `/groom` and `/resolve-halt` know, besides the conversation in a session, a second mode, recognisable by `KIT_DIALOG=board`. Part 1 writes the list of points, posts the question as a comment and ends — the session does not wait for the answer. Part 2 reads the comment `## Answer`, writes answers, lane and note, and takes the chosen path as after the yes in the conversation; `/resolve-halt` writes the customer's decision via `app decide`. Only with `KIT_DIALOG=board` does the rejection reason "unattended" drop away for these commands; without the variable it stays. A session waiting for an answer could not be told apart from a failure by the runner; in board dialog none waits.
 
 ## Pacer in remote operation
-<!-- de: e54d4a6480fe -->
+<!-- de: 4f036c33a870 -->
 
 <!-- rule: R-remote-pacer -->
 
 **Pro.** **Three kinds of the pacer.** In the data centre the pacer triggers the work; nothing runs at the customer. Besides its previous cycle it knows three kinds:
 
-- `dialog` — a new idea without a question starts part 1 of triage; a new `## Answer` starts part 2 of triage or grooming; a reviewed requirement with open questions starts part 1 of grooming; a new turn in the `## Conversation` starts the conversation turn. It has its own short cycle (`pacer.dialogMinutes`, default 2), also runs next to a living run, starts at most one dialog session per project per pass and counts against `pacer.dailyCostUsd`.
+- `dialog` — a new idea without a question starts part 1 of triage; a new `## Answer` starts part 2 of triage or grooming; a reviewed requirement with open questions starts part 1 of grooming; a new turn in the `## Conversation` starts the conversation turn. It has its own short cycle (`pacer.dialogMinutes`, default 2), runs next to a living run like reviewing and planning, starts at most one dialog session per project per pass and counts against `pacer.dailyCostUsd`.
 - `umsetzen` (implement) — packages in Ready or a card with `kit:night` start the implementation run or the chain as before.
 - `veroeffentlichen` (publish) — an approval according to rule `R-remote-approval` is present and starts publishing the approved commit.
 
 `umsetzen` and `veroeffentlichen` exist only with `hosting.mode: "provider"`; outside remote operation the pacer stays as it is.
 
+**Next to a run of the human.** `umsetzen` and `veroeffentlichen` do not start while a run started by a human is alive; the pass then names the reason in the log and chooses among the remaining kinds instead of ending. Reviewing and planning (kinds `pruefen` and `kette`) run next to a run of the human and skip only the requirement that this run occupies.
+
 ## Approval on the board
-<!-- de: a9842f32a23b -->
+<!-- de: 5f38c9876b5b -->
 
 <!-- rule: R-remote-approval -->
 
-**Pro.** **One approval replaces steps 7 and 8.** In remote operation nobody types `push main` or `merge production`. Their place is taken by a single approval of the customer on the board: a comment `## Answer` to the question about publishing whose block `kit-antwort` names the approved commit in the field `commit`. It approves exactly this commit, for publishing (step 7) and delivery (step 8) in one go, and no further state. If the state that would go out differs from the approved commit, the approval is rejected: nothing is published, and for the newer commit a new question replaces the older one with the line `Replaces:`. The question about publishing names the commit of the preview and its address; until the preview exists, it names the commit that the check per card checked green. Every mandatory check, the security check and the code review apply unchanged (W3); the approval replaces the typed phrase, not the check. The GO and the other approvals are governed by rule `R-remote-approval-label`.
+**Pro.** **One approval replaces steps 7 and 8.** In remote operation nobody types `push main` or `merge production`. Their place is taken by a single approval of the customer on the board: a comment `## Answer` to the question about publishing whose block `kit-antwort` names the approved commit in the field `commit`. It approves exactly this commit, for publishing (step 7) and delivery (step 8) in one go, and no further state. If the state that would go out differs from the approved commit, the approval is rejected: nothing is published, and for the newer commit a new question replaces the older one with the line `Replaces:`. The question about publishing names the commit of the preview and its address; until the preview exists, it names the commit that the check per card checked green. Every mandatory check, the security check and the code review apply unchanged (W3); the approval replaces the typed phrase, not the check. Because nobody answers the question about the code review, `push main` ends here without a push when the code review is red or fails, and names the finding (rule `R-card-code-review`). The GO and the other approvals are governed by rule `R-remote-approval-label`.
 
 <!-- rule: R-remote-approval-label -->
 

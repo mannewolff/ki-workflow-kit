@@ -114,10 +114,17 @@ import {
 export { gitResteAusnahmen, gitRestePathspec };
 export { UMSETZUNG_LOCK, KIT_STAND_MARKIERUNG } from "../board/arbeitskopie.mjs";
 
+// Vorgabe und Modellliste kommen aus dem Katalog (Issue #2603, Plan #2593 E8): `night.modelle`
+// ist keine Einstellung mehr, sondern die Liste der Modelle, die das Kit ausliefert.
+import { MODELLE, MODELLVORGABE } from "../board/config-arten.mjs";
+import { LOCAL_OVERRIDE_ALLOWLIST, zerlegeAllowlist, setzePersoenlichesFeld } from "../board/grundlagen.mjs";
+
 // SYNC: Die Vorgaben stehen auch im Hilfetext von kit/night.mjs. Der Einstieg beantwortet
 // --help, bevor dieser Teil geladen ist, und kann sie darum nicht von hier holen;
 // test/night-grundlagen-argumente.test.mjs haelt die beiden Stellen gleich.
-export const DEFAULT_MODEL = "claude-opus-5";
+export const DEFAULT_MODEL = MODELLVORGABE;
+/** Die Modelle, die das Kit kennt; Quelle von `night.modelle` (E8). */
+export const KIT_MODELLE = MODELLE;
 export const DEFAULT_LABEL = "kit:nightrun";
 export const DEFAULT_MAX_SESSIONS = 10;
 // --max der Kette zaehlt Ketten (Plan #638, A13): dieselben drei wie fruehere
@@ -126,6 +133,7 @@ export const DEFAULT_MAX_KETTEN = 3;
 
 // Die Texte an den Menschen liegen unter kit/texte/night-grundlagen.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-grundlagen.mjs";
+import { nodeBinaer, nodePfadAnbinden } from "./node-pfad.mjs";
 
 export { TEXTE };
 
@@ -137,6 +145,10 @@ function t(schluessel, werte = {}) {
   if (namen) return namen.text(TEXTE, schluessel, werte);
   return TEXTE.de[schluessel].replaceAll(/\{([A-Za-z_]\w*)\}/g, (_, name) => String(werte[name]));
 }
+
+// Der Node-Pfad der Kindprozesse spricht mit den Texten und dem Protokoll dieses Moduls
+// (Issue #2818). `log` steht weiter unten und ist beim Aufruf laengst definiert.
+nodePfadAnbinden({ text: t, log: (zeile) => log(zeile) });
 
 // --- Textvergleich ---
 
@@ -174,6 +186,8 @@ export function vergleicheText(a, b) {
  * Stands braucht.
  */
 export function laufArt(args) {
+  // Der Veroeffentlichungslauf (Issue #2702, Plan #2642, E14).
+  if (args?.veroeffentlichung) return "veroeffentlichung";
   if (args?.kartenpruefung) return "card-check";
   if (args?.reparatur) return "reparatur";
   if (args?.pruefen) return "pruefung";
@@ -194,7 +208,7 @@ const anbindung = {
   pulsSchreiben: () => {},
   laufAbbrechen: (_grund, { exitCode = 1 } = {}) => process.exit(exitCode),
   anhaltenLaeuft: () => false,
-  zweiterVersuch: () => {},
+  zweiterVersuch: (grund) => ({ weiter: false, grund }),
   vermerkAnDieKarte: () => {},
   laufAnhalten: (text, klasse) => fail(text, klasse),
 };
@@ -254,8 +268,15 @@ const SCHALTER_FLAGS = {
   "--again": "nochmal",
   // Der Start aus den Git-Hooks prueft nur bei einem Commit mit Karte (Issue #2509, Plan #2503, E2).
   "--from-hook": "ausHook",
-  // Der Mensch bricht eine laufende Pruefung je Karte ab (Issue #2517, Plan #2503, E4, E9).
+  // Der Mensch bricht eine laufende Pruefung je Karte ab (Issue #2517, Plan #2503, E4, E9), mit
+  // --publish-run den Veroeffentlichungslauf (Issue #2702, Plan #2642, E13).
   "--abort": "abbrechen",
+  // Der Veroeffentlichungslauf und seine Gesten (Issue #2702, Plan #2642, E13): Auftrag anlegen,
+  // uebernehmen oder fortsetzen; --abort steht oben.
+  "--publish-run": "veroeffentlichung",
+  "--request": "auftrag",
+  "--merge-production": "mergeProduction",
+  "--resume": "fortsetzen",
   // Ein Durchgang des Taktgebers (Issue #2440, Plan #2427, A1).
   "--pacer": "taktgeber",
   // Die Dialog-Sitzung im Fernbetrieb, mit --pacer der Dialog-Durchgang (Issue #2529, Plan #2521 E5).
@@ -337,7 +358,7 @@ export function parseArgs(argv, env = process.env) {
   // max bleibt bewusst null: Der Default haengt am Modus, und der steht erst fest,
   // wenn alle Flags gelesen sind. Ein unbedingtes 10 hier machte einen modusabhaengigen
   // Wert von einem gesetzten ununterscheidbar (Issue #517). pruefeArgs loest ihn auf.
-  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, nochmal: false, ausHook: false, abbrechen: false, taktgeber: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null, maxTasks: null, taktgeberNochmal: null, dialog: false, dialogTeil: null,
+  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, nochmal: false, ausHook: false, abbrechen: false, taktgeber: false, veroeffentlichung: false, auftrag: false, mergeProduction: false, fortsetzen: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null, maxTasks: null, taktgeberNochmal: null, dialog: false, dialogTeil: null,
     // Die Kennung eines Durchgangs des Taktgebers (Issue #2438, Plan #2427, A4): eine Variable,
     // die ein Mensch nicht tippt. Mit ihr nehmen Prueflauf und Kette die mit --card genannte
     // Karte ohne Kennzeichen an.
@@ -421,6 +442,7 @@ function pruefeArgs(args) {
     fail(t("pruefenLabel"));
   }
   pruefeAufgabenGrenze(args);
+  pruefeVeroeffentlichung(args);
   pruefeTaktgeber(args);
   pruefeDialog(args);
   pruefeVorbereitung(args);
@@ -441,7 +463,7 @@ function pruefeArgs(args) {
 
 // Die Zahl der Aufgaben gilt nur der Umsetzung aus Ready (Plan #2393, E3): neben --max waeren es zwei
 // Grenzen mit verschiedener Zaehlung, und die uebrigen Laeufe setzen keine Aufgaben aus Ready um.
-const OHNE_AUFGABEN_GRENZE = [["kette", "--chain"], ["pruefen", "--check"], ["kartenpruefung", "--card-check"], ["vorbereiten", "--prepare"]];
+const OHNE_AUFGABEN_GRENZE = [["kette", "--chain"], ["pruefen", "--check"], ["kartenpruefung", "--card-check"], ["vorbereiten", "--prepare"], ["veroeffentlichung", "--publish-run"]];
 
 function pruefeAufgabenGrenze(args) {
   if (args.maxTasks === null) return;
@@ -451,6 +473,21 @@ function pruefeAufgabenGrenze(args) {
   }
   if (args.reparatur !== null) fail(t("maxTasksNichtMit", { flag: "--repair" }));
   if (!(Number.isInteger(args.maxTasks) && args.maxTasks >= 1)) fail(t("ganzeZahl", { flag: "--max-tasks" }));
+}
+
+// Der Veroeffentlichungslauf ist ein eigener Lauf (Issue #2702, Plan #2642, E13): genau eine der drei
+// Gesten, kein anderer Lauf daneben. `--merge-production` gehoert zum Anlegen des Auftrags, `--detach`
+// zu Anlegen und Uebernehmen; der Abbruch wirkt im Vordergrund.
+function pruefeVeroeffentlichung(args) {
+  if (!args.veroeffentlichung) {
+    if (args.auftrag || args.fortsetzen || args.mergeProduction) fail(t("gesteOhneVeroeffentlichung"));
+    return;
+  }
+  if (args.kette || args.pruefen || args.vorbereiten || args.kartenpruefung || args.reparatur !== null || args.taktgeber || args.dialog
+    || args.dryRun || args.karte !== null || args.taktgeberNochmal !== null) fail(t("veroeffentlichungAllein"));
+  if ([args.auftrag, args.fortsetzen, args.abbrechen].filter(Boolean).length !== 1) fail(t("veroeffentlichungGeste"));
+  if (args.mergeProduction && !args.auftrag) fail(t("mergeProductionOhneAuftrag"));
+  if (args.losloesen && args.abbrechen) fail(t("veroeffentlichungAbbruchLosgeloest"));
 }
 
 // Ein Durchgang des Taktgebers ist ein eigener Lauf (Issue #2440, Plan #2427, A1): Er startet Prueflauf
@@ -493,7 +530,7 @@ function pruefeKartenpruefung(args) {
   if (args.kartenpruefung && (args.kette || args.pruefen || args.vorbereiten || args.dryRun)) fail(t("kartenpruefungAllein"));
   if (args.nochmal && !args.kartenpruefung) fail(t("nochmalOhneKartenpruefung"));
   if (args.ausHook && !args.kartenpruefung) fail(t("ausHookOhneKartenpruefung"));
-  if (args.abbrechen && !args.kartenpruefung) fail(t("abbrechenOhneKartenpruefung"));
+  if (args.abbrechen && !args.kartenpruefung && !args.veroeffentlichung) fail(t("abbrechenOhneKartenpruefung"));
   if (args.abbrechen && (args.nochmal || args.ausHook || args.losloesen)) fail(t("abbrechenAllein"));
 }
 
@@ -696,11 +733,14 @@ export function schrittZweiterVersuchIn(schritt) {
 
 /**
  * Die Felder der gleichzeitigen Umsetzung an der Einheit eines Pakets (Issue #1791, Plan #1404,
- * E22, E24; #1347 AK 8, 9). Nur die gleichzeitige Schleife setzt sie — mit der Einstellung eins
- * fehlen sie, und der Ergebnisstand bleibt wie vorher.
+ * E22, E24; #1347 AK 8, 9). Nur der gemeinsame Kern der getrennten Umsetzung setzt sie — in Pro
+ * seit Issue #2553 auch mit einem Platz; in Community fehlen sie, und der Ergebnisstand bleibt wie
+ * vorher. Ob der Lauf getrennt umsetzte, sagt allein `getrennt: true` am Laufkopf; eine Einheit
+ * dieses Wegs erkennt man wie bisher am gesetzten Feld `gleichzeitig`.
  *
  * `nacheinanderGrund` steht nur bei einem Paket, das nicht gleichzeitig lief; `zusammenfuehrung`
- * ist `uebernommen`, `zurueckgestellt`, `ausstehend` (fertig, aber nicht mehr uebernommen) oder
+ * ist `uebernommen`, `zurueckgestellt`, `ausstehend` (fertig, aber nicht mehr uebernommen),
+ * `wartet` (fertig, wartet an offener Arbeit des Menschen, Issue #2554, Plan #2546, E9; V4) oder
  * `null` (ohne Nachweis, nie zur Uebernahme gekommen). `uebernommen` zaehlt das Paket fuer den
  * Aufwandsbericht.
  */
@@ -1193,6 +1233,20 @@ export function laufStempelReservieren(repoRoot, jetzt, {
 }
 
 /**
+ * Hat die losgeloest gestartete Pruefung je Karte ihren Nachtrag schon in die Datei geschrieben
+ * (Issue #2847, Plan #2837 E12), uebernimmt der Lauf ihn, statt ihn mit `laeuft` zu ueberschreiben.
+ */
+function nachtragDerKartenpruefungUebernehmen() {
+  if (ZUSTAND.LAUF.kartenpruefung?.zustand !== "laeuft") return;
+  try {
+    const aufPlatte = JSON.parse(readFileSync(ZUSTAND.ERGEBNIS_FILE, "utf-8"))?.kartenpruefung;
+    if (aufPlatte?.zustand === "fertig") ZUSTAND.LAUF.kartenpruefung = aufPlatte;
+  } catch {
+    // Ohne lesbare Datei gibt es keinen Nachtrag zu bewahren.
+  }
+}
+
+/**
  * Schreibt den Ergebnisstand vollstaendig neu (Issue #486).
  *
  * Idempotent und ohne Anhaengen: JSON kennt kein Append, die Datei traegt immer den
@@ -1203,6 +1257,7 @@ export function laufStempelReservieren(repoRoot, jetzt, {
  */
 export function schreibeErgebnisstand() {
   if (!ZUSTAND.ERGEBNIS_FILE || !ZUSTAND.LAUF) return;
+  nachtragDerKartenpruefungUebernehmen();
   try {
     writeFileSync(ZUSTAND.ERGEBNIS_FILE, JSON.stringify(ZUSTAND.LAUF, null, 2) + "\n", "utf-8");
   } catch (err) {
@@ -1233,12 +1288,16 @@ function boardZitat(text) {
  * Nennt Fehlercode bzw. Signal des Kindprozesses, sofern gesetzt, und zitiert
  * `stderr || stdout` gekuerzt auf `BOARD_ZITAT_MAX` Zeichen.
  */
-export function boardFehlertext(cliArgs, res) {
+export function boardFehlertext(cliArgs, res, { existsSync: dateiDa = existsSync, execPath = process.execPath } = {}) {
   const hinweise = [];
   if (res.error?.code) hinweise.push(res.error.code);
   if (res.signal) hinweise.push(t("signal", { signal: res.signal }));
   const zusatz = hinweise.length ? ` (${hinweise.join(", ")})` : "";
-  const zitat = boardZitat((res.stderr || res.stdout || "").trim());
+  // Fehlt die gestartete Node-Binaerdatei, liefert der Kindprozess keine Ausgabe (Issue #2818):
+  // Statt eines leeren Zitats steht dann die Ursache da.
+  const programm = res.error?.path ?? execPath;
+  const verschwunden = res.error?.code === "ENOENT" && !dateiDa(programm);
+  const zitat = boardZitat((res.stderr || res.stdout || (verschwunden ? t("nodeVerschwunden", { alt: programm }) : "")).trim());
   return t("boardFehlgeschlagen", { aufruf: cliArgs.join(" "), zusatz, zitat });
 }
 
@@ -1275,9 +1334,34 @@ export function boardUmgebung(env = process.env, budgetMs = undefined) {
 function boardAufruf(cliArgs, opts) {
   const spawn = opts.spawn ?? spawnSync;
   anbindung.pulsSchreiben();
-  const res = spawn(process.execPath, [BOARD_PATH, ...cliArgs], { encoding: "utf-8", cwd: opts.cwd ?? process.cwd(), maxBuffer: BOARD_MAX_BUFFER, env: boardUmgebung(process.env, opts.budgetMs) });
+  let bin;
+  try {
+    bin = nodeBinaer();
+  } catch (err) {
+    // Ohne node im PATH: kein Start, sondern derselbe Fehlschlag wie ein gescheiterter Aufruf,
+    // mit der Meldung als Zitat (Issue #2818).
+    return { status: null, error: { code: "ENOENT", path: process.execPath }, stdout: "", stderr: err.message };
+  }
+  const res = spawn(bin, [BOARD_PATH, ...cliArgs], { encoding: "utf-8", cwd: opts.cwd ?? process.cwd(), maxBuffer: BOARD_MAX_BUFFER, env: boardUmgebung(process.env, opts.budgetMs) });
   anbindung.pulsSchreiben();
   return res;
+}
+
+/**
+ * Wiederholt einen gescheiterten Board-Aufruf, solange `zweiterVersuch` nach seiner Pause einen
+ * weiteren Versuch zulaesst (Issue #2889, E13); sonst haelt der Lauf mit dessen Grund an.
+ * Rueckgabe: das Ergebnis des gelungenen Aufrufs.
+ */
+function boardWiederholen(cliArgs, opts, text) {
+  const ausfall = {};
+  let grund = text;
+  for (;;) {
+    const versuch = anbindung.zweiterVersuch(grund, ausfall);
+    if (!versuch?.weiter) anbindung.laufAnhalten(versuch?.grund ?? grund, "tracker");
+    const res = boardAufruf(cliArgs, opts);
+    if (res.status === 0) return res;
+    grund = boardFehlertext(cliArgs, res);
+  }
 }
 
 // Das letzte Argument darf ein Optionsobjekt sein — `cwd` (Plan #638, A4), `budgetMs`
@@ -1288,16 +1372,15 @@ export function board(...cliArgs) {
   const letztes = cliArgs.at(-1);
   const opts = letztes && typeof letztes === "object" ? cliArgs.pop() : {};
   let res = boardAufruf(cliArgs, opts);
-  // Ein gescheiterter Aufruf des lebenden Laufs bekommt genau einen Versuch nach der Pause
-  // (Issue #1088, E13); scheitert auch er, haelt der Lauf an. Ohne Stempel — Trockenlauf,
-  // Vorbereitung — gibt es noch keinen Lauf, und es bleibt beim sofortigen Ende.
+  // Ein gescheiterter Aufruf des lebenden Laufs wird nach der Pause wiederholt, bis die Endzeit
+  // des Laufs erreicht ist (Issue #1088; Issue #2889, Plan #2858, E13); gelingt bis dahin keiner,
+  // haelt der Lauf an. Ohne Stempel — Trockenlauf, Vorbereitung — gibt es noch keinen Lauf, und
+  // es bleibt beim sofortigen Ende.
   if (res.status !== 0) {
     const text = boardFehlertext(cliArgs, res);
     if (anbindung.anhaltenLaeuft()) throw new Error(text);
     if (!ZUSTAND.LAUF_STEMPEL) fail(text, "tracker");
-    anbindung.zweiterVersuch(text);
-    res = boardAufruf(cliArgs, opts);
-    if (res.status !== 0) anbindung.laufAnhalten(t("zweiterVersuch", { text: boardFehlertext(cliArgs, res) }), "tracker");
+    res = boardWiederholen(cliArgs, opts, text);
     anbindung.vermerkAnDieKarte();
   }
   try {
@@ -1372,9 +1455,10 @@ export function salvageSauberkeitsKommando(ausnahmen = gitResteAusnahmen(ZUSTAND
 
 // `gitReste` des Community-Teils wirft bei einem git-Fehler (Issue #1858, Plan #1853, E3); der
 // Runner bricht dann wie bisher ueber `fail` ab. Ohne `cfg` gilt die geladene Config.
-export function gitReste(cwd = process.cwd(), cfg = ZUSTAND.config, { spawn = spawnSync } = {}) {
+// `pfade: true` liefert die offenen Pfade statt der Porcelain-Zeilen (Issue #2551).
+export function gitReste(cwd = process.cwd(), cfg = ZUSTAND.config, { spawn = spawnSync, pfade = false } = {}) {
   try {
-    return arbeitskopieGitReste(cwd, cfg, { spawn });
+    return arbeitskopieGitReste(cwd, cfg, { spawn, pfade });
   } catch (err) {
     fail(err.message);
   }
@@ -1399,46 +1483,13 @@ export function lastCommitHash(cwd = process.cwd(), { spawn = spawnSync } = {}) 
 
 // --- Config mit persoenlichen Overrides (Issue #207) ---
 
-// SYNC: Allowlist und Merge-Logik stehen identisch in kit/board/grundlagen.mjs und kit/settings.mjs
-// (LOCAL_OVERRIDE_ALLOWLIST, mergeWorkflowConfig) — Aenderungen dort nachziehen.
-// board.mjs und night.mjs sind bewusst eigenstaendige Single-File-Tools ohne
-// gemeinsames Modul; geteilte Logik wird dupliziert und hier markiert.
+// Allowlist, Reviewer-Paar und ihre beiden Hilfen kommen aus kit/board/grundlagen.mjs (Issue #2793),
+// wie andere Teile des Runners dort schon importieren; eine eigene Kopie lief Gefahr, auseinanderzulaufen.
+// SYNC: die Merge-Logik darunter steht strukturgleich in kit/board/grundlagen.mjs und kit/settings.mjs.
 //
 // Fuer den Runner ist die Allowlist besonders wichtig: Die Pruefung auf leere
 // buildChecks weiter unten ist sein einziges Gate. Waere das Feld lokal
 // ueberschreibbar, koennte ein automatischer Lauf ohne jede Absicherung durchlaufen.
-// `pushPruefung.machine` (in der Datei `pushCheck.machine`, Issue #2146, Plan #2145 E3) ist die
-// Kennung dieses Rechners fuer seinen eigenen Pruefzweig und darum persoenlich. Ein Blatt greift
-// nur, wo der Teamwert ein Objekt ist oder fehlt: Neben `pushCheck: "local"` gibt es keinen
-// Pruefzweig, den die Kennung benennen koennte, und der Text bleibt, wie er ist.
-const LOCAL_OVERRIDE_ALLOWLIST = ["reviewModel", "reviewCommand", "reviewLesegrenze", "reviewScope", "triggers", "toolbox.tokenFile", "pushPruefung.machine"];
-
-// Das Reviewer-Paar (Issue #432): genau eines von reviewModel und reviewCommand gilt.
-// Beide sind persoenlich ueberschreibbar — sonst koennte jemand seinen Claude-Reviewer
-// lokal setzen, seinen Kommando-Reviewer aber nicht.
-// Das Paar ist eine Gruppe (Issue #1379, Plan #1375 E11): {reviewModel} <-> {reviewCommand,
-// reviewLesegrenze}; eine Lesegrenze allein verdraengt reviewModel nicht.
-// SYNC: dieselbe Zuordnung steckt in kit/board/grundlagen.mjs und kit/settings.mjs.
-const REVIEWER_PAAR = { reviewModel: ["reviewCommand", "reviewLesegrenze"], reviewCommand: ["reviewModel"] };
-
-// SYNC: strukturgleich zu zerlegeAllowlist in kit/board.mjs.
-// Zerlegt die Allowlist in die zwei Formen, in denen sie abgefragt wird: ganze Felder
-// (`reviewModel`) und einzelne Blaetter unter einem Kopf (`toolbox.tokenFile`). Eigene
-// Funktion, weil das eine andere Frage beantwortet als das Mischen darunter.
-function zerlegeAllowlist(allowlist) {
-  const erlaubteBlaetter = new Map();
-  const erlaubteFelder = new Set();
-  for (const pfad of allowlist) {
-    const [kopf, blatt] = pfad.split(".");
-    if (blatt) {
-      if (!erlaubteBlaetter.has(kopf)) erlaubteBlaetter.set(kopf, new Set());
-      erlaubteBlaetter.get(kopf).add(blatt);
-    } else {
-      erlaubteFelder.add(kopf);
-    }
-  }
-  return { erlaubteFelder, erlaubteBlaetter };
-}
 
 // Beide Dateien werden vor dem Mischen normalisiert (Issue #1435): Erst dann ueberschreibt
 // ein englischer Name der persoenlichen Datei den deutschen der geteilten. Jede Doppelung
@@ -1450,8 +1501,15 @@ function normalisiertMitHinweisen(roh, optionen) {
   return config;
 }
 
+/**
+ * Testschalter (Plan #2593 E13, Issue #2599): Mit `KIT_TEST_FESTE_WERTE=1` liest der Runner seine
+ * Config ohne Streichen, sodass die Ablauftests feste Werte wie die Pause des Laufstands, die
+ * Zielmarke oder das Kommando einer Stufe weiter verkuerzen koennen. Allein fuer die Tests.
+ */
+const testOptionen = () => (process.env.KIT_TEST_FESTE_WERTE === "1" ? { streichen: false } : {});
+
 export function ladeConfigMitOverrides(sharedPfad) {
-  const shared = normalisiertMitHinweisen(JSON.parse(readFileSync(sharedPfad, "utf-8")));
+  const shared = normalisiertMitHinweisen(JSON.parse(readFileSync(sharedPfad, "utf-8")), testOptionen());
   const lokalPfad = join(dirname(sharedPfad), "workflow.config.local.json");
   if (!existsSync(lokalPfad)) return shared;
 
@@ -1464,7 +1522,7 @@ export function ladeConfigMitOverrides(sharedPfad) {
     return shared;
   }
 
-  return mischeErlaubteFelder(shared, normalisiertMitHinweisen(local, { sprache: shared.language ?? shared.sprache }));
+  return mischeErlaubteFelder(shared, normalisiertMitHinweisen(local, { sprache: shared.language ?? shared.sprache, ...testOptionen() }));
 }
 
 /**
@@ -1474,23 +1532,6 @@ export function ladeConfigMitOverrides(sharedPfad) {
  * beschafft die beiden Dateien und entscheidet, ob es ueberhaupt etwas zu mischen
  * gibt; diese Funktion entscheidet Feld fuer Feld, was uebernommen wird.
  */
-/**
- * Setzt ein persoenliches Feld und raeumt beim Reviewer-Paar das Gegenstueck weg.
- *
- * Von reviewModel und reviewCommand darf genau eines gelten (Issue #432); striktes
- * feldweises Mischen liesse sonst beide stehen, sobald das Team den Claude-Default
- * faehrt und einer lokal mit fremder CLI reviewt. Stehen beide Felder in der lokalen
- * Datei, bleiben beide — die Datei ist dann schon fuer sich ungueltig.
- *
- * SYNC: strukturgleich zu setzePersoenlichesFeld in kit/board.mjs.
- */
-function setzePersoenlichesFeld(config, feld, wert, local) {
-  config[feld] = wert;
-  for (const gegenstueck of REVIEWER_PAAR[feld] ?? []) {
-    if (!(gegenstueck in local)) delete config[gegenstueck];
-  }
-}
-
 function mischeErlaubteFelder(shared, local) {
   const config = { ...shared };
   const { erlaubteFelder, erlaubteBlaetter } = zerlegeAllowlist(LOCAL_OVERRIDE_ALLOWLIST);

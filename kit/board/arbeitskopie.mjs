@@ -23,15 +23,15 @@
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
 
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, rmSync, readdirSync, cpSync, realpathSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, rmSync, readdirSync, cpSync, realpathSync, lstatSync } from "node:fs";
 import { join, dirname, basename, resolve, relative, isAbsolute } from "node:path";
 import { tmpdir, hostname } from "node:os";
 
 import { normalisiereConfig } from "./config-namen.mjs";
+import { festeBasis, festerOrtFuer } from "./fester-ort.mjs";
 import { text } from "./namen.mjs";
-import { vergleicheText } from "../checks.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-arbeitskopie.mjs.
 import { TEXTE } from "../texte/board-arbeitskopie.mjs";
@@ -40,6 +40,18 @@ export { TEXTE };
 
 /** Ein Text dieses Teils in der Projektsprache. */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
+
+/**
+ * Sortiert nach Codepunkten statt nach Locale.
+ *
+ * SYNC: dieselbe Funktion steckt in kit/checks.mjs — Aenderungen dort nachziehen. Bis Issue #2660
+ * kam sie von dort; seither laedt kit/checks.mjs diesen Teil (`hauptkopieVonWorktree`), und ein
+ * Rueckimport waere ein Zyklus, an dem das Laden beider Module haengen bliebe.
+ */
+function vergleicheText(a, b) {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
 
 /** Der Pfad der Lock-Datei der Umsetzung (Issue #696), relativ zur Hauptkopie. */
 export const UMSETZUNG_LOCK = ".claude/night-umsetzung.lock";
@@ -114,15 +126,35 @@ export function ohneVorbereitung() {
  */
 export const BUILD_DIENST_FRIST_MS = 90 * 60_000;
 
+/**
+ * Die feste Frist eines Installationskommandos (Issue #2870): Ein Skript, das nicht endet, haelt
+ * sonst den Runner an. Zwanzig Minuten tragen auch ein `npm ci` mit kaltem Cache.
+ */
+export const INSTALL_FRIST_MS = 20 * 60_000;
+
 // --- Abhaengigkeiten nach aussen (Plan #1199, E6) ---
 
 const VORGABEN = Object.freeze({
   // PATH-Aufloesung bewusst, siehe die Begruendung zu den Git-Helfern in kit/night/grundlagen.mjs (S4036, Issue #183).
-  git: (repoRoot, gitArgs) => spawnSync("git", gitArgs, { encoding: "utf-8", cwd: repoRoot }),
+  // `optionen.timeout` setzt nur der Abbau einer Arbeitskopie (Issue #2936); jeder andere Aufruf bleibt ohne Frist.
+  // `optionen.maxBuffer` setzt, wer eine Ausgabe ueber der Node-Vorgabe von 1 MB erwartet, etwa den
+  // Unterschied einer Reparatur mit vollem Kontext (Issue #2966); ohne sie bricht der Aufruf mit ENOBUFS ab.
+  git: (repoRoot, gitArgs, optionen = {}) => spawnSync("git", gitArgs, {
+    encoding: "utf-8", cwd: repoRoot, ...(optionen.timeout ? { timeout: optionen.timeout } : {}),
+    ...(optionen.maxBuffer ? { maxBuffer: optionen.maxBuffer } : {}),
+  }),
   // Ein Programm, auf dessen Ende gewartet wird; der Runner startet so sync-blobs und findings.mjs.
   spawnSync: (befehl, argumente, optionen) => spawnSync(befehl, argumente, optionen),
+  // Das Loeschen des Ordners einer Arbeitskopie unter POSIX, mit Frist (Issue #2936). Ein eigener
+  // Haken (Issue #2942): Attrappen fuer `spawnSync`, die nur einen Start nachstellen, treffen ihn nicht.
+  // PATH-Aufloesung bewusst wie bei git, siehe die Begruendung in kit/night/grundlagen.mjs (S4036, Issue #183).
+  loeschen: (pfad, frist) => spawnSync("rm", ["-rf", pfad], { encoding: "utf-8", timeout: frist }),
   jetzt: () => new Date(),
   kill: (pid, signal) => process.kill(pid, signal),
+  // Die Frist eines Installationskommandos in Millisekunden (Issue #2870).
+  installFrist: () => INSTALL_FRIST_MS,
+  // Die Prozesstabelle fuer die Bereinigung einer Installation, `null`, wenn sie nicht lesbar ist (Issue #2917).
+  prozesse: () => prozessTabelle(),
 });
 
 /** Die eingesetzten Abhaengigkeiten; der Runner liest sie hier, statt eigene zu fuehren. */
@@ -260,8 +292,24 @@ function worktreePraefix(repoRoot, praefix = "kette") {
   return `${praefix}-${basename(resolve(repoRoot))}-`;
 }
 
-export function gitIm(repoRoot, gitArgs) {
-  return abh.git(repoRoot, gitArgs);
+export function gitIm(repoRoot, gitArgs, optionen) {
+  return abh.git(repoRoot, gitArgs, optionen);
+}
+
+/**
+ * Die Hauptkopie, wenn `basis` ein verknuepfter Worktree ist, sonst `null` (Issue #2183): der
+ * Elternordner von `--git-common-dir`. Ohne Git, ausserhalb eines Worktrees oder wenn git scheitert,
+ * ebenfalls `null`. Bis Issue #2660 (Plan #2658, E1) stand sie in kit/checks.mjs; seither nutzen sie
+ * dort die Einstellungen und im Runner der Anstoss des Taktgebers. `git(cwd, args)` ersetzt den
+ * git-Aufruf; kit/checks.mjs reicht seinen eigenen herein.
+ */
+export function hauptkopieVonWorktree(basis, git = (cwd, gitArgs) => abh.git(cwd, gitArgs)) {
+  const res = git(basis, ["rev-parse", "--git-dir", "--git-common-dir"]);
+  if (res.status !== 0 || typeof res.stdout !== "string") return null;
+  const [gitDir, commonDir] = res.stdout.split("\n").map((zeile) => zeile.trim());
+  if (!gitDir || !commonDir) return null;
+  const common = resolve(basis, commonDir);
+  return resolve(basis, gitDir) === common ? null : dirname(common);
 }
 
 /**
@@ -338,11 +386,21 @@ function bleibtInHauptkopie(name) {
     || name === "veroeffentlichungen.tsv";
 }
 
+/**
+ * Der Worktree kommt beim Nachholen aus einem noch nicht uebernommenen Paket-Commit, und gespiegelt
+ * wird ausserhalb der Sitzungssandbox (Issue #2916). Checkt das Paket `.claude` als Verweis ein,
+ * landete der Spiegel im Ziel des Verweises. Darum wird nur in ein echtes Verzeichnis `.claude`
+ * direkt unter dem Worktree gespiegelt, sonst wirft die Funktion; ein Verweis an einem
+ * untergeordneten Kopierziel wird vor dem Kopieren selbst entfernt (`verweiseRaeumen`), sein Ziel
+ * bleibt unberuehrt. Dieselbe Pruefung wie `trackerImWorktreeUmleiten` in kit/night/kitstand.mjs
+ * (Issue #2791), die erst nach dem Spiegeln laeuft.
+ */
 function claudeSpiegeln(repoRoot, pfad) {
   const quelle = join(repoRoot, ".claude");
   if (!existsSync(quelle)) return;
   const ziel = join(pfad, ".claude");
-  mkdirSync(ziel, { recursive: true });
+  if (!vorhanden(ziel)) mkdirSync(ziel, { recursive: true });
+  if (!echtesUnterverzeichnis(ziel, pfad)) throw new Error(t("spiegelZielVerweis", { pfad: ziel }));
   // Die oberste Ebene geht der Runner selbst durch und kopiert jeden uebrigen Eintrag ohne
   // Filter (Issue #832). Bis dahin entschied ein `cpSync`-Filter ueber den Pfad von `src`
   // relativ zu `.claude/` — und das hing daran, dass `cpSync` ihn in derselben Schreibweise
@@ -351,9 +409,59 @@ function claudeSpiegeln(repoRoot, pfad) {
   // Pfadvergleich gibt es keine Schreibweise, die abweichen kann.
   for (const eintrag of readdirSync(quelle, { withFileTypes: true })) {
     if (bleibtInHauptkopie(eintrag.name)) continue;
+    verweiseRaeumen(join(quelle, eintrag.name), join(ziel, eintrag.name));
     cpSync(join(quelle, eintrag.name), join(ziel, eintrag.name), { recursive: true, force: true });
   }
   spiegelMerken(pfad);
+}
+
+/** Ist `pfad` eine echte Datei — kein Verweis, kein Verzeichnis? */
+function istDatei(pfad) {
+  try {
+    return lstatSync(pfad).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Gibt es an `pfad` einen Eintrag — auch einen Verweis, dessen Ziel fehlt? */
+function vorhanden(pfad) {
+  try {
+    lstatSync(pfad);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Ist `ordner` ein echtes Verzeichnis direkt unter `wurzel` — kein Verweis, auch nach Aufloesen nicht hinaus? */
+function echtesUnterverzeichnis(ordner, wurzel) {
+  try {
+    return lstatSync(ordner).isDirectory() && realpathSync(ordner) === join(realpathSync(wurzel), relative(wurzel, ordner));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Entfernt jeden Verweis im Worktree, auf den das Kopieren von `quelle` nach `ziel` schreiben
+ * wuerde (Issue #2916) — den Verweis selbst, nie sein Ziel. `quelle` liegt in der Hauptkopie und
+ * bestimmt, welche Pfade das Kopieren beruehrt; ein Verweis des Pakets an einem dieser Pfade lenkte
+ * es sonst hinaus.
+ */
+function verweiseRaeumen(quelle, ziel) {
+  let art;
+  try {
+    art = lstatSync(ziel);
+  } catch {
+    return;
+  }
+  if (art.isSymbolicLink()) {
+    rmSync(ziel, { force: true });
+    return;
+  }
+  if (!art.isDirectory() || !lstatSync(quelle).isDirectory()) return;
+  for (const name of readdirSync(quelle)) verweiseRaeumen(join(quelle, name), join(ziel, name));
 }
 
 /**
@@ -378,11 +486,25 @@ function spiegelMerken(pfad) {
   const merk = {};
   for (const eintrag of res.stdout.split("\0")) {
     const datei = eintrag.slice(3);
-    if (eintrag.length < 4 || !existsSync(join(pfad, datei))) continue;
+    // Nur echte Dateien: An Stelle eines entfernten Verweises steht ein Verzeichnis (Issue #2916).
+    if (eintrag.length < 4 || !istDatei(join(pfad, datei))) continue;
     merk[datei] = inhaltsHash(join(pfad, datei));
   }
-  if (Object.keys(merk).length > 0) writeFileSync(join(pfad, SPIEGEL_DATEI), JSON.stringify(merk, null, 2) + "\n", "utf-8");
+  if (Object.keys(merk).length === 0) return;
+  // Nie durch einen eingecheckten Verweis hindurch (Issue #2916): erst entfernen, dann exklusiv anlegen.
+  const datei = join(pfad, SPIEGEL_DATEI);
+  rmSync(datei, { force: true });
+  writeFileSync(datei, JSON.stringify(merk, null, 2) + "\n", { encoding: "utf-8", flag: "wx" });
 }
+
+/**
+ * Die Umleitung des lokalen Boards im Worktree (Issue #2788): `{ issuesDir }` mit dem absoluten
+ * Pfad zum Board der Hauptkopie. Sie liegt neben der Config, ist aber nicht versioniert — so
+ * bleibt die Config des Worktrees unveraendert, und ein Rebase auf einen weitergezogenen Stand
+ * scheitert nicht an ihr (frueher, Issue #2777, stand die Umleitung in der Config selbst).
+ * SYNC: derselbe Name steckt als BOARD_UMLEITUNG in kit/board/grundlagen.mjs, das sie liest.
+ */
+export const BOARD_UMLEITUNG_DATEI = ".claude/board-umleitung.json";
 
 /**
  * Ob `zeile` aus `git status --porcelain` eine gespiegelte Datei nennt, deren Inhalt noch dem
@@ -428,7 +550,7 @@ export function worktreeAnlegen({ repoRoot, issueId = null, stempel, praefix = "
   // Ohne Kartennummer bleibt das Segment ganz weg (Plan #904, E11): Der Prueflauf legt
   // EINEN Worktree je Lauf an, und ein leeres Segment behauptete eine fehlende Nummer.
   const nummer = issueId === null ? "" : `${issueId}-`;
-  const pfad = join(tempWurzel(), `${worktreePraefix(repoRoot, praefix)}${nummer}${stempel}`);
+  const pfad = join(wurzelFuer(repoRoot, praefix), `${worktreePraefix(repoRoot, praefix)}${nummer}${stempel}`);
   // Der Halter steht vor dem Ordner: Ein zweiter Start dazwischen saehe sonst einen Ordner
   // ohne Halter und raeumte ihn als verwaist ab (Plan #1113, E1).
   writeFileSync(halterPfad(pfad), JSON.stringify({ host: hostname(), pid: process.pid, seit: abh.jetzt().toISOString() }) + "\n", "utf-8");
@@ -437,7 +559,479 @@ export function worktreeAnlegen({ repoRoot, issueId = null, stempel, praefix = "
     rmSync(halterPfad(pfad), { force: true });
     throw new Error(t("worktreeAddFehlgeschlagen", { meldung: (res.stderr || res.stdout || "").trim() }));
   }
-  if (spiegeln) claudeSpiegeln(repoRoot, pfad);
+  if (!spiegeln) return pfad;
+  try {
+    claudeSpiegeln(repoRoot, pfad);
+  } catch (err) {
+    worktreeEntfernen(pfad, repoRoot);
+    throw err;
+  }
+  return pfad;
+}
+
+/**
+ * Das Installationskommando der Hauptkopie — der Weg zu den Abhaengigkeiten (Issue #964).
+ *
+ * Gelesen wird NUR die geteilte `workflow.config.json`: Das Feld gilt teamweit, genau wie
+ * `formatFixCommand`, und eine persoenliche Datei darf es nicht abweichend setzen. Keine
+ * oder unlesbare Config ist ein normaler Zustand und heisst "nichts tun" — dieselbe Regel
+ * wie in `configVonPlatte`.
+ */
+export function installKommando(repoRoot) {
+  try {
+    const { config: cfg } = normalisiereConfig(JSON.parse(readFileSync(join(repoRoot, ".claude", "workflow.config.json"), "utf-8")));
+    return (cfg.installCommand || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Was ein Installationskommando von der Umgebung braucht (Issue #2869): Suchpfad, Benutzer und
+ * Heimatverzeichnis (dort liegen Cache und `.npmrc`), Sprache, Temp-Verzeichnis, die
+ * Systemvariablen von Windows, Proxy und Zertifikate. Alles andere — Board- und Git-Token,
+ * Modell-Schluessel, `npm_config_*` aus dem Runner — bleibt draussen. Gross- und Kleinschreibung
+ * zaehlen nicht, wie unter Windows; die Namen stehen gross.
+ */
+const INSTALL_UMGEBUNG = new Set([
+  "PATH", "PATHEXT", "HOME", "USER", "USERNAME", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM",
+  "TMPDIR", "TMP", "TEMP", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+  "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "OS", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+  "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+  "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+]);
+
+/** Gehoert die Variable `name` zur Umgebung eines Installationskommandos? `LC_*` zaehlt mit. */
+function installVariable(name) {
+  const gross = name.toUpperCase();
+  return INSTALL_UMGEBUNG.has(gross) || gross.startsWith("LC_");
+}
+
+/**
+ * Die eingeschraenkte Umgebung fuer ein Installationskommando auf noch nicht uebernommenem
+ * Paketcode (Issue #2869). Der Runner laeuft ausserhalb der Sitzungssandbox; ein `preinstall`
+ * im Paketstand oder das Installationsskript einer eingebundenen Abhaengigkeit liefe sonst mit
+ * seinen Rechten und laese seine Umgebung.
+ *
+ * Zwei Riegel: Nur die Variablen aus `INSTALL_UMGEBUNG` gehen mit, und die Installationsskripte
+ * sind abgeschaltet — fuer npm und pnpm ueber `npm_config_ignore_scripts`, fuer Yarn ab Version 2
+ * ueber `YARN_ENABLE_SCRIPTS`. Ein Skript, das das Projekt braucht, gibt es ausdruecklich frei,
+ * indem es im `installCommand` der Hauptkopie steht, etwa `npm ci && npm rebuild --ignore-scripts=false <paket>`:
+ * Ein Schalter auf der Kommandozeile geht der Umgebung vor.
+ */
+export function installUmgebung(env = process.env) {
+  const erlaubt = Object.fromEntries(Object.entries(env).filter(([name, wert]) => wert !== undefined && installVariable(name)));
+  return { ...erlaubt, npm_config_ignore_scripts: "true", YARN_ENABLE_SCRIPTS: "false" };
+}
+
+/**
+ * Der Name der Lauf-Marke in der Umgebung eines Installationskommandos (Issue #2917). Jeder
+ * Prozess, den das Kommando startet, erbt sie — auch einer, der sich mit `detached: true` in eine
+ * eigene Gruppe und Sitzung abspaltet, und ein Daemon, dessen Zwischenprozess sofort endet.
+ */
+const INSTALL_MARKE = "KIT_INSTALL_LAUF";
+
+/**
+ * Liest die Ausgabe von `ps -A -E -ww -o pid=,ppid=,pgid=,command=` (Issue #2917): je Zeile PID,
+ * Elternprozess, Gruppe und der Rest — Befehl samt Umgebung. Zeilen in anderer Form zaehlen nicht.
+ */
+export function psZeilenLesen(text) {
+  const liste = [];
+  for (const zeile of text.split("\n")) {
+    const treffer = /^\s*(\d+)\s+(\d+)\s+(\d+)\s(.*)$/.exec(zeile);
+    if (treffer) liste.push({ pid: Number(treffer[1]), ppid: Number(treffer[2]), pgid: Number(treffer[3]), umgebung: treffer[4] });
+  }
+  return liste;
+}
+
+/** Ein Prozess aus `/proc/<pid>`, `null`, wenn er schon fort ist. */
+function procProzess(pid) {
+  let stat;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf-8");
+  } catch {
+    return null;
+  }
+  // Nach dem Befehlsnamen in Klammern: Zustand, Elternprozess, Gruppe.
+  const felder = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  let umgebung = "";
+  try {
+    umgebung = readFileSync(`/proc/${pid}/environ`, "latin1");
+  } catch {
+    // Die Umgebung eines fremden Prozesses ist nicht lesbar; er traegt dann keine Marke.
+  }
+  return { pid: Number(pid), ppid: Number(felder[1]), pgid: Number(felder[2]), umgebung };
+}
+
+/**
+ * Die Prozesstabelle mit Umgebung (Issue #2917): unter Linux aus `/proc`, sonst aus `ps`. Ist sie
+ * nicht lesbar — Windows, `ps` gesperrt wie in der Sandbox einer Sitzung —, `null`.
+ */
+function prozessTabelle() {
+  if (process.platform === "win32") return null;
+  if (process.platform === "linux" && existsSync("/proc/self/stat")) {
+    return readdirSync("/proc").filter((name) => /^\d+$/.test(name)).map(procProzess).filter(Boolean);
+  }
+  const res = spawnSync("ps", ["-A", "-E", "-ww", "-o", "pid=,ppid=,pgid=,command="], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
+  if (res.status !== 0 || !res.stdout) return null;
+  return psZeilenLesen(res.stdout);
+}
+
+/**
+ * Die Prozesse einer Installation in `tabelle` (Issue #2917): solange ihre `wurzel` lebt, die Wurzel
+ * und ihre Gruppe, dazu jeder Prozess mit der Lauf-Marke `marke` in der Umgebung — und von allen
+ * diesen jeder Nachkomme ueber die Elternkette, auch einer mit eigener Gruppe oder geleerter
+ * Umgebung. `selbst`, der Runner, ist nie dabei.
+ */
+export function installZiele(tabelle, { wurzel, marke, selbst = process.pid }) {
+  const kennung = `${INSTALL_MARKE}=${marke}`;
+  const ziele = new Set();
+  for (const p of tabelle) {
+    const inGruppe = wurzel !== null && (p.pid === wurzel || p.pgid === wurzel);
+    if (inGruppe || p.umgebung.includes(kennung)) ziele.add(p.pid);
+  }
+  let gewachsen = true;
+  while (gewachsen) {
+    gewachsen = false;
+    for (const p of tabelle) {
+      if (ziele.has(p.pid) || !ziele.has(p.ppid)) continue;
+      ziele.add(p.pid);
+      gewachsen = true;
+    }
+  }
+  ziele.delete(selbst);
+  return ziele;
+}
+
+function signalSenden(pid, signal) {
+  try {
+    abh.kill(pid, signal);
+  } catch {
+    // Der Prozess ist schon fort.
+  }
+}
+
+/** Hoechstens so viele Lesungen der Tabelle, bis keine neuen Prozesse mehr auftauchen. */
+const BEREINIGUNG_RUNDEN = 20;
+
+/**
+ * Beendet jeden Prozess einer Installation unter POSIX, synchron (Issue #2917). Bis dahin traf
+ * `SIGKILL` nur die Gruppe des Kommandos; ein mit `detached: true` abgespaltener Enkel hat eine
+ * eigene und lief mit den Rechten des Runners weiter. Jetzt haelt die Bereinigung zuerst jeden
+ * Prozess aus `installZiele` mit `SIGSTOP` an und liest die Tabelle erneut, bis keiner mehr
+ * dazukommt — ein angehaltener Prozess startet nichts mehr, und seine Kinder bleiben ueber die
+ * Elternkette auffindbar. Erst dann beendet `SIGKILL` alle. Ohne lesbare Tabelle bleibt es beim
+ * Signal an die Gruppe.
+ */
+export function installMengeBeenden(wurzel, marke, { wurzelLebt = true, selbst = process.pid } = {}) {
+  const gestoppt = new Set();
+  for (let runde = 0; runde < BEREINIGUNG_RUNDEN; runde++) {
+    const tabelle = abh.prozesse();
+    if (!tabelle) break;
+    const neu = [...installZiele(tabelle, { wurzel: wurzelLebt ? wurzel : null, marke, selbst })].filter((pid) => !gestoppt.has(pid));
+    if (neu.length === 0) break;
+    for (const pid of neu) {
+      signalSenden(pid, "SIGSTOP");
+      gestoppt.add(pid);
+    }
+  }
+  if (wurzelLebt) signalSenden(-wurzel, "SIGKILL");
+  for (const pid of gestoppt) signalSenden(pid, "SIGKILL");
+}
+
+/**
+ * Beendet den Prozessbaum eines Installationskommandos (Issue #2870, #2917). Unter POSIX laeuft das
+ * Kommando in einer eigenen Prozessgruppe; `installMengeBeenden` trifft die Gruppe und jeden
+ * Prozess, der sich daraus abgespalten hat — ein Skript kann `SIGTERM` abfangen, `SIGKILL` nicht.
+ * Unter Windows beendet `taskkill /T` den Baum.
+ */
+function installBaumBeenden(pid, marke, wurzelLebt = true) {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+    return;
+  }
+  installMengeBeenden(pid, marke, { wurzelLebt });
+}
+
+/**
+ * Die Installationskommandos, die gerade laufen, je Wurzel-PID mit ihrer Lauf-Marke (Issue #2903,
+ * #2917). Endet der Prozess vor ihrer Frist — der Runner bricht bei SIGINT/SIGTERM ueber
+ * `laufAbbrechen` mit `process.exit` ab —, stirbt mit ihm der Timer, der sie an der Frist beendet
+ * haette, und ihre Prozesse lebten weiter. Darum beendet ein `exit`-Handler jede noch
+ * eingetragene Installation synchron; er wird beim ersten Kommando einmal gesetzt.
+ */
+const LAUFENDE_INSTALLATIONEN = new Map();
+let ENDE_HANDLER_GESETZT = false;
+
+/** Beendet jede noch laufende Installation samt aller ihrer Prozesse, synchron (Issue #2903, #2917). */
+export function laufendeInstallationenBeenden() {
+  for (const [pid, marke] of LAUFENDE_INSTALLATIONEN) installBaumBeenden(pid, marke);
+  LAUFENDE_INSTALLATIONEN.clear();
+}
+
+/** Traegt eine laufende Installation ein und setzt beim ersten Mal den `exit`-Handler. */
+function installationEintragen(pid, marke) {
+  if (!pid) return;
+  LAUFENDE_INSTALLATIONEN.set(pid, marke);
+  if (ENDE_HANDLER_GESETZT) return;
+  ENDE_HANDLER_GESETZT = true;
+  process.on("exit", laufendeInstallationenBeenden);
+}
+
+/**
+ * Faehrt ein Installationskommando, ohne den Prozess zu blockieren, und liefert
+ * `{ status, signal, ausgabe, abgelaufen, fehler }` (Issue #2870). Bis dahin lief es per
+ * `spawnSync` ohne Frist: Ein Skript, das nicht endet, hielt den Runner im Aufruf fest, und auch
+ * die Timer der parallel laufenden Sitzungen — Zeitgrenze, Abbruch — reagierten nicht mehr.
+ * Nach `fristMs` beendet die Funktion den ganzen Prozessbaum; die Ausgabe-Rohre schliesst sie
+ * selbst, damit ein Enkel, der sie haelt, das Ende nicht aufschiebt.
+ *
+ * Das Kommando traegt eine eigene Lauf-Marke in der Umgebung (Issue #2917), an der die Bereinigung
+ * auch abgespaltene Prozesse findet. Mit `restBeenden` endet nach einem regulaeren Ende jeder
+ * Prozess, der die Installation ueberlebt hat — ein Daemon aus einem freigegebenen Skript liefe
+ * sonst mit den Rechten des Runners weiter.
+ */
+function installLaufen(kommando, cwd, env, fristMs, { restBeenden = false } = {}) {
+  return new Promise((resolve) => {
+    const posix = process.platform !== "win32";
+    const marke = randomBytes(12).toString("hex");
+    // PATH-Aufloesung bewusst, wie bei den uebrigen Config-Kommandos (S4036, Issue #183).
+    const kind = spawn(kommando, { cwd, env: { ...env, [INSTALL_MARKE]: marke }, shell: true, detached: posix, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    installationEintragen(kind.pid, marke);
+    let ausgabe = "";
+    let abgelaufen = false;
+    let fertig = false;
+    for (const strom of [kind.stdout, kind.stderr]) {
+      strom.setEncoding("utf-8");
+      strom.on("data", (stueck) => { ausgabe += stueck; });
+      strom.on("error", () => {});
+    }
+    const ende = (status, signal, fehler = null) => {
+      if (fertig) return;
+      fertig = true;
+      clearTimeout(uhr);
+      LAUFENDE_INSTALLATIONEN.delete(kind.pid);
+      if (restBeenden && !abgelaufen && posix) installBaumBeenden(kind.pid, marke, false);
+      resolve({ status, signal, ausgabe, abgelaufen, fehler });
+    };
+    const uhr = setTimeout(() => {
+      abgelaufen = true;
+      installBaumBeenden(kind.pid, marke);
+      kind.stdout.destroy();
+      kind.stderr.destroy();
+      if (kind.exitCode !== null || kind.signalCode !== null) ende(kind.exitCode, kind.signalCode);
+    }, fristMs);
+    kind.on("error", (err) => ende(null, null, err));
+    kind.on("exit", (status, signal) => { if (abgelaufen) ende(status, signal); });
+    kind.on("close", (status, signal) => ende(status, signal));
+  });
+}
+
+/** Der Grund eines roten Installationslaufs fuer die Meldung. */
+function installGrund(res, fristMs) {
+  if (res.abgelaufen) return t("installFrist", { sekunden: String(fristMs / 1000) });
+  if (res.fehler) return res.fehler.message;
+  return res.status === null ? t("installSignal", { signal: res.signal }) : t("installExitCode", { status: res.status });
+}
+
+/**
+ * Stellt die Abhaengigkeiten IM Worktree her (Issue #964, #2868) und liefert das gelaufene
+ * Kommando, ohne `installCommand` `null`.
+ *
+ * Ein frischer Worktree traegt nur Versioniertes plus das gespiegelte `.claude/` — weder
+ * `node_modules` noch `.venv` oder `vendor/`. Am 2026-09-27 brach darum in einem Worktree ein
+ * Test nach 43 ms mit ERR_MODULE_NOT_FOUND ab und die Messung war still zu niedrig; am
+ * 2026-11-29 war aus demselben Grund die Abschlusspruefung in der Paket-Arbeitskopie des
+ * Runners rot. Der Schaden ist nicht der rote Lauf, sondern der falsche Messwert. Genutzt wird
+ * der Schritt von `worktree.mjs anlegen` und vom Runner fuer jede Paket-Arbeitskopie.
+ *
+ * Das Kommando kommt aus der Config und braucht deshalb die Shell der Plattform — derselbe
+ * Weg, den der Runner fuer `buildChecks` und `formatFixCommand` nimmt (Issue #199). Seine
+ * Ausgabe geht auf stdout: Sie ist bei einem Fehlschlag die Diagnose, und `worktree.mjs`
+ * schreibt seine JSON-Zeile erst danach.
+ *
+ * Ein roter Lauf laesst keinen halbfertigen Worktree zurueck — genau aus dem entstand der
+ * stille Fehlmesswert. Der Fehler nennt Kommando und Exitcode.
+ *
+ * `{ eingeschraenkt: true }` (Issue #2869) gilt fuer die Paket-Arbeitskopie des Runners: Dort
+ * liegt noch nicht uebernommener Paketcode, und das Kommando laeuft ausserhalb der
+ * Sitzungssandbox. Es bekommt dann nur die Umgebung aus `installUmgebung` — ohne Geheimnisse
+ * des Runners, mit abgeschalteten Installationsskripten —, und kein Prozess der Installation
+ * ueberlebt ihr Ende (Issue #2917).
+ *
+ * Asynchron und mit Frist (Issue #2870): Das Kommando blockiert den Prozess nicht, und nach
+ * `INSTALL_FRIST_MS` endet es samt allen Prozessen, die es gestartet hat — wie ein roter Lauf.
+ */
+export async function installiereIn(pfad, repoRoot, configWurzel = repoRoot, { eingeschraenkt = false } = {}) {
+  const kommando = installKommando(configWurzel);
+  if (!kommando) return null;
+
+  const env = eingeschraenkt ? installUmgebung() : process.env;
+  const fristMs = abh.installFrist();
+  const res = await installLaufen(kommando, pfad, env, fristMs, { restBeenden: eingeschraenkt });
+  const { ausgabe } = res;
+  if (ausgabe.trim() !== "") process.stdout.write(ausgabe.endsWith("\n") ? ausgabe : `${ausgabe}\n`);
+  if (res.status === 0 && !res.abgelaufen) return kommando;
+
+  worktreeEntfernen(pfad, repoRoot);
+  throw new Error(t("installRot", { kommando, code: installGrund(res, fristMs) }));
+}
+
+/**
+ * Die Dateien, mit denen ein Paket seine npm-Abhaengigkeiten festlegt (Issue #2921): Manifest und
+ * Sperrdateien von npm, pnpm und Yarn. Keine davon ist ausfuehrbar; die Skripte der `package.json`
+ * behandelt `manifestOhnePaketSkripte`. Andere Oekosysteme fehlen bewusst: Bei pip (`setup.py`,
+ * Build-Backend), Bundler (`Gemfile`) oder Gradle fuehrt schon das Lesen der Abhaengigkeiten Code
+ * des Pakets aus, und ein `.npmrc` oder `.yarnrc.yml` des Pakets koennte Skripte freischalten oder
+ * eine Yarn-Datei aus dem Paket starten.
+ */
+const NPM_ABHAENGIGKEITSDATEIEN = new Set(["package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"]);
+
+/** Ein Eintrag aus `git diff --raw -z`: neuer Modus und Pfad; `null` fuer jeden anderen Teil der Ausgabe. */
+function rohEintraege(ausgabe) {
+  const teile = ausgabe.split("\0");
+  const liste = [];
+  for (let i = 0; i + 1 < teile.length; i += 2) {
+    const kopf = /^:\d+ (\d+) \S+ \S+ \S+$/.exec(teile[i]);
+    if (kopf) liste.push({ modus: kopf[1], pfad: teile[i + 1] });
+  }
+  return liste;
+}
+
+/**
+ * Das Verzeichnis fuer `rel` im Baum `wurzel`, angelegt, wo es fehlt — `null`, wenn ein Teil des
+ * Wegs ein Verweis oder kein Verzeichnis ist: Geschrieben wird nur innerhalb des Baums.
+ */
+function ordnerImBaum(wurzel, rel) {
+  let ordner = wurzel;
+  for (const teil of dirname(rel).split("/").filter((t) => t && t !== ".")) {
+    ordner = join(ordner, teil);
+    if (!vorhanden(ordner)) mkdirSync(ordner);
+    else if (!echtesUnterverzeichnis(ordner, wurzel)) return null;
+  }
+  return ordner;
+}
+
+/**
+ * Die `package.json` des Pakets mit den Skripten des uebernommenen Stands an derselben Stelle
+ * (Issue #2921): Abhaengigkeiten und uebrige Felder kommen aus dem Paket, `scripts` nicht — ein
+ * Lebenszyklus-Skript, das das Projekt mit `--ignore-scripts=false` freigibt, bleibt so das des
+ * uebernommenen Stands. Ohne `package.json` dort (`vertrautText` ist `null`) hat das Manifest keine
+ * Skripte. Ist der Text des Pakets kein JSON, bleibt er, wie er ist: npm liest ihn dann nicht und
+ * fuehrt nichts daraus aus.
+ */
+function manifestOhnePaketSkripte(paketText, vertrautText) {
+  let manifest;
+  try {
+    manifest = JSON.parse(paketText);
+  } catch {
+    return paketText;
+  }
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return paketText;
+  let skripte;
+  try {
+    if (vertrautText !== null) skripte = JSON.parse(vertrautText)?.scripts;
+  } catch {
+    skripte = undefined;
+  }
+  const { scripts: _paketSkripte, ...rest } = manifest;
+  return `${JSON.stringify(skripte === undefined ? rest : { ...rest, scripts: skripte }, null, 2)}\n`;
+}
+
+/**
+ * Legt die npm-Abhaengigkeitsdateien des Pakets (`ref`) in den Baum `pfad`, der auf `vertrauensstand`
+ * steht (Issue #2921), und liefert ihre Pfade. Die Installation danach stellt so die Abhaengigkeiten
+ * des Paketstands her, waehrend jede Datei, die sie ausfuehrt — ein Skript im `installCommand`, ein
+ * Installationsskript —, weiter aus dem uebernommenen Stand stammt (#2906). Was das Paket loescht,
+ * entfaellt; ein Verweis oder ein Eintrag ausserhalb einer regulaeren Datei wird nicht uebernommen.
+ * Der anschliessende Wechsel mit `--force` stellt jede dieser Dateien wieder auf den Paketstand.
+ */
+export function abhaengigkeitenDesPakets(pfad, vertrauensstand, ref) {
+  const res = gitIm(pfad, ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", vertrauensstand, ref]);
+  if (res.status !== 0) throw new Error(t("paketAbhaengigkeitenRot", { ref, meldung: (res.stderr || res.stdout || "").trim() }));
+  return rohEintraege(res.stdout ?? "")
+    .filter(({ pfad: rel }) => NPM_ABHAENGIGKEITSDATEIEN.has(basename(rel)))
+    .filter((eintrag) => paketDateiLegen(pfad, ref, eintrag))
+    .map(({ pfad: rel }) => rel);
+}
+
+/**
+ * Legt eine Abhaengigkeitsdatei des Pakets in den Baum `pfad` (Issue #2921): geloescht, wenn das
+ * Paket sie loescht (Modus `000000`), sonst sein Inhalt — eine `package.json` ohne seine Skripte.
+ * Liefert `false`, wenn sie ausgelassen ist: ein Verweis auf dem Weg oder am Ziel, ein Eintrag des
+ * Pakets, der keine regulaere Datei ist.
+ */
+function paketDateiLegen(pfad, ref, { modus, pfad: rel }) {
+  const ordner = ordnerImBaum(pfad, rel);
+  if (ordner === null) return false;
+  const ziel = join(ordner, basename(rel));
+  if (vorhanden(ziel) && !istDatei(ziel)) return false;
+  if (modus === "000000") {
+    rmSync(ziel, { force: true });
+    return true;
+  }
+  if (modus !== "100644" && modus !== "100755") return false;
+  const blob = gitIm(pfad, ["show", `${ref}:${rel}`]);
+  if (blob.status !== 0) throw new Error(t("paketAbhaengigkeitenRot", { ref, meldung: (blob.stderr || "").trim() }));
+  if (basename(rel) !== "package.json") {
+    writeFileSync(ziel, blob.stdout);
+    return true;
+  }
+  const vertraut = istDatei(ziel) ? readFileSync(ziel, "utf-8") : null;
+  writeFileSync(ziel, manifestOhnePaketSkripte(blob.stdout, vertraut));
+  return true;
+}
+
+/**
+ * Die Arbeitskopie eines Pakets auf `ref`, ihre Abhaengigkeiten installiert auf `vertrauensstand`
+ * (Issue #2906). Liefert den Pfad.
+ *
+ * Die eingeschraenkte Umgebung aus #2869 haelt Geheimnisse fern und schaltet Installationsskripte
+ * ab, aber das Kommando selbst laeuft weiter ausserhalb der Sitzungssandbox: Ein `installCommand`
+ * wie `node scripts/install.mjs` oder ein mit `--ignore-scripts=false` freigegebenes Skript fuehrt
+ * aus, was im Arbeitsbaum liegt. Beim Nachholen ist das noch nicht uebernommener Paketcode. Darum
+ * entsteht die Arbeitskopie zuerst auf dem uebernommenen Stand, das Kommando laeuft dort, und erst
+ * danach wechselt sie auf `ref` — Paketcode fuehrt der Runner so nie aus. Der Wechsel erzwingt den
+ * Paketstand (`--force`): Eine Datei, die die Installation versioniert geaendert hat (etwa eine
+ * Sperrdatei), gehoert dem uebernommenen Stand, nicht dem Paket. Gespiegelt wird `.claude/` erst
+ * nach dem Wechsel, damit der Spiegel der Hauptkopie ueber dem Paketstand liegt wie zuvor.
+ *
+ * Die Abhaengigkeiten des Paketstands (Issue #2921): Bis dahin blieben nach dem Wechsel die des
+ * uebernommenen Stands stehen, und eine Abhaengigkeit, die das Paket ergaenzt, fehlte der
+ * Abschlusspruefung — ein korrektes Paket wurde zurueckgestellt. Darum liegen vor der Installation
+ * die Abhaengigkeitsdateien des Pakets im uebernommenen Baum (`abhaengigkeitenDesPakets`), ohne die
+ * Skripte seiner `package.json`. Ausgefuehrt wird weiter nur, was dem uebernommenen Stand gehoert.
+ *
+ * Ohne eigenen `vertrauensstand` ist `ref` selbst der uebernommene Stand (ein neues Paket auf dem
+ * gemeinsamen Stand): dann wie bisher anlegen, spiegeln, installieren. Scheitert Installation oder
+ * Wechsel, ist die Arbeitskopie wieder abgebaut und der Fehler nennt den Grund.
+ */
+export async function paketKopieAnlegen({ repoRoot, issueId, stempel, praefix = "paket", ref, vertrauensstand = ref }) {
+  const fremd = vertrauensstand !== ref;
+  const pfad = worktreeAnlegen({ repoRoot, issueId, stempel, praefix, ref: vertrauensstand, spiegeln: !fremd });
+  if (fremd) {
+    try {
+      abhaengigkeitenDesPakets(pfad, vertrauensstand, ref);
+    } catch (err) {
+      worktreeEntfernen(pfad, repoRoot);
+      throw err;
+    }
+  }
+  await installiereIn(pfad, repoRoot, repoRoot, { eingeschraenkt: true });
+  if (!fremd) return pfad;
+  const res = gitIm(pfad, ["checkout", "--quiet", "--force", "--detach", ref]);
+  if (res.status !== 0) {
+    worktreeEntfernen(pfad, repoRoot);
+    throw new Error(t("paketstandWechselRot", { ref, meldung: (res.stderr || res.stdout || "").trim() }));
+  }
+  try {
+    claudeSpiegeln(repoRoot, pfad);
+  } catch (err) {
+    worktreeEntfernen(pfad, repoRoot);
+    throw err;
+  }
   return pfad;
 }
 
@@ -448,6 +1042,76 @@ export function worktreeAnlegen({ repoRoot, issueId = null, stempel, praefix = "
  */
 function tempWurzel() {
   return realpathSync(tmpdir());
+}
+
+/** Die Praefixe des Arbeitsbereichs zum Veroeffentlichen (Plan #2579, E5). */
+const FESTER_ORT_PRAEFIXE = new Set(["release", "vorbereitung"]);
+
+/**
+ * Der Ordner, unter dem ein Worktree mit `praefix` liegt (Issue #2683, Plan #2579, E4, E5).
+ *
+ * Der Arbeitsbereich zum Veroeffentlichen (`release`, `vorbereitung`) liegt an einem festen Ort
+ * ausserhalb des Projekts: `~/.cache/claude-workflow-kit/worktrees/<basename des Repos>-<kennung>/`,
+ * unabhaengig von `XDG_CACHE_HOME` und `TMPDIR`. Im Temp-Verzeichnis darf eine Sitzung mit
+ * Sandbox nicht schreiben (dort ist es `/tmp/claude-<uid>`, ausserhalb `/var/folders/…`), und
+ * der Ort muss mit und ohne Sandbox derselbe sein. Nur Tests lenken ihn mit
+ * `KIT_ARBEITSBEREICHE` um, wie `KIT_PROJEKTLISTE` in kit/board/projektliste.mjs.
+ *
+ * Die Kennung sind die ersten 12 Hex-Zeichen von SHA-256 ueber den kanonischen Pfad des Repos
+ * (Issue #2756): Ohne sie teilten `/kunde-a/app` und `/kunde-b/app` denselben Ordner samt
+ * Aufraeumpraefix, und das Aufraeumen des einen loeschte den Worktree des anderen. Die Rechnung
+ * steht in board/fester-ort.mjs, damit der Installer denselben Ordner in die Schreibliste der
+ * Sandbox eintraegt (Issue #2940).
+ *
+ * Alle uebrigen Praefixe bleiben im Temp-Verzeichnis. Der Ordner wird angelegt und als
+ * realpath geliefert (Issue #1372).
+ */
+export function wurzelFuer(repoRoot, praefix = "kette", env = process.env) {
+  if (!FESTER_ORT_PRAEFIXE.has(praefix)) return tempWurzel();
+  const ordner = festerOrtFuer(repoRoot, env);
+  mkdirSync(ordner, { recursive: true });
+  return realpathSync(ordner);
+}
+
+/**
+ * Der feste Ort vor Issue #2756, `<basis>/<basename des Repos>/`, den gleichnamige Projekte
+ * teilten — nur noch zum Aufraeumen alter Reste, als realpath; `null`, wenn es ihn nicht gibt.
+ */
+function alterFesterOrt(repoRoot, env = process.env) {
+  const ordner = join(festeBasis(env), basename(resolve(repoRoot)));
+  return existsSync(ordner) ? echterPfad(ordner) : null;
+}
+
+/** Das gemeinsame Git-Verzeichnis eines Repos oder Worktrees als realpath, sonst `null`. */
+function gemeinsamesGitVerzeichnis(cwd) {
+  const res = gitIm(cwd, ["rev-parse", "--git-common-dir"]);
+  if (res.status !== 0 || typeof res.stdout !== "string" || !res.stdout.trim()) return null;
+  return echterPfad(resolve(cwd, res.stdout.trim()));
+}
+
+/**
+ * Gehoert der Ordner `pfad` als Worktree zum Repo, dessen gemeinsames Git-Verzeichnis
+ * `gemeinsam()` liefert (Issue #2756)? Gelesen wird die Datei `.git` im Ordner, ohne git darin zu
+ * starten: Ihre Zeile `gitdir: <gemeinsam>/worktrees/<name>` nennt das Repo. Ein Ordner ganz ohne
+ * `.git` ist kein Worktree irgendeines Repos, sondern ein Rest, und darf weg. Ein Ordner, dessen
+ * `.git` auf ein anderes Repo zeigt oder sich nicht lesen laesst, ist fremd und bleibt stehen.
+ * `gemeinsam` wird erst gefragt, wenn ein Ordner eine `.git` traegt.
+ */
+function gehoertZumRepo(pfad, gemeinsam) {
+  const datei = join(pfad, ".git");
+  if (!existsSync(datei)) return true;
+  const eigenes = gemeinsam();
+  if (eigenes === null) return false;
+  let inhalt;
+  try {
+    inhalt = readFileSync(datei, "utf-8");
+  } catch {
+    return false;
+  }
+  const zeile = inhalt.split(/\r?\n/).find((z) => z.startsWith("gitdir:"));
+  const gitdir = zeile?.slice("gitdir:".length).trim();
+  if (!gitdir) return false;
+  return echterPfad(dirname(dirname(resolve(pfad, gitdir)))) === eigenes;
 }
 
 /** `pfad` aufgeloest, wenn es ihn gibt, sonst nur normalisiert. */
@@ -485,6 +1149,7 @@ function cwdLiegtIn(pfad) {
  * Kopieren, bleibt es bei einer Zeile: Die Ablage ist eine Auskunft, der Abbau geht weiter.
  */
 function ausgabenZurueck(pfad, repoRoot, melden) {
+  laufspurenZurueck(pfad, repoRoot, melden);
   const quelle = join(pfad, ".claude", "checks-protokolle");
   const ziel = join(repoRoot, ".claude", "checks-protokolle");
   if (!existsSync(quelle)) return;
@@ -495,6 +1160,68 @@ function ausgabenZurueck(pfad, repoRoot, melden) {
   } catch (e) {
     melden(t("ausgabenNichtZurueck", { ziel, fehler: e.message }));
   }
+}
+
+/**
+ * Die Dateien unter `.claude/` eines Worktrees, die die Spuren eines Laufs tragen (Issue #2664,
+ * Plan #2658, E5): Ergebnisstand und Protokoll `night-run-*`, Journal und Puls unter `lauf/`,
+ * die Sitzungsprotokolle unter `protokolle/<lauf>/`. Relativ zum Repo, mit `/`. `taktgeber.*`
+ * gehoert nicht dazu: Den Taktgeber gibt es nur in der Hauptkopie (E1), seine Dateien im
+ * Worktree sind ein gespiegelter, veralteter Stand.
+ */
+function laufspuren(pfad) {
+  const claude = join(pfad, ".claude");
+  const spuren = [];
+  const sammeln = (rel) => {
+    let eintraege;
+    try {
+      eintraege = readdirSync(join(claude, ...rel.split("/")), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of eintraege) {
+      if (e.isDirectory()) sammeln(`${rel}/${e.name}`);
+      else if (e.isFile()) spuren.push(`.claude/${rel}/${e.name}`);
+    }
+  };
+  if (existsSync(claude)) {
+    for (const e of readdirSync(claude, { withFileTypes: true })) {
+      if (e.isFile() && e.name.startsWith("night-run-")) spuren.push(`.claude/${e.name}`);
+    }
+  }
+  // SYNC: `lauf` ist LAUF_ORDNER in kit/night/laufstand.mjs, `protokolle` der Ordner der Sitzungsprotokolle.
+  sammeln("lauf");
+  sammeln("protokolle");
+  return spuren.sort(vergleicheText);
+}
+
+/**
+ * Holt die Spuren eines Laufs aus dem Worktree in die Hauptkopie (Issue #2664, Plan #2658, E5):
+ * je Datei, und nur, was dort fehlt. Eine Datei, die die Hauptkopie schon traegt, bleibt
+ * unveraendert; weicht die Fassung des Worktrees ab, nennt die Meldung sie als uebersprungen —
+ * eine gleiche ist der Spiegel selbst und keine Spur, die verloren ginge. Jede gerettete Datei
+ * steht in der Meldung. Scheitert eine Datei, bleibt es bei einer Zeile, der Abbau geht weiter.
+ */
+function laufspurenZurueck(pfad, repoRoot, melden) {
+  const gerettet = [];
+  const uebersprungen = [];
+  for (const rel of laufspuren(pfad)) {
+    const quelle = join(pfad, ...rel.split("/"));
+    const ziel = join(repoRoot, ...rel.split("/"));
+    try {
+      if (existsSync(ziel)) {
+        if (inhaltsHash(quelle) !== inhaltsHash(ziel)) uebersprungen.push(rel);
+        continue;
+      }
+      mkdirSync(dirname(ziel), { recursive: true });
+      cpSync(quelle, ziel, { force: false, errorOnExist: true });
+      gerettet.push(rel);
+    } catch (e) {
+      melden(t("laufspurNichtZurueck", { datei: rel, fehler: e.message }));
+    }
+  }
+  if (gerettet.length > 0) melden(t("laufspurenGerettet", { dateien: gerettet.join(", ") }));
+  if (uebersprungen.length > 0) melden(t("laufspurenUebersprungen", { dateien: uebersprungen.join(", ") }));
 }
 
 /**
@@ -509,13 +1236,51 @@ function ausgabenZurueck(pfad, repoRoot, melden) {
  *
  * Davor holt sie die abgelegten Ausgaben zurueck (`ausgabenZurueck`), an jeder Abbaustelle, auch
  * in Release- und Kit-Stand-Arbeitskopien. `melden` nimmt die Zeile, wenn das scheitert.
+ *
+ * `git worktree remove` und das Loeschen laufen je mit der Frist `ABBAU_GRENZE_MS` (Issue #2936).
+ * Liefert `null`, wenn beide fertig wurden, sonst `{ schritt, pfad, grenzeMin }` — `schritt` ist
+ * `loeschen`, wenn der Ordner liegen blieb, sonst `git`. Wer das Ergebnis nicht braucht, uebergeht es.
  */
 export function worktreeEntfernen(pfad, repoRoot, melden = zeileAufStderr) {
   ausgabenZurueck(pfad, repoRoot, melden);
   if (cwdLiegtIn(pfad)) process.chdir(repoRoot);
-  gitIm(repoRoot, ["worktree", "remove", "--force", pfad]);
-  rmSync(pfad, { recursive: true, force: true });
-  rmSync(halterPfad(pfad), { force: true });
+  // Beide Schritte mit fester Frist (Issue #2936): Ein haengender Aufruf hielt den ganzen Runner an.
+  const gitZeit = fristUeberschritten(abh.git(repoRoot, ["worktree", "remove", "--force", pfad], { timeout: ABBAU_GRENZE_MS }));
+  // Auch nach der Frist von git: Der Ordner soll trotzdem weg, wenn das Loeschen gelingt.
+  const loeschenZeit = ordnerLoeschen(pfad);
+  // Der Halter bleibt, solange der Ordner liegt: Die Reste-Bereinigung des naechsten Laufs raeumt beides.
+  if (!loeschenZeit) rmSync(halterPfad(pfad), { force: true });
+  if (!gitZeit && !loeschenZeit) return null;
+  return { schritt: loeschenZeit ? "loeschen" : "git", pfad, grenzeMin: ABBAU_GRENZE_MS / 60_000 };
+}
+
+/**
+ * Die Frist je Schritt beim Abbau einer Arbeitskopie (Issue #2936): fest, keine Einstellung. Der
+ * Normalfall dauert Sekunden; wer an die Frist kommt, haengt.
+ */
+export const ABBAU_GRENZE_MS = 5 * 60_000;
+
+/** Ob ein Kindprozess an seiner Frist oder durch ein Signal endete, statt fertig zu werden. */
+function fristUeberschritten(res) {
+  return res?.error?.code === "ETIMEDOUT" || (Boolean(res?.signal) && res?.status === null);
+}
+
+/**
+ * Loescht den Ordner einer Arbeitskopie. Unter POSIX als `rm -rf` mit der Frist des Abbaus, unter
+ * Windows weiter ueber `rmSync`. Liefert `true`, wenn die Frist ablief; ein anderer Fehlschlag wirft
+ * wie bisher `rmSync`.
+ */
+function ordnerLoeschen(pfad) {
+  if (process.platform === "win32") {
+    rmSync(pfad, { recursive: true, force: true });
+    return false;
+  }
+  const res = abh.loeschen(pfad, ABBAU_GRENZE_MS);
+  if (fristUeberschritten(res)) return true;
+  if (res?.error || res?.status !== 0) {
+    throw new Error(t("loeschenGescheitert", { pfad, fehler: res?.error?.message ?? (res?.stderr || `Exit ${res?.status}`).trim() }));
+  }
+  return false;
 }
 
 /**
@@ -527,6 +1292,15 @@ const HALTER_ENDUNG = ".halter";
 
 function halterPfad(pfad) {
   return `${pfad}${HALTER_ENDUNG}`;
+}
+
+/**
+ * Schreibt den Halter von `pfad` mit `pid` neu (Issue #2729, Plan #2727, E1): Das pruefende Kind
+ * der Pruefung je Karte uebernimmt so den Stand, aus dem es laeuft, und das Aufraeumen eines
+ * spaeteren Starts laesst ihn stehen, solange es lebt — auch wenn sein Starter schon beendet ist.
+ */
+export function halterSchreiben(pfad, pid = process.pid) {
+  writeFileSync(halterPfad(pfad), JSON.stringify({ host: hostname(), pid, seit: abh.jetzt().toISOString() }) + "\n", "utf-8");
 }
 
 /**
@@ -635,7 +1409,7 @@ export function befundeZurueck(pfad, repoRoot, melden = zeileAusgeben) {
 /**
  * Raeumt liegengebliebene Worktrees dieses Repos auf — beim Start jeder Kette.
  *
- * Ein harter Absturz laesst den Ordner unter dem Temp-Verzeichnis und den Eintrag in
+ * Ein harter Absturz laesst den Ordner unter seiner Wurzel (`wurzelFuer`) und den Eintrag in
  * `git worktree list` zurueck; beide muessen weg, sonst legt der naechste Lauf einen
  * zweiten Worktree neben einen toten. Liefert die entfernten Pfade.
  *
@@ -653,8 +1427,34 @@ export function worktreesAufraeumen(repoRoot, praefixName = "kette", behalten = 
   gitIm(repoRoot, ["worktree", "prune"]);
   const praefix = worktreePraefix(repoRoot, praefixName);
   const entfernt = [];
-  const wurzel = tempWurzel();
-  const namen = readdirSync(wurzel).filter((n) => n.startsWith(praefix));
+  const wurzeln = [wurzelFuer(repoRoot, praefixName)];
+  // Reste am festen Ort vor #2756, den gleichnamige Projekte teilten: geraeumt wird dort wie
+  // ueberall nur, was nachweislich zu diesem Repo gehoert (`gehoertZumRepo`).
+  const alterOrt = FESTER_ORT_PRAEFIXE.has(praefixName) ? alterFesterOrt(repoRoot) : null;
+  if (alterOrt && !wurzeln.includes(alterOrt)) wurzeln.push(alterOrt);
+  // Reste am alten Ort (Issue #2683, Plan #2579, E7): Bis #2683 lag der Arbeitsbereich zum
+  // Veroeffentlichen im Temp-Verzeichnis. Ein toter Eintrag dort blockiert nichts, belegt aber
+  // Platz und verwirrt `git worktree list`; geraeumt wird mit derselben Halter-Pruefung.
+  const alt = tempWurzel();
+  if (!wurzeln.includes(alt)) wurzeln.push(alt);
+  let gemeinsamGelesen;
+  const gemeinsam = () => {
+    if (gemeinsamGelesen === undefined) gemeinsamGelesen = gemeinsamesGitVerzeichnis(repoRoot);
+    return gemeinsamGelesen;
+  };
+  for (const wurzel of wurzeln) entfernt.push(...wurzelAufraeumen(wurzel, praefix, repoRoot, behalten, gemeinsam));
+  return entfernt;
+}
+
+/** Raeumt die Reste mit `praefix` unter einer Wurzel; liefert die entfernten Pfade. */
+function wurzelAufraeumen(wurzel, praefix, repoRoot, behalten, gemeinsam) {
+  const entfernt = [];
+  let namen;
+  try {
+    namen = readdirSync(wurzel).filter((n) => n.startsWith(praefix));
+  } catch {
+    return entfernt;
+  }
   for (const name of namen) {
     const pfad = join(wurzel, name);
     if (name.endsWith(HALTER_ENDUNG)) {
@@ -666,9 +1466,13 @@ export function worktreesAufraeumen(repoRoot, praefixName = "kette", behalten = 
     // Der Ordner eines lebenden Runners ist kein Rest (Issue #1183): Ihn zu raeumen zerstoerte
     // die Arbeit einer Kette, die in einer anderen Session laeuft.
     if (halterLebt(pfad)) continue;
-    // Ueber den realpath (Issue #1372): Gelistet wird unter dem realpath des Temp-Verzeichnisses,
+    // Ueber den realpath (Issue #1372): Gelistet wird unter dem realpath der Wurzel,
     // und ein frueher notierter Pfad kann noch ueber den Symlink laufen.
     if (behalten && pfad === echterPfad(behalten)) continue;
+    // Ein gleichnamiges Projekt teilt Praefix und, im Temp-Verzeichnis, die Wurzel (Issue #2756):
+    // Sein Worktree ist kein Rest dieses Repos, auch wenn sein Halter tot ist. `worktreeEntfernen`
+    // loeschte den Ordner sonst, nachdem `git worktree remove` hier gescheitert waere.
+    if (!gehoertZumRepo(pfad, gemeinsam)) continue;
     worktreeEntfernen(pfad, repoRoot);
     entfernt.push(pfad);
   }
@@ -818,6 +1622,8 @@ export function gitResteAusnahmen(cfg) {
     // Die Merkdatei des Spiegels (Issue #2504) legt der Runner selbst im Worktree an:
     // Laufzeit-Zustand, kein Code-Zustand.
     SPIEGEL_DATEI,
+    // Die Umleitung des lokalen Boards (Issue #2788) legt der Runner ebenso selbst im Worktree an.
+    BOARD_UMLEITUNG_DATEI,
   ];
 }
 
@@ -836,12 +1642,36 @@ export function gitRestePathspec(ausnahmen = gitResteAusnahmen()) {
  * Scheitert `git status`, wirft die Funktion einen `Error` (Issue #1858, Plan #1853, E3): Der
  * Runner faengt ihn und bricht ueber `fail` ab, `worktree.mjs` meldet ihn als `ok: false`.
  * `spawn` ersetzt den git-Aufruf im Test (Plan #1199, E6).
+ *
+ * Mit `pfade: true` liefert die Funktion statt der Porcelain-Zeilen die offenen Pfade selbst
+ * (Issue #2551, Plan #2546, E8): gelesen aus `git status --porcelain -z`, bei einer Umbenennung
+ * oder Kopie beide Namen, unverfolgte Dateien einzeln statt als Ordner. Ignorierte Dateien zaehlen
+ * nicht. Die Uebernahme eines Pakets misst daran, ob es eine Datei beruehrt, an der der Mensch
+ * offen arbeitet.
  */
-export function gitReste(cwd = process.cwd(), cfg = null, { spawn = spawnSync } = {}) {
-  const res = spawn("git", ["status", "--porcelain", ...gitRestePathspec(gitResteAusnahmen(cfg))], { encoding: "utf-8", cwd });
+export function gitReste(cwd = process.cwd(), cfg = null, { spawn = spawnSync, pfade = false } = {}) {
+  const art = pfade ? ["--porcelain", "-z", "--untracked-files=all"] : ["--porcelain"];
+  const res = spawn("git", ["status", ...art, ...gitRestePathspec(gitResteAusnahmen(cfg))], { encoding: "utf-8", cwd });
   if (res.status !== 0) throw new Error(t("gitStatusFehler"));
   // Im Worktree laesst die Merkdatei des Spiegels die gespiegelten Einstellungen weg, solange
   // ihr Inhalt unveraendert ist (Issue #2504); in der Hauptkopie gibt es sie nicht.
   const merk = spiegelLesen(cwd);
+  if (pfade) return offenePfade(res.stdout).filter((pfad) => !nochGespiegelt(cwd, merk, `   ${pfad}`));
   return res.stdout.split(/\r?\n/).filter((zeile) => zeile.trim() !== "" && !nochGespiegelt(cwd, merk, zeile));
+}
+
+/**
+ * Die Pfade aus der Ausgabe von `git status --porcelain -z`: je Eintrag `XY <pfad>`, bei `R` und
+ * `C` folgt der alte Name als eigener Eintrag ohne Statusfeld. Beide Namen zaehlen.
+ */
+function offenePfade(ausgabe) {
+  const teile = ausgabe.split("\0");
+  const pfade = [];
+  for (let i = 0; i < teile.length; i++) {
+    const eintrag = teile[i];
+    if (eintrag.length < 4) continue;
+    pfade.push(eintrag.slice(3));
+    if (/[RC]/.test(eintrag.slice(0, 2)) && teile[i + 1]) pfade.push(teile[++i]);
+  }
+  return [...new Set(pfade)];
 }

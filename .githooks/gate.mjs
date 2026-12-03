@@ -47,6 +47,7 @@ export const TEXTE = Object.freeze({
     gitFehler: "{kommando} schlug fehl: {fehler}",
     pruefungEndete: "die Pruefung endete {ergebnis} ({cmd})",
     bereichslauf: "die Pruefung lief eingegrenzt auf den Bereich '{bereich}' und deckt den Commit nicht — bitte '{hilfe}' ohne --area fahren",
+    einzelnachweis: "die Pruefung lief nur als Einzelnachweis von '{cmd}' und deckt den Commit nicht — bitte '{hilfe}' ohne --only fahren",
     loeschungNichtGeprueft: "Loeschung nicht geprueft",
     nichtGeprueft: "nicht geprueft",
     geaendert: "nach der Pruefung geaendert",
@@ -73,6 +74,7 @@ export const TEXTE = Object.freeze({
     gitFehler: "{kommando} failed: {fehler}",
     pruefungEndete: "the check ended {ergebnis} ({cmd})",
     bereichslauf: "the check ran limited to the area '{bereich}' and does not cover the commit — please run '{hilfe}' without --area",
+    einzelnachweis: "the check ran only as the single proof of '{cmd}' and does not cover the commit — please run '{hilfe}' without --only",
     loeschungNichtGeprueft: "deletion not checked",
     nichtGeprueft: "not checked",
     geaendert: "changed after the check",
@@ -230,6 +232,13 @@ function preCommit(zusammenfassungPfad) {
     ab(text("bereichslauf", { bereich: daten.bereichWahl, hilfe: HILFE }));
   }
 
+  // Ebenso der Einzelnachweis (Issue #2699): `--only` faehrt genau eine Pruefung, bestimmt
+  // `geaendert` und `hashes` aber aus dem Anker. Eine einzelne gruene Pruefung ist kein Nachweis
+  // fuer den ganzen Stand.
+  if (typeof daten.nurBefehl === "string") {
+    ab(text("einzelnachweis", { cmd: daten.nurBefehl, hilfe: HILFE }));
+  }
+
   const geprueft = daten.hashes;
   const imIndex = indexHashes();
   for (const { status, pfad } of indexEintraege()) {
@@ -310,7 +319,10 @@ async function commitMsg(nachrichtDatei) {
     strengeAb("configUnlesbar", { pfad: CONFIG_PFAD });
   }
   const { strengeVergleich, abschwaechungText, normalisiereConfig } = await ladeStrenge();
-  const { abschwaechungen } = strengeVergleich(normalisiereConfig(alt).config, normalisiereConfig(neu).config);
+  // Ohne Streichen (Plan #2593 E2, E5): Eine entfallene Uebersteuerung der Prueferzahl im alten Stand
+  // zaehlt, sonst saehe ihr Umzug nach reviewStages wie eine Absenkung aus.
+  const lies = (config) => normalisiereConfig(config, { streichen: false }).config;
+  const { abschwaechungen } = strengeVergleich(lies(alt), lies(neu));
   if (abschwaechungen.length === 0) return;
   const liste = abschwaechungen.map((a) => `  - ${abschwaechungText(a)}`).join("\n");
   const unbeaufsichtigt = typeof process.env.KIT_AGENT_MODEL === "string" && process.env.KIT_AGENT_MODEL.trim() !== "";
@@ -408,7 +420,7 @@ function kartenpruefungAnstossen(hook) {
   if (!res.error && res.status === 0) {
     process.stderr.write(res.stderr || "");
     if (process.env.SANDBOX_RUNTIME === "1") {
-      process.stderr.write(process.env.KIT_AGENT_MODEL ? text("inSandboxRunner", { hook }) : text("inSandbox", { hook, kommando: "node .claude/kit/night.mjs --card-check --again" }));
+      process.stderr.write(process.env.KIT_AGENT_MODEL ? text("inSandboxRunner", { hook }) : text("inSandbox", { hook, kommando: "node .claude/kit/night.mjs --card-check --detach" }));
     }
   } else {
     const grund = res.error?.message ?? [(res.stderr || "").trim(), text("exitCode", { status: res.status })].filter(Boolean).join(" — ");

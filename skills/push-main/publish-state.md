@@ -31,7 +31,7 @@ Herkunft; der Skill gibt sie unverändert weiter, denn mit diesem Stand des Kits
 (Plan #2145, E16). Dann nennt er in einer Zeile das `ergebnis` mit den Karten aus `karten` und
 darunter die Zeile zum Code-Review: das `ergebnis` aus `codeReview` mit seinem `grund`, danach
 die Zusammenfassung `zeile` unverändert (Plan #2533, E9, E10). Ist `codeReview` `null`, entfällt
-sie. Gehandelt wird allein nach `ergebnis`:
+sie; `vor-push` heißt, das Code-Review läuft erst in Schritt 2 (Plan #2837, E11). Gehandelt wird allein nach `ergebnis`:
 
 - **`gruen`** — der Build-Dienst hat `commit` grün geprüft, `commit` enthält jeden lokalen Commit
   und den Kopf jedes fremden Prüfzweigs und folgt als Fast-Forward auf `origin/<mainBranch>`.
@@ -48,6 +48,19 @@ sie. Gehandelt wird allein nach `ergebnis`:
   Eine interaktive Sitzung darf den Aufruf einmal wiederholen, als eigenen Aufruf allein in der
   Zeile; eine Sitzung des Runners (gesetztes `KIT_AGENT_MODEL`) tut es nicht.
 - **`nichts`** — es gibt nichts zu veröffentlichen.
+
+**Rückfall bei einem Hook des Projekts** (Plan #2579, E9). Ist `ergebnis` `nicht-lesbar` und nennt
+`ursache` einen Hook des Projekts, holt der Skill in der Hauptkopie mit dem bisherigen `git`-Aufruf,
+der in der Sandbox läuft und wie bisher eine Freigabe braucht, und fragt `publish-state` danach ohne
+eigenen Abruf ab, je Zeile ein Aufruf; für die übrigen Netz-Schritte dieses Laufs gilt der Rückfall
+aus `worktree.md`:
+
+```bash
+git fetch --prune origin
+node .claude/kit/worktree.mjs publish-state --no-fetch
+```
+
+Gehandelt wird dann nach dem `ergebnis` dieses zweiten Aufrufs.
 
 **Freigabe im Fernbetrieb** (Pro, Issue #2528, Plan #2521 E19, Regel `R-remote-approval`). Fehlt die
 getippte Phrase, geht es nach `gruen` nur mit der Freigabe des Kunden am Board weiter. `<commit>` ist
@@ -110,18 +123,23 @@ veröffentlichen?“ Alles außer `ja` (im englischen Projekt `yes`) endet ohne 
 `--result red` (Sicherheitsprüfung `rot`) oder `--result aborted` (sonst) fest, beide mit
 `--reason`. Nach einem `ja` vermerkt die Bestätigung „ohne Sicherheitsprüfung veröffentlicht“.
 
-Ebenso das Code-Review (Plan #2533, E10; Kriterium 4 der fachlichen Quelle #2329): Ohne
-`ergebnis` `gruen` in `codeReview` gibt nur das ausdrückliche `ja` des Menschen frei, auch wenn die
-Reparatur nach drei Nachprüfungen nicht grün ist. Ein `ergebnis` `entfallen` gibt ohne Frage frei,
-denn die Strenge schaltet das Code-Review aus; ist `codeReview` `null`, entfällt die Frage. Sonst
-fragt der Skill wörtlich: „Code-Review für <commit> nicht grün: <ergebnis oder keines>. Ohne grünes
-Code-Review veröffentlichen?“ Ist zugleich die Sicherheitsprüfung nicht grün, fragt er beide
-gemeinsam, in einer Frage: „Sicherheitsprüfung und Code-Review für <commit> nicht grün:
-<ergebnis der Sicherheitsprüfung oder keine>, <ergebnis des Code-Reviews oder keines>. Ohne sie
-veröffentlichen?“ Ein Nein endet ohne Push; zum Code-Review allein hält `attempt` den Anlauf mit
-`--result red` (Code-Review `rot`) oder `--result aborted` (sonst) fest, beide mit `--reason`; bei der gemeinsamen Frage gilt die Regel der
-Sicherheitsprüfung oben. Nach einem `ja` vermerkt die Bestätigung „ohne grünes Code-Review
-veröffentlicht“, nach der gemeinsamen Frage beide Vermerke.
+**Pro.** Danach das Code-Review, unmittelbar vor dem Push (Plan #2837, E2, E3, E11). In der
+Hauptkopie, als eigener Aufruf allein in der Zeile, `<commit>` ist der volle Wert aus `publish-state`:
+
+```bash
+node .claude/kit/worktree.mjs code-review-run --commit <commit>
+```
+
+Seine Frist ist die Restzeit bis 10 Minuten nach `code delivery begin`, abzüglich einer Minute für
+den Push; das rechnet das Kommando. Zeile, Einträge, Halt bei `rot`, das Ende ohne Push ohne
+Menschen und der Vermerk gelten wie in `code-review.md` (Plan #2858, E10): Kein `ja` bei `gemeldet`
+oder einem Ausfall des Code-Reviews; beides geht als Eintrag in die Sammelmeldung, und der Push
+geht weiter. Nur bei `rot`, einem Fund KRITISCH der Art Sicherheit oder ohne erkennbare Art, fragt
+der Skill wörtlich: „Code-Review für <commit> nicht grün: rot. Ohne grünes Code-Review
+veröffentlichen?“ Nur `ja` gibt frei; ein Nein endet ohne Push, `attempt` hält den Anlauf mit
+`--result red` und `--reason` fest. Nach einem `ja` vermerkt die Bestätigung „ohne grünes
+Code-Review veröffentlicht“. Die Frage zur Sicherheitsprüfung steht davor und für sich, eine
+gemeinsame Frage gibt es nicht mehr.
 
 Dann der veröffentlichte Stand vor dem Push, in der Hauptkopie; seine Ausgabe ist `<basis>`, und
 Anläufe mit derselben Basis zählen zu einer Veröffentlichung:
@@ -133,7 +151,7 @@ git rev-parse origin/<mainBranch>
 Dann der Push, `<commit>` ist der volle Wert aus `publish-state`:
 
 ```bash
-git push origin <commit>:<mainBranch>
+node .claude/kit/worktree.mjs push --commit <commit> --to main
 ```
 
 Der Push geht ohne Worktree, ohne Prüflauf und ohne Commit: Hinaus geht genau der Commit, den der
@@ -141,7 +159,8 @@ Build-Dienst geprüft hat, bei erreichbarem Code-Host in höchstens 10 Minuten u
 Den Schutz des Hauptzweigs prüft der Code-Host am Commit selbst (#1346). **Kein `--force`.** Wird
 der Push abgewiesen, ist `origin` seit `publish-state` weitergelaufen: Der Skill hält den Anlauf mit
 `--result aborted --reason "<Meldung>"` fest und endet; ein neues `push main` liest den Stand neu.
-Endet der Lauf hier ohne Push, nach einem Nein zur Sicherheitsprüfung oder einem abgewiesenen Push,
+Endet der Lauf hier ohne Push, nach einem Nein zur Sicherheitsprüfung oder zum Code-Review, ohne Menschen nach Rot
+oder Ausfall des Code-Reviews oder nach einem abgewiesenen Push,
 meldet er das wie oben, mit `--build gruen`.
 
 > `Schritt 3 von 4 — Anlauf und Nullpunkt (laeuft)`
@@ -175,7 +194,7 @@ node .claude/kit/worktree.mjs catch-up-check
 Bei `nachziehen: true` zieht die Hauptkopie nach, je Zeile ein Aufruf:
 
 ```bash
-git fetch origin <mainBranch>
+node .claude/kit/worktree.mjs fetch
 git rebase origin/<mainBranch>
 ```
 
@@ -185,10 +204,11 @@ bringt so den Release-Commit und die Reparatur-Commits der Prüfung je Karte in 
 Schritt 8. Bei `nachziehen: false` gilt Schritt 8: `grund` nennen, die Kommandos als kopierbare
 Zeile, kein Nach-Push-Schritt.
 
-Zuletzt der eigene Prüfzweig, `<zweig>` ist der Wert aus `publish-state`:
+Zuletzt der eigene Prüfzweig, `<zweig>` ist der Wert aus `publish-state`; das Kommando löscht genau
+ihn:
 
 ```bash
-git push --force-with-lease=refs/heads/<zweig>:<commit> origin --delete <zweig>
+node .claude/kit/worktree.mjs push --delete check-branch --lease <commit>
 ```
 
 Gelöscht wird nur der eigene Prüfzweig und nur, solange er auf `<commit>` steht; die Lease
@@ -206,9 +226,22 @@ Nachweiszeile:
 ```
 
 Dazu das Ergebnis der Sicherheitsprüfung aus `sicherheit` mit ihren Befunden, nach einem `ja`
-„ohne Sicherheitsprüfung veröffentlicht“, die Zeile zum Code-Review aus `codeReview` mit `zeile`,
-nach einem `ja` dazu „ohne grünes Code-Review veröffentlicht“, ob das lokale `<mainBranch>` nachgezogen wurde oder mit
+„ohne Sicherheitsprüfung veröffentlicht“, die Zeile zum Code-Review aus der Ausgabe von `code-review-run` nach `code-review.md` samt den
+Einträgen in die Sammelmeldung, nach einem `ja` auf `rot` dazu „ohne grünes Code-Review veröffentlicht“, ob das lokale `<mainBranch>` nachgezogen wurde oder mit
 welchem Grund nicht und ob der Prüfzweig gelöscht ist. Hat das Projekt einen Mutationstest
 eingerichtet, steht `Mutationstest: im Build-Dienst gelaufen, Ergebnis im Build-Log` dort. Der
-CI-Hinweis entfällt: Der Build-Dienst hat vor dem Push geprüft. Den Hinweis auf den nächsten Schritt
-und die Schlusszeile zu `nichtGemeldet` gibt der Skill wie in Schritt 9.
+CI-Hinweis entfällt: Der Build-Dienst hat vor dem Push geprüft. Den Hinweis auf den nächsten Schritt,
+die Sammelmeldung (`notice flush`) und die Schlusszeile zu `nichtGemeldet` gibt der Skill wie in Schritt 9.
+
+**Im Veröffentlichungslauf** (Pro, Plan #2642, A4, E15). Denselben Weg ohne Rückfrage fährt der
+Veröffentlichungslauf mit `node .claude/kit/worktree.mjs publish-run --run <id>`, ohne Sitzung und
+ohne diesen Skill. Er weicht dreifach ab: Geprüft wird gegen den Zustand des Laufs statt gegen
+`publish-state` — veröffentlicht wird der grün geprüfte Kopf des Laufstands, wenn Sicherheitsprüfung
+und Code-Review an ihm `gruen` sind (`entfallen` genügt dort nicht); das Code-Review läuft dort
+einmal je Anlauf in der Phase `veroeffentlichen` am Endstand, bei Rot veröffentlicht der Lauf nicht und er als Fast-Forward auf
+`origin/<mainBranch>` folgt; später fertige Karten und fremde Prüfzweige halten ihn nicht an. Den
+Nach-Push-Schritt aus `RELEASING.md` fährt er nicht, denn auf dem Rechner des Taktgebers ist die
+Hauptkopie nicht die des Menschen; die Hauptkopie des laufenden Rechners zieht er nur nach
+`catch-up-check` mit `nachziehen: true` nach. `code delivery end` trägt das Modell des Laufs statt
+des Modells einer Sitzung. Frei wird wie hier nur der Prüfzweig des laufenden Rechners, mit Lease auf
+den geprüften Commit.

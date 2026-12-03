@@ -15,7 +15,7 @@ Zuerst holt die **Hauptkopie** den veröffentlichten Stand und fragt, ob eine Vo
 des Runners übernommen werden darf — in dieser Reihenfolge:
 
 ```bash
-git fetch origin <mainBranch>
+node .claude/kit/worktree.mjs fetch
 node .claude/kit/worktree.mjs check-preparation
 ```
 
@@ -24,6 +24,33 @@ mit dem eben geholten Stand (Plan #1243, E10). Gefragt wird `check-preparation` 
 wo eine Kette mit dem Ziel „Veröffentlichung vorbereitet“ den Stand unbeaufsichtigt vorbereitet (#1995).
 In Pro entfällt er: Dort gibt es keine Vorbereitung (Plan #2145, E14), und der Worktree entsteht
 auf dem lokalen `<mainBranch>` wie bei `uebernehmen: false`.
+
+**Die Netz-Schritte des Kits** (Plan #2579, E8). Holen und Übertragen gehen in `push main` über
+eigene Schritte des Kits: `worktree.mjs fetch` holt `<mainBranch>` in die Hauptkopie,
+`worktree.mjs push … --to main|check-branch|full-check-branch` überträgt nach `<mainBranch>`, auf den
+eigenen Prüfzweig der Prüfung je Karte oder auf den Prüfzweig `pushCheck.branch` des vollen Laufs
+(Issue #2754), `worktree.mjs push --delete check-branch|full-check-branch --lease <sha>` löscht ihn
+nur, solange er auf `<sha>` steht. Die Einrichtung nimmt genau diese Schritte von der Sandbox aus: Sie nehmen kein freies
+Argument, kennen kein `--force` und laufen darum ohne Rückfrage. `worktree.mjs in` bleibt in der
+Sandbox, denn es führt einen beliebigen Befehl aus.
+
+**Rückfall bei einem Hook des Projekts** (E9). Liegt im Projekt ein ausführbarer Hook `pre-push`
+oder `reference-transaction`, auch über `core.hooksPath`, weist jeder dieser Schritte mit einer
+Meldung ab, die den Hook nennt; `publish-state` meldet ihn als `ursache` von `nicht-lesbar`. Ein
+Hook ist ein fremder Befehl und läuft nicht außerhalb der Sandbox. Dann nimmt der Skill den
+bisherigen `git`-Aufruf, der in der Sandbox läuft und wie bisher eine Freigabe braucht, und für die
+übrigen Netz-Schritte dieses Laufs gleich ihn:
+
+- `worktree.mjs fetch` → `git fetch origin <mainBranch>`
+- `worktree.mjs push --in <pfad> --to main` → `git -C <pfad> push origin HEAD:<mainBranch>`
+- `worktree.mjs push --commit <commit> --to main` → `git push origin <commit>:<mainBranch>`
+- `worktree.mjs push --in <pfad> --to full-check-branch` → `git -C <pfad> push origin HEAD:refs/heads/<zweig>`
+- `worktree.mjs push --delete check-branch --lease <sha>` und
+  `worktree.mjs push --delete full-check-branch --lease <sha>` →
+  `git push --force-with-lease=refs/heads/<zweig>:<sha> origin --delete <zweig>`
+
+Jede andere Abweisung ist kein Rückfall: Sie gilt an ihrer Stelle wie ein abgewiesener Push oder
+ein gescheitertes Holen.
 
 **Die Basis festhalten** (Plan #1831, E15). Direkt nach dem Fetch, in der Hauptkopie; die Ausgabe
 ist `<basis>` in jedem `code delivery end` dieses Laufs:
@@ -78,9 +105,13 @@ Beim Nicht-Übernehmen ruft der Skill hier kein `code delivery end`: Der Versuch
 erst sein Ausgang meldet sich. Die Datei der Vorbereitung liest nur `--way vorbereitet`, und eine
 übernommene Vorbereitung wird erst nach ihrer Meldung in Schritt 7 verworfen (Plan #1831, E15).
 
-Das Kommando `create` räumt liegengebliebene Release-Worktrees ab, legt den neuen außerhalb des
-Repos an, spiegelt `.claude/` hinein (Kit-Kopie, Config, Token) und gibt den Pfad als JSON
-aus. Die Worktrees des Runners (`kette`, `pruefung`) bleiben unberührt.
+Das Kommando `create` räumt liegengebliebene Release-Worktrees ab, legt den neuen am festen Ort
+`~/.cache/claude-workflow-kit/worktrees/<projekt>-<kennung>/` außerhalb des Projekts an (die Kennung aus dem
+Pfad des Projekts trennt gleichnamige Projekte; geräumt wird nur, was zu diesem Repo gehört), spiegelt `.claude/`
+hinein (Kit-Kopie, Config, Token) und gibt den Pfad als JSON aus. Den Ordner dieses Projekts gibt die
+Einrichtung der Sandbox zum Schreiben frei, je Rechner in `.claude/settings.local.json` und nur ihn, nicht die
+Ordner anderer Projekte (Issue #2940); mit und ohne Sandbox ist es derselbe, und der Mensch setzt dafür keinen
+Ort für Zwischendateien von Hand (Plan #2579, E6). Die Worktrees des Runners (`kette`, `pruefung`) bleiben unberührt.
 
 Der Worktree setzt auf dem **lokalen** `<mainBranch>` auf — dem Batch, der hinausgehen
 soll — oder auf dem vorbereiteten Commit, und wird dort mit dem veröffentlichten Stand
@@ -128,13 +159,10 @@ Schritt 7 fährt dann, was in der Vorbereitung offen blieb (das Feld `offen`): d
 Prüfzweig, das Warten auf den Build-Dienst und der Push auf `<mainBranch>` nur bei Grün,
 wie im Abschnitt „Weg über den Build-Dienst" (Plan #1243, E17). Den Mutationstest hat der vorbereitende
 Lauf über genau diesen Stand gefahren; sein Ergebnis nennt der Bericht in Schritt 9 aus dem
-Feld `mutation` von `check-preparation` (Plan #1671, E4). Ein offener Punkt `Gewackelt: <cmd> — Entscheidung beim push main` (ein Wackler im Lauf
-der Vorbereitung, Plan #1395, E14) wird wie jeder offene Punkt vor dem Push in Schritt 7 erfragt,
-mit der Frage aus Schritt 5: Der Skill nennt die Prüfung und fragt „Trotzdem fortfahren? (ja/nein)“;
-nur `ja` pusht. Die Fortschrittszeilen zählen die entfallenen Schritte nicht mit.
-
-Vor der Frage nennt der Skill die Reparaturkandidaten aus
-`pro run effectiveness -- candidates`.
+Feld `mutation` von `check-preparation` (Plan #1671, E4). Ein offener Punkt `Gewackelt: <cmd> …` (ein Wackler im Lauf der Vorbereitung) wird nicht
+erfragt (Plan #2858, E9): Der Skill nennt die Prüfung und die Reparaturkandidaten aus
+`pro run effectiveness -- candidates`, schreibt den Eintrag der Sammelmeldung wie in `red-run.md`
+und pusht in Schritt 7 weiter. Die Fortschrittszeilen zählen die entfallenen Schritte nicht mit.
 
 **Abhängigkeiten im frischen Worktree.** Er trägt nur, was versioniert ist, plus das
 gespiegelte `.claude/`. Braucht ein Pflichtcheck Abhängigkeiten **im Projektverzeichnis**
@@ -148,7 +176,8 @@ Vermischung, die dieser Weg beendet — im Vorfall teilten sich zwei `mvn verify
 `target/`. Caches **außerhalb** des Projektverzeichnisses (`~/.m2`, npm-Cache) gelten
 weiter und brauchen nichts. Lässt sich die Installation nicht herstellen, endet der Lauf
 **ohne Commit und ohne Push** mit diesem Grund: Ein Check, der an fehlenden Abhängigkeiten
-scheitert, wird nie als grüner Lauf gemeldet und nie ausgelassen.
+scheitert, wird nie als grüner Lauf gemeldet und nie ausgelassen. Die Meldung nennt dazu, was
+`red-run.md` zur Sandbox sagt.
 
 **Zu Schritt 7.**
 

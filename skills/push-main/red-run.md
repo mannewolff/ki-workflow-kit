@@ -21,11 +21,26 @@ Bleibt sie rot, ist sie rot wie bisher.
   erzeugt ihn wieder — ein stehengebliebener Worktree wäre genau der Rest, den dieser Weg
   beseitigt.
 
-**Nach einem Wackler hält der Skill vor dem Commit an** (Plan #1395, E13). Unmittelbar
-nach dem grünen Lauf, vor Schritt 6, liest er den Block `Fuer den Abschlussbericht:`
-**dieses** Laufs. Auslöser ist allein eine Zeile `Gewackelt:` ohne den Zusatz
-`(früherer Lauf vom …)` — sie steht für das Feld `gewackelt` an einem Eintrag in
-`laufen[]` dieses Laufs. Nie ausgelöst wird der Halt durch `gewackeltKarte` oder eine
+**Die Sandbox als mögliche Ursache** (Plan #2579, E10). Nach einem roten Prüflauf oder
+gescheiterter Installation im Worktree (Schritt 3) liest der Skill, als eigenen Aufruf:
+
+```bash
+printenv SANDBOX_RUNTIME
+```
+
+Bei `1` nennt die Meldung die Sandbox als mögliche Ursache: Im Teil für den PO steht in
+Alltagssprache, dass die Abschirmung der Sitzung die Prüfung verhindert haben kann; unter den
+Einzelheiten für den Support der Weg, den Schritt freizugeben — den roten Befehl außerhalb der
+Sandbox erneut ausführen oder den gesperrten Ort oder Host in den Einstellungen der Sandbox
+(`/sandbox`) freigeben. Der Mensch entscheidet wie bisher; der Skill gibt nichts selbst frei. Ob das
+Rot an der Sandbox liegt, lässt sich nicht sicher erkennen, darum „mögliche Ursache“. Bei leerer
+Ausgabe oder einem anderen Wert entfällt der Satz.
+
+**Nach einem Wackler fragt der Skill nicht, er meldet** (Plan #2858, E9; Regel
+`R-only-security-halts`). Unmittelbar nach dem grünen Lauf, vor Schritt 6, liest er den Block
+`Fuer den Abschlussbericht:` **dieses** Laufs. Auslöser ist allein eine Zeile `Gewackelt:` ohne den
+Zusatz `(früherer Lauf vom …)` — sie steht für das Feld `gewackelt` an einem Eintrag in
+`laufen[]` dieses Laufs. Nie ausgelöst wird der Eintrag durch `gewackeltKarte` oder eine
 vorige Zusammenfassung. Dann, in dieser Reihenfolge:
 
 1. Die gewackelten Prüfungen mit Namen nennen, die `Gewackelt:`-Zeilen unverändert.
@@ -38,12 +53,23 @@ vorige Zusammenfassung. Dann, in dieser Reihenfolge:
    Es liest `.claude/wirksamkeit.json` der Hauptkopie und gibt je Kandidat eine Zeile
    `Reparaturkandidat: <cmd> — <n> Wackler im Zeitfenster` aus; leere Ausgabe heißt kein
    Kandidat.
-3. Wörtlich fragen: „Trotzdem fortfahren? (ja/nein)“ Nur `ja` fährt fort mit Schritt 6.
-   Alles andere endet wie ein roter Lauf: kein Commit, kein Push, weiter mit Schritt 8,
-   der Worktree wird abgebaut.
+3. Je gewackelter Prüfung ein Eintrag der Sammelmeldung, nach der
+   Transportregel: Datei `<tmpdir>/wackler.json` stückweise per Shell anlegen, eine Liste mit je
+   Prüfung `{ "regel": "pruefung-gewackelt", "gegenstand": "<cmd>", "text": "<Gewackelt:-Zeile> — beheben oder als schwankend hinnehmen" }`,
+   dann
 
-`checks.mjs run` endet in diesem Fall mit Exitcode 0 — die Prüfung ist bestanden, die
-Entscheidung liegt beim Menschen.
+   ```bash
+   node .claude/kit/board.mjs notice add --file <tmpdir>/wackler.json
+   ```
+
+   Ein Fehlschlag dieses Aufrufs wird gemeldet und hält nicht an. Weiter mit Schritt 6, ohne
+   Frage; die Sammelmeldung schreibt Schritt 9.
+
+`checks.mjs run` endet in diesem Fall mit Exitcode 0 — die Prüfung ist bestanden, erst rot,
+dann grün auf demselben Stand ist ein schwankender Prüflauf und kein roter.
+
+**Ohne Wackler** ruft der Skill `pro run effectiveness -- candidates` ebenfalls, an
+derselben Stelle: Reparaturkandidaten ohne Wackler werden genannt, halten aber nicht an.
 
 **Nach einem roten Prüflauf legt der Skill die Reparaturkarten an** (Plan #2087, A1, A4). Der
 Lauf der Push-Stufe sammelt alle Funde: Eine rote Prüfung beendet ihn nicht, jede Prüfung
@@ -95,8 +121,8 @@ Ausgang von `attempt` ohne Push:
 **Zu Schritt 9.**
 
 **Wackler und Reparaturkandidaten.** Der Bericht nennt jede `Gewackelt:`-Zeile des
-Prüflaufs unverändert samt der Antwort des Menschen auf die Rückfrage. Ohne sie und ohne
-Reparaturkandidaten entfällt der Absatz.
+Prüflaufs unverändert und dazu, dass sie als Eintrag in die Sammelmeldung ging. Ohne sie und
+ohne Reparaturkandidaten entfällt der Absatz.
 
 Dazu nennt er jede Zeile `Reparaturkandidat:` aus
 `pro run effectiveness -- candidates` (Schritt 5).

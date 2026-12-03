@@ -141,27 +141,49 @@
   node board.mjs issue-review reviewers --author <modell>
   node board.mjs issue-review check [--path-only]
   node board.mjs issue-review matrix
+  node board.mjs issue-review resume <id>
+      Ob die juengste Pruefrunde liegengeblieben ist (Issue #2666, Regel R-review-resume): JSON
+      { zustand einarbeiten|nachschreiben|neu|null, runde, stufe, grund }.
   node board.mjs issue-review roles --stage <requirement|plan|issue> --author <model>
-  node board.mjs issue-review review-brief --role <rolle> --file <ziel> (--id <N> | --material-file <pfad> [--source-ref <commit>])
+  node board.mjs issue-review review-brief --role <rolle> --file <ziel> (--id <N> | --material-file <pfad> [--source-ref <commit>]) [--cards-from <commit> [--cards-only <N,M>]]
       Montiert den Pruefauftrag eines Pruefers aus kit/rollen/<rolle>.md (Issue #1380).
       --source-ref: Blob-Quellen aus dem Baum dieses Commits statt aus dem Arbeitsbaum;
       unbekannter Commit: Fehler commit-unbekannt, keine Datei (Issue #2181).
+      --cards-from: Karten der Commits ab diesem Commit bis --source-ref (sonst HEAD) mit
+      Akzeptanzkriterium und Patches fuer die Rolle auftragstreue; Antwort mit karten,
+      ohneKriterium, ohneKarte. Nur mit --role auftragstreue entfaellt --material-file;
+      ohne --cards-from weist die Rolle mit platzhalter-offen ab (Issue #2584).
+      --cards-only: nur diese Karten pruefen (das Buendel des Code-Reviews), je Karte
+      alle ihre Commits ab --cards-from; leer: keine Karte (Issue #2720).
       --role mehrfach: je Rolle ein Teil hinter '--- ROLLE <name> ---' (Issue #1869).
       Nicht zu verwechseln mit 'issue brief <id>', dem Umsetzungsauftrag einer Karte.
   node board.mjs issue-review start --reviewer <name> | --code-review --brief <datei> --output <datei> [--timeout-min <n>]
       Startet einen fremden Pruefer ohne Shell mit angehaengter Lesegrenze (Issue #1381).
+      Kann das Kit Familie oder Lesegrenze nicht bestimmen, startet nichts: fehler keine-familie oder
+      keine-lesegrenze mit dem fehlenden Feld in feld (Issue #2602); roles endet dann mit Exit 1.
       --timeout-min: beendet ihn nach n Minuten, Antwort fehler zeitgrenze ohne Ausgabedatei (Issue #1991).
   node board.mjs issue-review security-result --file <antwort> --base <anker> [--cards]
       Wertet die Antwort der Sicherheitspruefung aus (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG ohne Angreifer, Grenze oder Folge wird HINWEIS. --cards legt je Befund
       KRITISCH/WICHTIG eine [Task]-Karte im Backlog an oder kommentiert die offene mit demselben Titel.
-  node board.mjs issue-review review-result --file <antwort> [--base <anker> --cards] [--reviewer <modell>]
+  node board.mjs issue-review review-result --file <antwort> [--base <anker> --cards] [--reviewer <modell>] [--brief <auftrag>]
       Wertet die Antwort der Rolle code-review aus, das nachgeholte Review nach einem Hotfix (Issue #2055):
       JSON { ergebnis ok|kritisch|ausfall, befunde }; ein Fund KRITISCH haelt an. Je Befund datei aus
       der Zeile Fundstelle (ohne sie ?) und kennung '<Art> in <Datei>' (Issue #2538). --cards legt je
-      Kennung eines Funds WICHTIG eine [Task]-Karte 'Code-Review: <kennung>' mit kit:review-finding an,
-      kommentiert die offene derselben Kennung oder meldet abgewiesen, wenn eine Karte in Done einen
-      Kommentar 'Abgewiesen:' traegt (Issue #2539); --reviewer nennt das Autor-Modell der Karten.
+      Fund KRITISCH oder WICHTIG eine [Task]-Karte 'Code-Review: <kennung>' mit kit:review-finding an,
+      auch fuer einen Folgefund (Issue #2841), bei gleichem Titel mit der Fundstelle als Zusatz.
+      Die Zeile 'Bekannt: #N' gilt nur, wenn der Auftrag --brief #N als Fundkarte nennt: Dann bekommt
+      #N einen Kommentar, oder der Fund ist abgewiesen, wenn #N in Done einen Kommentar 'Abgewiesen:'
+      traegt; je Befund stehen bekannt und abgewiesen (Issue #2842). --reviewer nennt das Autor-Modell der Karten.
+  node board.mjs issue-review fidelity-result --file <antwort> [--expect-cards <N,M>] [--cards --base <anker>] [--reviewer <modell>] [--brief <auftrag>]
+      Wertet den Teil auftragstreue einer Antwort aus (Issue #2585): JSON { ergebnis ok|kritisch|ausfall,
+      befunde } mit karte, abweichung, anforderung, datei, kennung; die Stufe folgt der Abweichung
+      (fehlt KRITISCH, unbelegt und ungefragt WICHTIG). --cards legt je Fund KRITISCH oder WICHTIG
+      eine [Task]-Karte mit kit:review-finding an (Issue #2841), bucht 'Bekannt: #N' mit --brief
+      wie review-result (Issue #2842); ein Fund unbelegt wird Kommentar an der offenen Karte 'Code-Review: test in <Datei>',
+      die seine Karte als Verursacher nennt. review-result laesst den Teil auftragstreue ausser Betracht.
+      --expect-cards nennt die Karten des Auftrags: Hat eine davon weder Fund noch die Zeile
+      'Karte #N: keine Abweichung', ist das Ergebnis ausfall (Issue #2759).
   node board.mjs issue-review code-reviewer --authors <modell,modell>
       Pruefer des selbsttaetigen Code-Reviews (Issue #2538): JSON { reviewer } mit dem eingestellten,
       wenn seine Modellfamilie keiner Autorfamilie entspricht, sonst dem ersten Eintrag der Art command
@@ -210,7 +232,11 @@
       install traegt ihn in den Zeitplan des Betriebssystems ein (macOS LaunchAgent, Linux und WSL2 crontab-Zeile mit
       Marker), mit absolutem node und Projektordner im Abstand pacer.intervalMinutes; uninstall entfernt ihn; status
       nennt die Pfade, meldet einen fehlenden und zeigt den letzten Durchgang aus .claude/taktgeber.log. JSON. Pro-Teil
-      pacer: in Community die Pro-Meldung wie edition gate pacer und Exit 3.
+      pacer: in Community die Pro-Meldung wie edition gate pacer und Exit 3. Auf dem Rechner aus pacer.machine traegt
+      install dazu den Eintrag des Veroeffentlichungslaufs ein, uninstall entfernt ihn mit (Issue #2711).
+  node board.mjs publish-run install|uninstall   der Eintrag des Veroeffentlichungslaufs im Zeitplan (Issue #2711, Plan
+      #2642 E9, E10): alle 10 Minuten publish-run.sh, im Kit-Repo node .claude/kit/night.mjs --publish-run --resume,
+      mit absolutem node und dem PATH dieses Aufrufs; uninstall entfernt ihn. JSON. Tor wie pacer.
   node board.mjs app projects [--root <pfad>] [--settings <pfad>]   JSON: die Projekte fuer die Projektauswahl der
       Desktop-App, mit --root die Suche der Einstellungs-Oberflaeche, sonst die Projektliste des Rechners (Issue #1898,
       Plan #1895 E3). --settings nennt die settings.mjs fuer die Suche, wenn neben dem Kit keine liegt (Issue #1994).
@@ -263,7 +289,7 @@ import { spawnSync } from "node:child_process";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.3.0";
+const KIT_VERSION = "6.4.0";
 
 // Die Hilfe gibt es je Kommando genau einmal, englisch, in jedem Projekt (Issue #1557, Plan
 // #1548 E7). Sie antwortet, bevor ein Teil geladen ist (Plan #1199, E2).
@@ -563,11 +589,14 @@ Usage:
       The read boundary per reviewer; kind command without it is not available
       ('keine Lesegrenze'). 'rollen' names the missing role files of all stages.
   node board.mjs issue-review matrix
+  node board.mjs issue-review resume <id>
+      Whether the latest review round was left lying (Issue #2666, rule R-review-resume): JSON
+      { zustand einarbeiten|nachschreiben|neu|null, runde, stufe, grund }.
   node board.mjs issue-review roles --stage <requirement|plan|issue> --author <model>
       'rollenDateien' names pfad and rolleVorhanden per role.
       Cast and roles of the stage from reviewStufen; the author drops out.
       With --stage plan, KIT_PLAN_REVIEWER (1 or 2) sets the reviewer count ahead of reviewStufen.
-  node board.mjs issue-review review-brief --role <role> --file <target> (--id <N> | --material-file <path> [--source-ref <commit>])
+  node board.mjs issue-review review-brief --role <role> --file <target> (--id <N> | --material-file <path> [--source-ref <commit>]) [--cards-from <commit> [--cards-only <N,M>]]
       Review brief for a reviewer, not the implementation brief of 'issue brief <id>'.
       Puts kit/rollen/<role>.md with the list of kinds and the document (--id: from
       the board, with 'Requirement:' and 'Template:') or material (--material-file;
@@ -577,19 +606,37 @@ Usage:
       one part per role after '--- ROLLE <name> ---', output with rollen (Issue #1869).
       --source-ref: blob sources from the tree of this commit instead of the working
       tree; an unknown commit is an error, no file is written (Issue #2181).
+      --cards-from: the cards of the commits from this commit to --source-ref (else
+      HEAD) with acceptance criteria and patches for the role auftragstreue; output
+      with karten, ohneKriterium, ohneKarte. With --role auftragstreue alone,
+      --material-file is not needed; without --cards-from the role is rejected with
+      platzhalter-offen (Issue #2584).
+      --cards-only: check only these cards (the bundle of the code review), each with
+      all its commits from --cards-from; empty: no card (Issue #2720).
   node board.mjs issue-review start --reviewer <name> | --code-review --brief <file> --output <file> [--timeout-min <n>]
       --timeout-min: stops it after n minutes, answer fehler zeitgrenze without output file (Issue #1991).
   node board.mjs issue-review security-result --file <answer> --base <anchor> [--cards]
       Evaluates the answer of the security check (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG without attacker, boundary or consequence becomes HINWEIS. --cards creates
       one [Task] card in the backlog per KRITISCH/WICHTIG finding or comments on the open one with that title.
-  node board.mjs issue-review review-result --file <answer> [--base <anchor> --cards] [--reviewer <model>]
+  node board.mjs issue-review review-result --file <answer> [--base <anchor> --cards] [--reviewer <model>] [--brief <brief>]
       Evaluates the answer of the code-review role, the review made up after a hotfix (Issue #2055):
       JSON { ergebnis ok|kritisch|ausfall, befunde }; a KRITISCH finding stops. Each finding carries datei
       from the Fundstelle line (without it ?) and kennung '<Art> in <file>' (Issue #2538). --cards creates
-      one [Task] card 'Code-Review: <kennung>' with kit:review-finding per kennung of a WICHTIG finding,
-      comments on the open one with that kennung, or reports abgewiesen when a card in Done carries a
-      comment 'Rejected:' (Issue #2539); --reviewer names the author model of the cards.
+      one [Task] card 'Code-Review: <kennung>' with kit:review-finding per KRITISCH or WICHTIG finding,
+      also for a follow-up finding (Issue #2841), with the location added when the title is taken.
+      The line 'Bekannt: #N' only counts when the brief --brief names #N as a finding card: then #N
+      gets a comment, or the finding is abgewiesen when #N in Done carries a comment 'Rejected:';
+      each finding carries bekannt and abgewiesen (Issue #2842). --reviewer names the author model of the cards.
+  node board.mjs issue-review fidelity-result --file <answer> [--expect-cards <N,M>] [--cards --base <anchor>] [--reviewer <model>] [--brief <brief>]
+      Evaluates the auftragstreue part of an answer (Issue #2585): JSON { ergebnis ok|kritisch|ausfall,
+      befunde } with karte, abweichung, anforderung, datei, kennung; the severity follows the deviation
+      (fehlt KRITISCH, unbelegt and ungefragt WICHTIG). --cards creates one [Task] card with
+      kit:review-finding per KRITISCH or WICHTIG finding (Issue #2841), books 'Bekannt: #N' with --brief
+      like review-result (Issue #2842); an unbelegt finding becomes a comment on the open card 'Code-Review: test in <file>'
+      that names its card as causer. review-result leaves the auftragstreue part out of account.
+      --expect-cards names the cards of the brief: if one of them has neither a finding nor the line
+      'Karte #N: keine Abweichung', the result is ausfall (Issue #2759).
   node board.mjs issue-review code-reviewer --authors <model,model>
       Reviewer of the automatic code review (Issue #2538): JSON { reviewer } with the configured one if
       its model family matches no author family, otherwise the first entry of kind command of another
@@ -599,7 +646,8 @@ Usage:
       argument — from lesegrenze or reviewLesegrenze, otherwise from the table (codex:
       --sandbox read-only). Needs 'node .claude/kit/board.mjs*' in
       sandbox.excludedCommands. Output { ok, reviewer, lesegrenze, ausgabe, zeichen };
-      errors (exit 1) keine-lesegrenze, lesegrenze-aufgehoben with schalter
+      errors (exit 1) keine-familie and keine-lesegrenze with the missing field in feld (Issue #2602;
+      roles then ends with exit 1), lesegrenze-aufgehoben with schalter
       (--full-auto, --dangerously-bypass-approvals-and-sandbox, --sandbox/-s except
       read-only, -c sandbox_mode, --profile/-p), auftrag-fehlt, nicht-im-path, ausfall
       with exit and an excerpt of stderr.
@@ -652,6 +700,19 @@ Usage:
       holds the values behind the lines about commit, push and release from the table
       MELDUNG_WERTE (Issue #1833). 'begriffe' lists the developer terms a message for the PO
       must not use, in the project language (Issue #2292). Read-only.
+
+  node board.mjs notice add --file <json> [--run <id>]
+  node board.mjs notice flush [--run <id>]
+      The collective notice of a run (Issue #2882, Plan #2858 E2, E3, E4): add enters one
+      entry { regel, gegenstand, text, wert?, grenze? } or a list of them into the store of
+      the run under .claude/lauf/ (not versioned); the same 'regel | gegenstand' in one run
+      stays one entry, the latest value wins. flush writes the new entries into at most one
+      [Human] card per run in Backlog, titled 'Notices of the run <run> from <date>' (German
+      'Meldungen des Laufs …'), one line '- [ ] Notice: <regel> | <gegenstand> — <text>' per
+      entry under '## Task'. An entry whose key stands with an empty box on an open card of
+      that title is left out; a card in Done counts as done. No new entry, no card. The run
+      is --run, else KIT_NIGHT_RUN, else every call up to the next flush. Output: add
+      { lauf, eintraege, schluessel }, flush { lauf, karte, neu, ausgelassen }.
 
   node board.mjs doctor [--report]   checks the setup, changes nothing; plain text, exit 0 only when all set (Issue #1777).
       --report also saves a report for support as a file, usually under .claude/doctor/ (Issue #1893).
@@ -715,7 +776,13 @@ Usage:
       with absolute node and project folder at the interval pacer.intervalMinutes; uninstall
       removes it; status names the paths, reports a missing one and shows the last pass from
       .claude/taktgeber.log. JSON. Pro part pacer: in Community the pro message like edition gate
-      pacer and exit 3.
+      pacer and exit 3. On the machine from pacer.machine install also enters the publish run,
+      uninstall removes it as well (Issue #2711).
+
+  node board.mjs publish-run install|uninstall
+      The publish run in the schedule (Issue #2711, Plan #2642 E9, E10): every 10 minutes
+      publish-run.sh, in the kit repo node .claude/kit/night.mjs --publish-run --resume, with
+      absolute node and the PATH of this call; uninstall removes it. JSON. Gate like pacer.
 
   node board.mjs app projects [--root <path>] [--settings <path>]
       JSON for the project picker of the desktop app: with --root the folder and its direct
@@ -907,7 +974,7 @@ const { BEGRIFFE } = await import("./texte/entwicklerbegriffe.mjs");
 /** Ein Text des Einstiegs in der Projektsprache (Issue #1477, E13). */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
 /** Die Achsen von board.mjs, englisch wie jeder Name, den das Kommando annimmt (Issue #1557). */
-const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "doctor", "update", "release", "pro", "edition", "app", "config", "pacer"];
+const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "notice", "doctor", "update", "release", "pro", "edition", "app", "config", "pacer", "publish-run"];
 /**
  * Bricht mit einer Meldung ab wie `fail` aus den Grundlagen, das Praefix in der Projektsprache.
  * `fail` selbst stellen die Grundlagen um (Issue #1483).
@@ -1753,6 +1820,19 @@ async function taktgeberZeitplan(command) {
 }
 
 /**
+ * Die Achse `publish-run` (Issue #2711, Plan #2642, E9, E10): der Eintrag des Veroeffentlichungslaufs
+ * im Zeitplan, alle 10 Minuten `night.mjs --publish-run --resume`. Hinter demselben Tor wie `pacer`:
+ * Der Eintrag liegt im Pro-Teil des Taktgebers.
+ */
+async function laufZeitplan(command) {
+  const teil = await proTeilLaden("pacer");
+  if (teil === null) return;
+  const { exit, ergebnis } = await teil.publishRunBefehl(command, { repoRoot: configWurzel() });
+  if (exit !== 0) abbruch(ergebnis.fehler);
+  out(ergebnis);
+}
+
+/**
  * Antwortet fuer die Achsen vor Proxy-Neustart und Config-Zwang; `true`, wenn eine geantwortet hat.
  *
  * `pro run` reicht seine Argumente roh an die Auswertung weiter, die selbst entscheidet, was
@@ -1777,6 +1857,10 @@ async function fruehAntworten(argv) {
   }
   if (argv[0] === "pacer") {
     await taktgeberZeitplan(argv[1]);
+    return true;
+  }
+  if (argv[0] === "publish-run") {
+    await laufZeitplan(argv[1]);
     return true;
   }
   if (PRO_ACHSEN.includes(argv[0])) {
@@ -1875,16 +1959,31 @@ async function main() {
     await dispatchHook(command, HELP);
   } else if (axis === "scenarios") {
     await dispatchSzenarien(command);
-  } else if (axis === "config") {
-    out(await configAntwort(command));
-  } else if (axis === "names") {
+  } else {
+    out(await antwortAchse(axis, command, args));
+  }
+}
+
+/**
+ * Die Achsen, deren Antwort ein JSON auf stdout ist: `config`, `notice` und `names`; jede andere
+ * weist den Aufruf nach der Hilfe ab. Ein eigener Verteiler, damit `main` flach bleibt.
+ */
+async function antwortAchse(axis, command, args) {
+  if (axis === "config") return configAntwort(command);
+  if (axis === "notice") {
+    // Die Sammelmeldung je Lauf (Issue #2882): Eintraege sammeln und am Ende schreiben. Nur
+    // flush braucht das Board; add schreibt allein die Ablage des Laufs.
+    const { dispatchNotice } = await import("./night/meldungen.mjs");
+    const tracker = command === "flush" ? resolveTracker(loadConfig()) : null;
+    return dispatchNotice(command, args, { tracker, root: configWurzel() });
+  }
+  if (axis === "names") {
     // Achse ohne Unterbefehl (Issue #1558): die festen Zeilen in der Projektsprache.
     const language = projektSprache(readWorkflowConfig());
-    out({ language, lines: festeZeilen(language), contract: vertragWoerter(language), delivery: meldungWoerter(language), begriffe: BEGRIFFE[language] });
-  } else {
-    process.stdout.write(HELP);
-    abbruch(t("unbekannteAchse", { achse: axis, erwartet: ACHSEN.join(" | ") }));
+    return { language, lines: festeZeilen(language), contract: vertragWoerter(language), delivery: meldungWoerter(language), begriffe: BEGRIFFE[language] };
   }
+  process.stdout.write(HELP);
+  return abbruch(t("unbekannteAchse", { achse: axis, erwartet: ACHSEN.join(" | ") }));
 }
 
 // Nur als CLI ausfuehren, nicht beim Import (z. B. durch die node:test-Suite, #135).

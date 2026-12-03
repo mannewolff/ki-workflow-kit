@@ -51,19 +51,19 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 ---
 
 ## The three stop points (never automated)
-<!-- de: 33a94485488e -->
+<!-- de: 1883c1b20912 -->
 
 <!-- rule: R-stop-go -->
 
-1. **GO (step 4):** move the issue to Ready. Claude waits. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. A second exception applies in Pro projects: a repair card with the label `kit:repair` that the repair loop created from a red result of the check per card is moved to Ready by the runner itself and implemented without a GO, even when nobody has started a run; it fixes only a finding of that check, every other card of the same plan stays blocked, and after a green re-check it stands in In review (loop: "Unattended operation (optional)", paragraph on the check per card). A third one, also in Pro: cards with `kit:review-finding` from the code review per card are moved by the runner without a GO only at the end of a run over Ready started by the human (rule `R-card-code-review`). The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on (`goal:implementation`, `goal:push-prepared`); both only take effect together with `kit:night`. The next push (step 7) takes the decisions of the run along. In remote operation the customer gives the GO by a button on the board (chapter `remote-operation`, rule `R-remote-approval`).
+1. **GO (step 4):** move the issue to Ready. Claude waits. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. A second exception applies in Pro projects: a repair card with the label `kit:repair` that the repair loop created from a red result of the check per card is moved to Ready by the runner itself and implemented without a GO, even when nobody has started a run; it fixes only a finding of that check, every other card of the same plan stays blocked, and after a green re-check it stands in In review (loop: "Unattended operation (optional)", paragraph on the check per card). The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on (`goal:implementation`, `goal:push-prepared`); both only take effect together with `kit:night`. The next push (step 7) takes the decisions of the run along. In remote operation the customer gives the GO by a button on the board (chapter `remote-operation`, rule `R-remote-approval`).
 
 <!-- rule: R-stop-push -->
 
-2. **Push (step 7):** trigger phrase `push main`. Claude does not push autonomously. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase.
+2. **Push (step 7):** trigger phrase `push main`. Claude does not push autonomously. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase. **Pro.** The typed phrase `push main unattended` releases the state that is checked green at the end of the publish run, including its repairs; this is no fourth stop point (chapter `publish-run`).
 
 <!-- rule: R-stop-merge -->
 
-3. **Merge (step 8):** trigger phrase `merge production`. Claude does not merge. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase.
+3. **Merge (step 8):** trigger phrase `merge production`. Claude does not merge. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase. **Pro.** With `push main unattended merge production` the publish run starts `/merge-production` without the typed phrase `merge production`; only the human still merges the pull request.
 
 <!-- rule: R-stop-hotfix-rollback -->
 
@@ -76,7 +76,11 @@ No stop point: **backing up.** The typed phrase from `triggers.backup` (default 
 ---
 
 ## Decide instead of asking
-<!-- de: e2dad808b5cd -->
+<!-- de: e03e465ee725 -->
+
+<!-- rule: R-only-security-halts -->
+
+**Only security halts.** Within a run, only what touches security or data loss halts. Every other limit runs through and is reported as an entry of the collective report. Details: chapter `runner`, rule `R-halt-groups`.
 
 <!-- rule: R-decide-instead-of-asking -->
 
@@ -89,7 +93,10 @@ A session that writes a document or runs unattended decides every ambiguity outs
 ```
 - E1: <question in one sentence>
   Chosen: <way>. Rejected: <alternative>. Reason: <one sentence, referring to the requirement, the existing state or the order of priorities>. Rollback: <trivial | one file | migration>.
+  Reported: <former class>
 ```
+
+The line `Reported:` only stands where a stop question used to stand.
 
 <!-- rule: R-decision-location -->
 
@@ -104,15 +111,13 @@ A session that writes a document or runs unattended decides every ambiguity outs
 **The stop class.** Only these questions halt:
 
 1. Data loss or a migration without a way back.
-2. Security: permissions, authentication, secrets, network access.
-3. Contracts to the outside: an interface someone else uses, for instance a name, a marker or a format that the kit and kanban-kit both read or write (form in `CLAUDE-Plan.md`, P14).
-4. A contradiction in the requirement itself, for instance two acceptance criteria that exclude each other.
-5. A change to gates, stop points or the process (W1 to W4).
-6. A deviation from the business occasion: a plan or an implementation deviates from a submitted template or from the goal of the requirement, or answers itself a question the requirement left open about appearance, the place of a view or a business boundary.
+2. Security: permissions, authentication, secrets, network access, also weakening a security check or lowering the configured strictness.
+
+Moving a scope or quality limit (budget, word limit, mark, time frame) is no stop question: the session takes the smallest reversible intervention and reports limit, old and new value and the ways back according to rule `R-collective-report`.
 
 <!-- rule: R-only-stop-class-halts -->
 
-Only a question from this class halts, and every halt carries exactly one question. Everything else — explicitly also edge cases, naming questions (except names that such a contract fixes), error paths, orders and the question which test is meant — is decided. The arbiter is the order from "Priorities in conflicts of goals"; when in doubt the smallest reversible intervention wins. **A protected file is not a question but an action.** If a package has to change a file only a human may write (the settings under `.claude/`), it halts with the label `kit:protected` instead of `kit:clarify`: with `kit:clarify` a decision is waiting, with `kit:protected` an action. Like the trace label of the check, the label has to be created once per board; only the human may remove it, after making the change themselves. The halt comment begins with `## Protected file` (in a German project `## Geschuetzte Datei`), followed by the part for the PO, names every file with the quoted line after the separator line `### Details for support` and notes as its last line `Label kit:protected gesetzt` or, if the label is missing on the board, `Label kit:protected nicht gesetzt` — the card is only released after a halt with the label set, which the human answers by removing the label. The case is recognised before the start (gate in the runner, `issue brief`, `issue check-form` I8) and, if only the writing fails, in the fallback of the session or in the catch of the runner.
+Only a question from this class halts, and every halt carries exactly one question. Everything else — explicitly also edge cases, naming questions, error paths, orders and the question which test is meant — is decided. The former classes contract to the outside, contradiction in the requirement, change to the process and deviation from the business occasion are decided and noted with `Reported:`; with a contract with the other project (form in `CLAUDE-Plan.md`, P14) the session decides only its own side. The arbiter is the order from "Priorities in conflicts of goals"; when in doubt the smallest reversible intervention wins. **A protected file is not a question but an action.** If a package has to change a file only a human may write (the settings under `.claude/`), it halts with the label `kit:protected` instead of `kit:clarify`: with `kit:clarify` a decision is waiting, with `kit:protected` an action. Like the trace label of the check, the label has to be created once per board; only the human may remove it, after making the change themselves. The halt comment begins with `## Protected file` (in a German project `## Geschuetzte Datei`), followed by the part for the PO, names every file with the quoted line after the separator line `### Details for support` and notes as its last line `Label kit:protected gesetzt` or, if the label is missing on the board, `Label kit:protected nicht gesetzt` — the card is only released after a halt with the label set, which the human answers by removing the label. The case is recognised before the start (gate in the runner, `issue brief`, `issue check-form` I8) and, if only the writing fails, in the fallback of the session or in the catch of the runner.
 
 <!-- rule: R-reviews-are-input -->
 
@@ -249,14 +254,14 @@ Scope alone therefore no longer decides: a change to twelve files without weighi
 ---
 
 ## Kanban board (5 columns)
-<!-- de: ed223257a490 -->
+<!-- de: 52c6fdd7547e -->
 
 <!-- rule: R-board-columns -->
 
 | Column | Meaning | Who moves |
 |--------|---------|-----------|
 | Backlog | Idea or issue with open questions | Both |
-| Ready | Released, counts as GO | Only the human (exceptions: implementation stage of the chain under variant B; repair cards with `kit:repair` and cards with `kit:review-finding` in Pro, rule `R-card-code-review`) |
+| Ready | Released, counts as GO | Only the human (exceptions: implementation stage of the chain under variant B; repair cards with `kit:repair` in Pro) |
 | In progress | Current work, one issue at a time | AI at the start |
 | In review | Locally finished, not pushed | AI at completion; origin documents: the kit, when the plan is through |
 | Done | Human has tested, push done | Only the human |
@@ -341,9 +346,9 @@ A file in the repo would make the working tree unclean, and on that the runner s
 Four rules that apply independently of the review stage and carry the frame of the process — meant is the review stage (`reviewStages`), not the stage of a mandatory check (`stage`) and not the stage of the chain. They quote sentences from the core and its chapters, the places name their identifiers; a proposal that overrides one of them is no change of detail but a change of the design — and with that a question of the stop class.
 
 ### W1 — The three stop points stay human `[Urteil]`
-<!-- de: 01bc5ab170b2 -->
+<!-- de: e53ede71f1ac -->
 
-GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`.
+GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. `push main unattended` only releases the green final state of the publish run, with the addition `merge production` also the start of `/merge-production`; the human merges the pull request. `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`, rule `R-publish-run`.
 
 ### W2 — The Git workflow is strictly binding `[Urteil]`
 <!-- de: 605461e5c6ae -->
@@ -351,9 +356,9 @@ GO (move an issue to Ready), push (`push main`), merge (`merge production`). A t
 No force push to `mainBranch` or `productionBranch` without an explicit individual instruction; hooks are not bypassed with `--no-verify` without an explicit individual instruction; `productionBranch` is never pushed directly. Place: rule `R-git-absolute`.
 
 ### W3 — Red mandatory checks block the push mechanically `[Urteil]`
-<!-- de: 035bc9393f38 -->
+<!-- de: 2d891aba188b -->
 
-All **affected** `buildChecks` of the **due stage** run green before pushing; untouched areas are left out with evidence, and a check that cannot be run locally is noted in the completion report, not concealed. The mechanics stay unchanged and hard, only their scope depends on the point in time: **No mandatory check drops out of the overall process**: every check of every stage runs **once** before the release — package and push stage at `push main` or in the preparation of the chain for exactly the commit `push main` takes over unchanged; in Pro with a build service they run in the check per card, whose green checked commit `push main` publishes unchanged, otherwise in the build service at `push main` on the check branch; the merge stage runs at `merge production`. No commit without green evidence, no takeover of a red or changed state. A check that was first red and then green in the single repetition has passed; red and red blocks. A proposal that turns a check into a recommendation or lowers a threshold lifts the mechanics. **A quality measurement below its mark is a case of exactly these mechanics**: a red mandatory check that blocks like every other — **no fourth stop point**, no decision place of its own, and lowering the mark is the lowering of a threshold from the sentence before. **The only exception to the point in time is the hotfix** (`hotfix production`, Pro): the checks with `deferOnHotfix`, static analysis and the review run only after delivery, and the next `push main` catches them up; all others run before, and a red run blocks there too. Places: rule `R-affected-checks-green`, rule `R-checks-staged`, rule `R-no-mandatory-check-dropped`, rule `R-quality-measurement`, rule `R-push-stage-commit`, rule `R-red-check-retried-once`, rule `R-hotfix-checks-after-delivery`.
+All **affected** `buildChecks` of the **due stage** run green before pushing; untouched areas are left out with evidence, and a check that cannot be run locally is noted in the completion report, not concealed. The mechanics stay unchanged and hard, only their scope depends on the point in time: **No mandatory check drops out of the overall process**: every check of every stage runs **once** before the release — package and push stage at `push main` or in the preparation of the chain for exactly the commit `push main` takes over unchanged; in Pro with a build service they run in the check per card, whose green checked commit `push main` publishes unchanged, otherwise in the build service at `push main` on the check branch; the merge stage runs at `merge production`. No commit without green evidence, no takeover of a red or changed state. A check that was first red and then green in the single repetition has passed; red and red blocks. A proposal that turns a check into a recommendation or lowers a threshold lifts the mechanics. **A quality measurement below its mark is reported and does not halt** — **no fourth stop point**, no decision place of its own; lowering the mark remains a lowering of the strictness. **The only exception to the point in time is the hotfix** (`hotfix production`, Pro): the checks with `deferOnHotfix`, static analysis and the review run only after delivery, and the next `push main` catches them up; all others run before, and a red run blocks there too. Places: rule `R-affected-checks-green`, rule `R-checks-staged`, rule `R-no-mandatory-check-dropped`, rule `R-quality-measurement`, rule `R-push-stage-commit`, rule `R-red-check-retried-once`, rule `R-hotfix-checks-after-delivery`.
 
 ### W4 — The order of priorities in conflicts of goals `[Urteil]`
 <!-- de: a08b16229aaa -->

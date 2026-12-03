@@ -9,21 +9,33 @@ disable-model-invocation: true
 # Merge Production
 
 Kapitel interaktiv: release
-Kapitel unbeaufsichtigt: release, remote-operation
+Kapitel unbeaufsichtigt: release, remote-operation, publish-run
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release`, unbeaufsichtigt `Geladen: Kern, release, remote-operation`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release`, unbeaufsichtigt `Geladen: Kern, release, remote-operation, publish-run`.
 
 Schritt 8 des 8-Schritt-Prozesses: Einen Pull Request von `mainBranch` nach `productionBranch` erstellen. Der Merge selbst ist Mannes Aufgabe.
 
-**Dieser Skill darf von Claude nicht autonom gezogen werden.** Er läuft nur auf die explizite Trigger-Phrase des Menschen.
+**Dieser Skill darf von Claude nicht autonom gezogen werden.** Er läuft nur auf die explizite Trigger-Phrase des Menschen. **Pro.** Einzige Ausnahme ist der Veröffentlichungslauf mit gesetztem `KIT_PUBLISH_RUN` (Abschnitt „Im Veröffentlichungslauf“).
 
 ## Trigger-Phrase
 
-Der Mensch tippt: `merge production` (oder die in `.claude/workflow.config.json` unter `triggers.merge` konfigurierte Phrase).
+Der Mensch tippt: `merge production` (oder die in `.claude/workflow.config.json` unter `triggers.merge` konfigurierte Phrase). **Pro.** Ohne Phrase läuft der Skill allein mit gesetztem `KIT_PUBLISH_RUN` im Veröffentlichungslauf (Abschnitt „Im Veröffentlichungslauf“).
 
 Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin merge production getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht gemerged. Siehe Regel `R-message-limits`.
 
-**Pro. Im Fernbetrieb** (`hosting.mode: "provider"` und `KIT_DIALOG=board`, Regel `R-remote-approval`) ersetzt dieselbe Freigabe des Kunden am Board, die `push main` ersetzt hat, auch diese Phrase, für denselben Commit. Fehlt die getippte Phrase, prüft der Skill sie nach Schritt 2 und vor Schritt 3: `<sha origin/<mainBranch>>` ist die Ausgabe von `git rev-parse origin/<mainBranch>` nach `git fetch origin <mainBranch>`, `<karten>` sind die Nummern der Commits aus Schritt 2, deren Betreff auf `(Issue #N)` endet, mit Komma getrennt; der Aufruf steht allein in der Zeile: `node .claude/kit/board.mjs issue dialog approval --commit <sha origin/<mainBranch>> --cards <karten>`. Nur mit `freigegeben: true` geht es weiter, und der Bericht nennt `karte` und `kommentar` der Freigabe. Sonst endet der Lauf mit dem `grund`, ohne Pull Request und mit `code delivery end … --outcome nicht-veroeffentlicht`; `kein-fernbetrieb` heißt, es gilt die getippte Phrase, und ein gescheiterter Aufruf gilt wie `keine-freigabe`. Den Pull Request legt der Skill an wie sonst; zusammengeführt wird er beim Anbieter, bis das Ziel `hosting.publish` die Auslieferung übernimmt.
+Eine Nachricht mit `push main unattended merge production` ist kein `merge production`: Sie startet den Veröffentlichungslauf (`/push-unattended`, Kapitel `publish-run`), nicht diesen Skill.
+
+**Pro. Im Fernbetrieb** (`hosting.mode: "provider"` und `KIT_DIALOG=board`, Regel `R-remote-approval`) ersetzt dieselbe Freigabe des Kunden am Board, die `push main` ersetzt hat, auch diese Phrase, für denselben Commit. Fehlt die getippte Phrase, prüft der Skill sie nach Schritt 2 und vor Schritt 3: `<sha origin/<mainBranch>>` ist die Ausgabe von `git rev-parse origin/<mainBranch>` nach `git fetch origin <mainBranch>`, `<karten>` sind die Nummern der Commits aus Schritt 2, deren Betreff auf `(Issue #N)` endet, mit Komma getrennt; der Aufruf steht allein in der Zeile: `node .claude/kit/board.mjs issue dialog approval --commit <sha origin/<mainBranch>> --cards <karten>`. Nur mit `freigegeben: true` geht es weiter, und der Bericht nennt `karte` und `kommentar` der Freigabe. Sonst endet der Lauf mit dem `grund`, ohne Pull Request und mit `code delivery end … --outcome nicht-veroeffentlicht`; `kein-fernbetrieb` heißt, es gilt die getippte Phrase, und ein gescheiterter Aufruf gilt wie `keine-freigabe`. Den Pull Request legt der Skill an wie sonst; zusammengeführt wird er beim Anbieter, bis das Ziel `hosting.publish` die Auslieferung übernimmt. Mit gesetztem `KIT_PUBLISH_RUN` entfällt diese Prüfung, denn die Phrase des Laufs gibt den Stand frei (Abschnitt „Im Veröffentlichungslauf“).
+
+**Teile neben diesem Skill** (Issue #2927), unter `.claude/skills/merge-production/`. Der Skill
+liest einen Teil erst, wenn sein Fall eintritt, und fährt ihn, wie er dort steht; „Zu Schritt <n>.“
+ist der Absatz zu seinem Schritt.
+
+- `publish-run.md` — in Pro mit gesetztem `KIT_PUBLISH_RUN`, Abschnitt „Im Veröffentlichungslauf“, vor Schritt 1.
+- `return-point.md` — in Pro in Schritt 3, nach dem Vorab-Halt.
+- `short-path.md` — in Pro nach Schritt 3, Abschnitt „Der kurze Weg“, vor dem Worktree.
+- `catch-up.md` — in Schritt 5, vor Schritt 6.
+- `flaky.md` — in Schritt 6, nach dem grünen Lauf.
 
 ## Ablauf
 
@@ -118,7 +130,7 @@ mit hinaus. Die CI urteilt weiter über genau den Stand, der veröffentlicht wir
 Das Ergebnis entscheidet:
 
 - **`rot`: kein PR.** Der Skill nennt die roten Jobs mit Namen und endet. Dieselbe Härte wie beim buildChecks-Gate — ein Release ist der teuerste Zeitpunkt für eine Warnung, die man überliest. **Exit-Code 1 der Achse wird wie `rot` behandelt**, denn ein Adapterfehler darf kein Freifahrtschein sein. Den Halt meldet er mit `--outcome nicht-veroeffentlicht` wie in Schritt 2.
-- **`laeuft`:** Der Skill nennt die laufenden Jobs und fragt genau einmal: `CI läuft noch. PR trotzdem erstellen? (ja/nein)`. Nur die Antwort `ja` fährt fort; jede andere Antwort endet ohne PR. `merge production` läuft nur auf die getippte Phrase und damit nie unbeaufsichtigt, die Rückfrage ist hier also unproblematisch.
+- **`laeuft`:** Der Skill nennt die laufenden Jobs und fragt genau einmal: `CI läuft noch. PR trotzdem erstellen? (ja/nein)`. Nur die Antwort `ja` fährt fort; jede andere Antwort endet ohne PR. `merge production` läuft nur auf die getippte Phrase und damit nie unbeaufsichtigt, die Rückfrage ist hier also unproblematisch — ausgenommen im Veröffentlichungslauf: Mit gesetztem `KIT_PUBLISH_RUN` wird `laeuft` abgewartet statt gefragt (Abschnitt „Im Veröffentlichungslauf“).
 - **`keine`:** Der Lauf fährt unverändert weiter — ein Projekt ohne CI ist nicht releaseunfähig.
 
 **Warum das Gate hier steht und nicht nach dem Release-Push:** Der Lauf zum eben
@@ -141,35 +153,16 @@ mit der Meldung:
 
 > Erst `push main` — dieser Stand ist noch nicht veröffentlicht und nicht geprüft.
 
+**Pro.** Mit gesetztem `KIT_PUBLISH_RUN` entfällt der Halt: Der Lauf hat `origin/<mainBranch>` eben
+veröffentlicht, und Commits darüber sind später fertige Karten, die nicht mitgehen (Abschnitt
+„Im Veröffentlichungslauf“).
+
 Der Halt ist die Voraussetzung für den verkürzten Prüflauf in Schritt 6: Weil der Stand bis
 `origin/<mainBranch>` beim `push main` vollständig geprüft wurde, prüft die Freigabe nur
 noch, was dort nicht geprüft wurde. Nachgewiesen wird das am Git-Stand, nicht an einer
 zweiten Buchführung.
 
-**Pro.** **Kein Release ohne Rückkehrpunkt** (Plan #2038, A4, E8; Kriterium 2 der fachlichen
-Quelle #2004). In Community entfällt dieser Absatz. Ebenfalls vor dem Worktree:
-
-```bash
-node .claude/kit/board.mjs release check-return-point
-```
-
-Das Kommando prüft die laufende Version: Ihr Tag `v<version>` liegt auf dem Server, und die
-`RELEASING.md` des ausgelieferten Stands trägt den Abschnitt `## rollback production`. Gehandelt
-wird nach dem Feld `halt`:
-
-- **`halt: true`** — der Skill endet hier: kein Worktree, kein Prüflauf, kein PR. Er gibt das Feld
-  `meldung` wörtlich aus: oben der Teil für den PO, darunter unter „Einzelheiten für den
-  Support“ je Eintrag in `fehlt` dessen `text`. Bei `grund` `tag` ist das das Tag-Kommando aus
-  Schritt 9 für die laufende Version; `<commit>` ist ihr Commit `chore: v<version>` auf
-  `origin/<productionBranch>`. Bei `grund` `abschnitt` nennt der Text den fehlenden Abschnitt
-  `## rollback production` in `RELEASING.md`, der ausgeliefert sein muss. Ist alles
-  nachgeholt, startet der Mensch `merge production` neu.
-- **`halt: false`** — der Lauf fährt fort. Das gilt auch, wenn `runsInstance` in
-  `.claude/workflow.config.json` auf `false` steht: Das Projekt betreibt keine laufende
-  Instanz, es gibt nichts, wohin es zurückkehren müsste, und das Kommando meldet keinen Halt.
-
-Exit-Code 1 des Kommandos wird wie `halt: true` behandelt und mit seiner Ausgabe gemeldet;
-ein Fehler beim Prüfen ist kein Rückkehrpunkt.
+**Pro.** Den Rückkehrpunkt prüft der Skill danach, ebenfalls vor dem Worktree, nach `return-point.md`.
 
 ### 4. Worktree auf `origin/<mainBranch>` anlegen
 
@@ -244,44 +237,7 @@ Der Skill selbst kennt keine projektspezifische Versions- oder Changelog-Logik; 
 lebt ausschließlich in der `RELEASING.md` des jeweiligen Repos. Ein Tag entsteht hier
 **nicht** — siehe Schritt 9.
 
-**Das Nachholen vor der Auslieferung** (Issue #2116, Plan #2102, A7). Vor Schritt 6 fragt der
-Skill die Strenge ab:
-
-```bash
-node .claude/kit/board.mjs config strictness
-```
-
-Steht im Feld `vorgaben` der Ausgabe `auslieferungNachholen` auf `true` (die Vorgabe von
-`light`), hat `push main` weder den vollen Umfang noch die Sicherheitsprüfung gefahren, und der
-Vorab-Halt vor Schritt 4 deckt das nicht. Dann holt der Skill beides hier nach, im Worktree und
-gegen die letzte Auslieferung. Erst deren Stand, `<auslieferung>` ist die Ausgabe des zweiten
-Aufrufs:
-
-```bash
-git fetch origin <productionBranch>
-git -C <pfad> merge-base HEAD origin/<productionBranch>
-```
-
-Der volle Prüflauf mit Mutationstest:
-
-```bash
-node .claude/kit/checks.mjs run --in <pfad> --stage push --catch-up --since <auslieferung>
-```
-
-Ein roter Lauf hält an wie der Prüflauf in Schritt 6: kein Commit, kein Push, kein PR, weiter mit
-Schritt 8. Die Zeilen `Verursacher (<cmd>): …` gehen unverändert in den Bericht. Der
-Mutationstest berichtet wie in `normal` und hält nicht an.
-
-Nach dem grünen Lauf die Sicherheitsprüfung nach `.claude/skills/push-main/sicherheit.md`, über
-den Diff seit der letzten Auslieferung: Wo die Datei `<anker>` und
-`git -C <pfad> merge-base HEAD origin/<mainBranch>` nennt, gilt hier `<auslieferung>`. Sie hält
-wie in `normal`, die Schritte der Datei gelten hier so: „weiter mit Schritt 6“ heißt weiter mit
-Schritt 6 dieses Skills; „kein Commit, kein Push, weiter mit Schritt 8“ heißt kein Commit, kein
-Push, kein PR, weiter mit Schritt 8; was die Datei Schritt 9 zuweist, nennt Schritt 12. Das
-Review je offenem Hotfix gehört zu `push main` und läuft hier nicht.
-
-Steht `auslieferungNachholen` auf `false` oder scheitert die Abfrage, entfällt der Absatz. Ein
-Hotfix (`/hotfix-production`) prüft davon unberührt wie bisher.
+Was `push main` in `light` ausgelassen hat, holt der Skill vor Schritt 6 nach `catch-up.md` nach.
 
 ### 6. Der eine Prüflauf (Gate — vor Commit, Push und PR)
 
@@ -325,40 +281,7 @@ Issue #656 idempotent, ein neuer Anlauf erzeugt ihn wieder.
 bei der Wiederholung grün, gilt sie als bestanden und hat gewackelt; der Berichtsblock
 trägt unter ihrer Zeile `gelaufen:` die Zeile `Gewackelt: <cmd> → erst rot, dann gruen`.
 
-**Nach einem Wackler hält der Skill vor dem Commit an** (Plan #1395, E13) — der Commit in
-Schritt 7 pusht schon auf `<mainBranch>`, „vor dem Pull Request“ heißt hier also vor dem
-Commit. Unmittelbar nach dem grünen Lauf liest er den Block `Fuer den Abschlussbericht:`
-**dieses** Laufs. Auslöser ist allein eine Zeile `Gewackelt:` ohne den Zusatz
-`(früherer Lauf vom …)` — sie steht für das Feld `gewackelt` an einem Eintrag in
-`laufen[]` dieses Laufs. Nie ausgelöst wird der Halt durch `gewackeltKarte` oder eine
-vorige Zusammenfassung. Dann, in dieser Reihenfolge:
-
-1. Die gewackelten Prüfungen mit Namen nennen, die `Gewackelt:`-Zeilen unverändert.
-2. Die Reparaturkandidaten holen und nennen (Plan #1395, E15):
-
-   ```bash
-   node .claude/kit/board.mjs pro run effectiveness -- candidates
-   ```
-
-   Es liest `.claude/wirksamkeit.json` der Hauptkopie und gibt je Kandidat eine Zeile
-   `Reparaturkandidat: <cmd> — <n> Wackler im Zeitfenster` aus; leere Ausgabe heißt kein
-   Kandidat.
-3. Wörtlich fragen: „Trotzdem fortfahren? (ja/nein)“ Nur `ja` fährt fort mit Schritt 7.
-   Alles andere endet wie ein roter Lauf: kein Commit, kein Push, kein PR, weiter mit
-   Schritt 8, der Worktree wird abgebaut.
-
-`checks.mjs run` endet in diesem Fall mit Exitcode 0.
-
-**Ohne Wackler** ruft der Skill `pro run effectiveness -- candidates` ebenfalls, an
-derselben Stelle: Reparaturkandidaten ohne Wackler werden genannt, halten aber nicht an.
-
-**Wirksamkeit nicht installiert.** Der Skill ruft die Wirksamkeit nur über
-`node .claude/kit/board.mjs pro run effectiveness -- …` (Plan #1853, E2; Plan #2008, E3).
-Fehlt sie, gibt das Kommando allein die Zeile `<Auswertung>: nicht installiert` aus und endet
-mit 0. Der Skill zeigt sie unverändert, und der Schritt läuft weiter, ohne Fehler — eine Zeile
-je Schritt und Auswertung, Reparaturkandidaten gibt es dann keine, und die Rückfrage nach
-einem Wackler steht ohne sie. Die weiteren Aufrufe derselben Auswertung in diesem Schritt
-entfallen; ein Schritt ist hier der ganze Durchlauf von `/merge-production`.
+Den Eintrag nach einem Wackler, ohne Frage, und die Reparaturkandidaten beschreibt `flaky.md`.
 
 ### 7. Der eine Commit
 
@@ -541,9 +464,8 @@ Gib die URL aus dem Adapter-Output aus, gefolgt von den Kommandos aus Schritt 9
 und 11 in **einem** Code-Block. Der Merge ist Mannes Aufgabe — Claude merged nicht,
 und den Tag setzt er ebenfalls selbst.
 
-Davor nennt die Rückmeldung jede `Gewackelt:`-Zeile des Prüflaufs unverändert samt der
-Antwort des Menschen auf die Rückfrage. Ohne sie und ohne Reparaturkandidaten entfällt der
-Absatz.
+Davor nennt die Rückmeldung jede `Gewackelt:`-Zeile des Prüflaufs unverändert und die Karte
+der Sammelmeldung aus `flaky.md`. Ohne sie und ohne Reparaturkandidaten entfällt der Absatz.
 
 Dazu nennt sie jede Zeile `Reparaturkandidat:` aus
 `pro run effectiveness -- candidates` (Schritt 6).
@@ -563,76 +485,6 @@ Grund.
 > ```
 
 **Schlusszeile.** Ist `nichtGemeldet` in der Ausgabe von `code delivery begin` oder `end` nicht leer, endet die Rückmeldung mit der Zeile `Nicht gemeldet: #<a>, #<b>`. Diese Karten tragen die Meldung nicht; am Ausgang des Laufs ändert das nichts.
-
-## Der kurze Weg
-
-**Pro.** In Community entfällt dieser Abschnitt (Plan #2242, A11). Nach einem grünen
-`push main` prüft der Build-Dienst denselben Stand nicht noch einmal, wenn nur die
-Release-Änderungen dazukommen (Plan #2242, A8 bis A10). Der Skill entscheidet das nach den
-Schritten 1 bis 3, vor dem Worktree, mit einem Aufruf:
-
-```bash
-node .claude/kit/checks.mjs release-only --decide --json
-```
-
-Das Kommando prüft die Bedingungen in fester Reihenfolge: Pro, `pushCheck.location` ist
-`buildDienst`, `release.publishCommands` ist gesetzt, `origin/<mainBranch>` ist grün nach den
-Läufen der Prüfzweige (`code ci-status --check-branches`, wie in Schritt 3), `auslieferungNachholen`
-aus `config strictness` ist `false`, und der Merge-Stand von `origin/<productionBranch>` und
-`origin/<mainBranch>` hat den Baum von `origin/<mainBranch>`.
-
-- **`kurzweg: false`** — der Skill gibt den `grund` unverändert in einer Zeile aus und geht den
-  Weg oben ab Schritt 4 (A9). Exit-Code 1 ohne lesbares JSON zählt ebenso; dann ist die
-  Ausgabe des Kommandos der Grund.
-- **`kurzweg: true`** — der Skill gibt aus `gestuetztAuf` diese Zeile aus (Kriterium 4 der
-  fachlichen Quelle #2239):
-
-```
-Gestützt auf: <commit> (<zeitpunkt>) <adresse>
-```
-
-Danach fährt er diese Schritte statt der Schritte 4 bis 7 oben. Die Fortschrittszeile zählt
-sie mit; `n` ist die Zahl der Schritte dieses Wegs.
-
-1. **Worktree** wie in Schritt 4. Die Basis `<basis>` ist der volle SHA von
-   `origin/<mainBranch>` aus Schritt 3; auf ihm steht der Worktree.
-2. **Stufe.** Das Argument von `merge production` gibt sie an: `--major` heißt `major`,
-   `--minor` oder kein Argument heißt `minor`. Jedes andere Argument endet ohne Worktree mit
-   seinem Namen.
-3. **Release-Schritte.** Jeder Befehl aus `release.publishCommands` in
-   `.claude/workflow.config.json` läuft in seiner Reihenfolge über
-   `node .claude/kit/worktree.mjs in <pfad> -- <befehl>`, mit `<stage>` gleich `<stufe>`.
-   `<version>` ist die Ausgabe des ersten Befehls; sie ist `X.Y.Z` in den Schritten unten.
-   Die Liste unter dem Merge-Trigger in `RELEASING.md` fährt dieser Weg nicht.
-4. **Der Beleg.** Er wiederholt die Release-Schritte auf `<basis>` und vergleicht den Baum
-   mit dem Worktree, danach laufen die Prüfungen mit `stage: merge`:
-
-   ```bash
-   node .claude/kit/checks.mjs run --in <pfad> --release-only --release-stage <stufe> --retry --since <basis>
-   ```
-
-   Ein roter Lauf hält an wie in Schritt 6: kein Commit, kein Push, kein PR, weiter mit
-   Schritt 8; die abweichenden Dateien stehen im Grund. Nach einem Wackler gelten die
-   Rückfrage und die Reparaturkandidaten aus Schritt 6 unverändert. Das Nachholen vor der
-   Auslieferung entfällt, denn `auslieferungNachholen` ist hier `false`, und eine eigene
-   Sicherheitsprüfung fährt der Weg nicht: Das Urteil des geprüften Stands gilt, weil
-   Release-Änderungen keinen Code bringen, den sie beurteilt (A10).
-5. **Der eine Commit.** Er trägt die beiden Zeilen, aus denen der Build-Dienst den Beleg
-   wiederholt:
-
-   ```bash
-   git -C <pfad> add -A
-   git -C <pfad> commit -m "chore: vX.Y.Z" -m "Release-Stufe: <stufe>" -m "Release-Version: X.Y.Z"
-   ```
-
-   `add -A` stellt genau den Baum bereit, den der Beleg verglichen hat. Den Hash merkt sich
-   der Skill wie in Schritt 7, und die Nachweiszeile nennt diesen Lauf.
-6. **Push** über den Prüfzweig wie in Schritt 7: Der Weg über den Build-Dienst gilt hier
-   immer. Am Release-Commit fährt der Build-Dienst nur den Kurzweg, den Beleg über
-   dem grünen Eltern-Commit, und am Änderungsvorschlag nur den Vergleich der Bäume.
-
-Ab Schritt 8 geht der Lauf weiter wie oben: Rückweg und Abbau, Tag-Kommando, PR,
-Release-Kommando, Rückmeldung. Die Rückmeldung nennt zusätzlich die Zeile `Gestützt auf:`.
 
 ## Was dieser Skill nicht tut
 

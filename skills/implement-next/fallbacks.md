@@ -2,11 +2,11 @@
 
 Gilt in `/implement-next` und `/implement-ready` beim Umsetzen (Schritt 3): Entscheiden statt fragen, der Halt an einer Stopp-Frage und der Rückfall bei einer abgewiesenen geschützten Datei.
 
-**Entscheiden statt fragen.** Taucht beim Umsetzen — bei jedem Arbeitspaket, mit oder ohne `[Task]`-Praefix — eine Entscheidung auf, gilt Regel `R-decide-instead-of-asking`: Alles ausserhalb der Stopp-Klasse wird entschieden, im Format von dort, und steht im Abschlussbericht unter `### Entscheidungen`. Kein Halt, kein Label, kein Kommentar. Stopp-Klasse und Format stehen nur dort und werden hier nicht wiederholt.
+**Entscheiden statt fragen.** Taucht beim Umsetzen — bei jedem Arbeitspaket, mit oder ohne `[Task]`-Praefix — eine Entscheidung auf, gilt Regel `R-decide-instead-of-asking`: Alles ausserhalb der Stopp-Klasse wird entschieden, im Format von dort, und steht im Abschlussbericht unter `### Entscheidungen`. Kein Halt, kein Label, kein Kommentar. Die Stopp-Klasse kennt nur noch Datenverlust und Sicherheit, auch eine Aenderung an Pruefungen oder Prozess, die die Strenge absenkt. Was frueher eine Stopp-Frage war — ein Vertrag nach aussen, ein Widerspruch im Fachplan, eine Aenderung am Prozess, eine Abweichung von Vorlage oder Ziel —, wird ebenso entschieden; der Eintrag traegt dann die Zeile `Gemeldet: <fruehere Klasse>`. Bei einem Vertrag mit dem anderen Projekt entscheidet die Session nur die eigene Seite und aendert das andere Repo nie. Stopp-Klasse und Format stehen nur dort und werden hier nicht wiederholt.
 
 **Dieser Ablauf gilt ohne Ausnahme.** Er gilt in jeder Betriebsart, ob ein Mensch mitliest oder nicht, und er hat Vorrang vor jeder anderen Regel, die zu einer offenen Frage etwas sagt — auch vor einer Regel aus dem persoenlichen Gedaechtnis des Menschen, das jede Session mitlaedt. Eine Regel, die „im Gespraech klaeren statt parken" verlangt, ersetzt diesen Ablauf nicht: Die Frage steht am Board, nicht nur in der Ausgabe der Session. Wer mitliest, sieht sie dort ebenso.
 
-Nur eine Frage aus der Stopp-Klasse haelt an, genau eine je Halt. Was dann geschieht, in dieser Reihenfolge:
+Nur eine Frage aus der Stopp-Klasse haelt an, genau eine je Halt; unbeaufsichtigt setzt die Session `kit:clarify` nur zu einer solchen Frage. Was dann geschieht, in dieser Reihenfolge:
 
 1. Eigene uncommittete Aenderungen **namentlich** zuruecknehmen, selbst angelegte Dateien loeschen — nie pauschal den ganzen Arbeitsbaum verwerfen. Interaktiv koennen fremde Aenderungen darin liegen, und die gehoeren dem Menschen.
 2. `node .claude/kit/board.mjs issue label add <id> kit:clarify`

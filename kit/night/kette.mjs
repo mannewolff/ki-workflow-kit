@@ -29,21 +29,21 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
 import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnlegen, einheitErgaenzen, gitClean, gitReste,
   laufMelden, resteText, schreibeErgebnisstand, schrittBeginnen, schrittEnden, vergleicheText,
-  normalisiereConfig, prueferVorgaengeBuchen, vermerkeOhneArbeit, vorgangAbschliessen } from "./grundlagen.mjs";
+  prueferVorgaengeBuchen, vermerkeOhneArbeit, vorgangAbschliessen } from "./grundlagen.mjs";
 import { ABBRUCH_BUDGET_MS, LAUF_KONTEXT, LAUF_ORDNER, RECHNER, abgeben, laufIdAus, exitText, journalLesen, laufAnhalten,
   anhaltenLaeuft, laufLebt, laufPositionSetzen, pulsZustandSetzen, standSetzen } from "./laufstand.mjs";
 import { UMSETZUNG_WARTEN_MS, VORBEREITUNG_DATEI, abschlussDesLaufs, aufUmsetzungWarten, befundeZurueckUndVorschlagen, buildDienstPunkt,
   kartenpruefungAktiv, kartenpruefungStarten, kitStandAbgeben, kitStandInBaum,
   prozessLaeuft, pruefzweigDesLaufs, reparaturRundenLesen, reparaturRundenSetzen, umsetzungLockNehmen, vorbereitungErgaenzen,
-  vorbereitungImBuildDienst, vorbereitungLaeuftAufheben, vorbereitungLaeuftSetzen, worktreeAnlegen, worktreeEntfernen,
-  worktreesAufraeumen } from "./kitstand.mjs";
+  trackerImWorktreeUmleiten, vorbereitungImBuildDienst, vorbereitungLaeuftAufheben, vorbereitungLaeuftSetzen, worktreeAnlegen,
+  worktreeEntfernen, worktreesAufraeumen } from "./kitstand.mjs";
 import { ABSCHNITTS_ENDE, ENTSCHEIDUNGEN_NAME, ENTSCHEIDUNGEN_UEBERSCHRIFT, OFFENE_FRAGEN_NAME, OFFENE_FRAGEN_UEBERSCHRIFT,
   PO_FRAGEN_NAME, PO_FRAGEN_UEBERSCHRIFT, abschnittLesen, fenceLauf, leseKarte, wartetAufPush } from "./abhaengigkeiten.mjs";
 import { flatten, kennzahlenAddieren, ketteBudgetDefaults, kostenAddieren, KETTE_BUDGET_DEFAULTS, ladeKetteBudget,
@@ -52,13 +52,15 @@ import { flatten, kennzahlenAddieren, ketteBudgetDefaults, kostenAddieren, KETTE
   istZielLabel, kennzeichenName, kennzeichenNamen, kitLabel, LOKALER_KOMMENTARKOPF } from "./session.mjs";
 import { berichtFuerKette, berichtSchreiben, hatFachplanReviewMarker, hatPlanReviewMarker, kommentareVon, planReviewWert,
   pruefBericht, vorbereitungsBericht, wartendeMenschenschritte } from "./bericht.mjs";
-import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, geschuetztAmBoardVermerken, hatKlaerenLabel, laufeRunde,
-  pruefeIssueGates, rundenMerker, traegtLabel, vermerkBauen, gateVermerk, wartendVermerk, wartendeSession } from "./wartend.mjs";
+import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, geschuetztAmBoardVermerken, getrenntUmsetzen, getrenntVerfuegbar, hatKlaerenLabel,
+  laufeRunde, laufMeldung, pruefeIssueGates, rundenMerker, traegtLabel, vermerkBauen, gateVermerk, wartendVermerk, wartendeSession,
+  eintraegeDerKarte, planEntscheidungenMelden, sammelmeldungAmLaufende } from "./wartend.mjs";
 import { sichernNachPaket } from "./sicherung.mjs";
-import { integrationAusVorbereitung, integrationFahren, integrationObergrenzeMs, kartenpruefungStattText, menschKarte,
+import { integrationAusVorbereitung, integrationFahren, kartenpruefungStattText, menschKarte,
   vorbereitungProText, vorbereitungStattText } from "./integration.mjs";
 
 import { haltFormFehler, haltFragenLesen, haltMeldungBauen, meldungBauen } from "../board/meldung.mjs";
+import { paketGroesseMarke } from "../board/geschuetzt.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-kette.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-kette.mjs";
@@ -153,7 +155,9 @@ export function ketteAnbinden(haken) {
  * Stufe umsetzung (Issue #1985), `runde` die Runde eines Pakets in `umsetzePaket` (Issue #2138),
  * `kreislauf` die Uebergabe der Reparaturschleife an den Kreislauf der Pruefung je Karte (Issue #2153),
  * `kartenpruefung` der Start der Pruefung je Karte nach den Paketen einer Kette in Pro (Issue #2155),
- * `abschluss` die Wahl, wie die Stufe umsetzung endet (`abschlussDesLaufs`, Issue #2155).
+ * `abschluss` die Wahl, wie die Stufe umsetzung endet (`abschlussDesLaufs`, Issue #2155),
+ * `getrennt` die Frage, ob die Stufe umsetzung ueber den gemeinsamen Kern baut, und `kern` dieser
+ * Kern (`getrenntUmsetzen`, Issue #2556).
  *
  * `laufeKette` nimmt sie als Parameter, nach dem Muster von `ToolboxIssueTracker({ jetzt,
  * schlaf, zufall })`: Ein Test im selben Prozess setzt Attrappen ein, der Runner ruft ohne.
@@ -177,6 +181,8 @@ export const KETTE_ABHAENGIGKEITEN = Object.freeze({
   kreislauf: kreislaufAbgeben,
   kartenpruefung: kartenpruefungStarten,
   abschluss: abschlussDesLaufs,
+  getrennt: getrenntVerfuegbar,
+  kern: getrenntUmsetzen,
 });
 
 // Die Abhaengigkeiten des laufenden Laufs; `laufeKette` setzt sie fuer seine Dauer. Modul-
@@ -216,10 +222,11 @@ let KETTE_UEBERGAENGE = null;
 /**
  * Laedt Budgets und Uebergaenge der Kette aus der Config. Eine kaputte Zahl wirft; der
  * Einstieg macht daraus den Config-Fehler, mit dem der Lauf gar nicht erst beginnt.
+ * `budget` und `uebergaenge` reichen einem Test feste Werte am Leser vorbei (Plan #2593, E13).
  */
-export function ketteBudgetSetzen(config) {
-  KETTE_BUDGET = ladeKetteBudget(config);
-  KETTE_UEBERGAENGE = ladeKetteUebergaenge(config);
+export function ketteBudgetSetzen(config, { budget, uebergaenge } = {}) {
+  KETTE_BUDGET = ladeKetteBudget(config, budget);
+  KETTE_UEBERGAENGE = ladeKetteUebergaenge(config, uebergaenge);
   KETTE_BUDGET_AUS_DEFAULT = ketteBudgetDefaults(config);
 }
 
@@ -273,7 +280,7 @@ const istLaufstandKommentar = (kommentar) => erkenneMarker(kommentar) === "laufs
 const markerCapture = (text, sache, ausdruck) => markerWerte(text, sache, { eingerueckt: false }).map((rest) => ausdruck.exec(rest)?.[1]).find(Boolean);
 
 /** Lauf-ID, Stand und Position aus einem Laufstand-Text (#1186) — `null` ohne Lauf-ID. Marker unter beiden Namen (#1443). */
-function laufstandKopf(text) {
+export function laufstandKopf(text) {
   const t = String(text ?? "");
   const einWort = /^[^\S\n]*(\S+)[^\S\n]*$/;
   const laufId = markerCapture(t, "laufId", einWort);
@@ -1028,8 +1035,12 @@ export function korrekturPrompt(dokId, verstoesse) {
     "schreibe den vollstaendigen korrigierten Body stueckweise in eine Datei ausserhalb des Projektverzeichnisses",
     `und uebertrage ihn mit \`node .claude/kit/board.mjs issue update ${dokId} --body-file <pfad>\`.`,
     "Aendere sonst nichts: keinen Inhalt, keine anderen Karten, keine Dateien im Projekt.",
-    // Eine Frage ist Inhalt, P14 verlangt sie aber; `stoppFragenGrund` haelt nach der Pruefung an (Plan #1611, E5; Plan #1697, E1).
-    "Verlangt eine Formmeldung eine Frage unter `## Offene Fragen`, schreibst du sie dorthin; eine Zeile `Entschieden:` schreibst du nie.",
+    // Nur eine Frage der Gruppe 1 haelt die Kette an (Issue #2891, Plan #2858, E14; Regel `R-only-stop-class-halts`):
+    // Einen offenen Vertrag entscheidet die Sitzung fuer die eigene Seite und meldet ihn, statt eine Frage zu schreiben.
+    "Verlangt eine Formmeldung (P14) eine Entscheidung zu einem offenen Vertrag, entscheidest du nur die eigene Seite: "
+      + "Plan anpassen, `Entschieden: Plan angepasst` mit dem Vermerk eintragen, dass du entschieden hast, und die Entscheidung als "
+      + "E-Eintrag mit der Zeile `Gemeldet: Vertrag nach außen` festhalten; das andere Repo aenderst du nie. "
+      + "Unter `## Offene Fragen` schreibst du nur eine Frage zu Datenverlust oder Sicherheit.",
     "",
     ketteZusatz(),
   ].join("\n");
@@ -1041,24 +1052,9 @@ function abschnittText(body, ueberschrift) {
   return abschnitt ? abschnitt.zeilen.join("\n").trim() : "";
 }
 
-/**
- * Beim lokalen Tracker liegt das Board als Dateien im Repo — im Worktree also als Kopie.
- * Eine Session dort schriebe Karten in den Worktree, und die Hauptkopie saehe nichts.
- * Deshalb zeigt die Config im Worktree auf das issues-Verzeichnis der Hauptkopie
- * (`board.mjs` loest den Pfad mit `resolve` auf, ein absoluter traegt). GitHub, GitLab
- * und Toolbox sind nicht betroffen: Ihr Board liegt nicht im Repo.
- */
-export function trackerImWorktreeUmleiten(wt, repoRoot) {
-  if (ZUSTAND.config.issueTracker !== "local") return;
-  const pfad = join(wt, ".claude", "workflow.config.json");
-  if (!existsSync(pfad)) return;
-  // Gelesen wird normalisiert, zurueckgeschrieben die Datei in ihrer eigenen Sprache (Issue #1436):
-  // `local` und `issuesDir` heissen in beiden Sprachen gleich.
-  const wtConfig = JSON.parse(readFileSync(pfad, "utf-8"));
-  const { config: gelesen } = normalisiereConfig(wtConfig);
-  wtConfig.local = { ...gelesen.local, issuesDir: resolve(repoRoot, ZUSTAND.config.local?.issuesDir || "issues") };
-  writeFileSync(pfad, JSON.stringify(wtConfig, null, 2) + "\n", "utf-8");
-}
+// Die Umleitung des lokalen Boards im Worktree zog nach kit/night/kitstand.mjs (Issue #2777): Auch
+// die Paket-Arbeitskopien in kit/night/wartend.mjs brauchen sie, und wartend.mjs importiert nicht von hier.
+export { trackerImWorktreeUmleiten };
 
 /**
  * Die eine Stufe ohne Erkennung der wartenden Sitzung (Issue #778).
@@ -1114,11 +1110,13 @@ export function wartendBeendet(stufe, schlusstext, dokId, ergebnisDa) {
 /**
  * Eine Session der Kette mit Zeit- und Kostenbudget (Plan #638, A5, A6).
  *
- * `stufeStart` und `budgetMs` beschreiben die Stufe: Jede Session bekommt als Timeout,
- * was von der Stufe noch uebrig ist — Korrekturrunden zaehlen gegen dieselbe Stufe.
- * Nach der Session werden die Kosten addiert und gegen das Kettenbudget gehalten; ein
- * Ueberschreiten endet NACH der Session, nicht mittendrin (ein halb geschriebenes
- * Dokument waere der teurere Fehler). Rueckgabe: `{ ausgang, grund, dauerMs, kennzahlen, res }`.
+ * `stufeStart` und `budgetMs` beschreiben die Stufe, Korrekturrunden zaehlen gegen dieselbe
+ * Stufe (`budgetStufe`). Beide Budgets melden, statt abzubrechen (Issue #2890, Plan #2858, E6,
+ * E7): Die Session laeuft mit der Sitzungszeitgrenze `--timeout-min`, nicht mit dem Rest der
+ * Stufe, und hat die Stufe ihr Budget nach der Session ueberschritten, traegt `stufenZeitMelden`
+ * das in die Sammelmeldung ein. Die Kosten werden nach der Session addiert; ueber dem Deckel
+ * traegt `kostenMelden` ein, und erst die Stufe umsetzung beginnt danach kein weiteres Paket.
+ * Rueckgabe: `{ ausgang, grund, dauerMs, kennzahlen, res }`.
  *
  * `dokId` ist das Dokument der Stufe — der Fachplan, solange es keinen Plan gibt, sonst
  * der Plan oder das Paket in der Formpruefung. Nur eine wartende Sitzung braucht es
@@ -1139,14 +1137,10 @@ export function wartendBeendet(stufe, schlusstext, dokId, ergebnisDa) {
  * und bucht nichts. Ein Abbruch schliesst den Vorgang hier als nicht gelungen ab, nach einem
  * regulaeren Ende steht der Griff in `vorgang`, und die Stufe urteilt ueber ihr Ergebnis.
  */
-async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId = null, ergebnisDa = null, extraEnv, vorgangStufe = VORGANG_STUFEN[stufe] } = {}) {
-  const rest = budgetMs - (abh.jetzt().getTime() - stufeStart);
-  if (rest < KETTE_MINDEST_REST_MS) {
-    return { ausgang: "abgebrochen", grund: t("zeitbudgetErschoepft", { stufe }), grundArt: "zeitbudget", dauerMs: 0, kennzahlen: null, sitzungsAbbruch: true };
-  }
+async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId = null, ergebnisDa = null, extraEnv, vorgangStufe = VORGANG_STUFEN[stufe], budgetStufe = stufe } = {}) {
   const beginn = abh.jetzt().getTime();
   const res = await runSession(kette.F, kette.args, {
-    prompt: `${prompt}\n\n${stufe === "abdeckung" ? ABDECKUNG_ZUSATZ : ketteZusatz()}`, cwd: kette.wt, stream: true, stufe, timeoutMs: rest,
+    prompt: `${prompt}\n\n${stufe === "abdeckung" ? ABDECKUNG_ZUSATZ : ketteZusatz()}`, cwd: kette.wt, stream: true, stufe,
     ...(extraEnv ? { extraEnv } : {}),
     ...(vorgangStufe && kette.karte ? { vorgangStufe, vorgangKarte: dokId ?? kette.F, vorgangEinheit: String(kette.karte.id) } : {}),
   }, { spawn: abh.spawn, spawnSync: abh.spawnSync });
@@ -1157,6 +1151,12 @@ async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId 
   const kennzahlen = leseKennzahlen(res.stdout);
   kostenAddieren(kette.kosten, kennzahlen);
   if (ZUSTAND.LAUF) kostenAddieren(ZUSTAND.LAUF, kennzahlen);
+  stufenZeitMelden(kette, budgetStufe, stufeStart, budgetMs);
+  if (kette.kosten.kostenSumme > kettenKostendeckel(kette)) kostenMelden(kette);
+  // Die Stille-Wache (Issue #2886, Plan #2858, E5): eine haengende Session, kein Zeitbudget.
+  if (res.haengend) {
+    return abbruch({ ausgang: "abgebrochen", grund: t("sitzungHaengt", { stufe, minuten }), dauerMs, kennzahlen, sitzungsAbbruch: true });
+  }
   const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM";
   if (timedOut) {
     return abbruch({ ausgang: "abgebrochen", grund: t("zeitbudgetLimit", { stufe, minuten }), grundArt: "zeitbudget", dauerMs, kennzahlen, sitzungsAbbruch: true });
@@ -1165,27 +1165,56 @@ async function ketteSession(kette, stufe, prompt, stufeStart, budgetMs, { dokId 
   if (res.error || res.status !== 0) {
     return abbruch({ ausgang: "abgebrochen", grund: t("technischerFehler", { stufe, exit: exitText(res) }), dauerMs, kennzahlen, sitzungsAbbruch: true });
   }
-  // Die wartende Sitzung (Plan #773, Issue #778) — hinter Zeitbudget und technischem
+  // Die wartende Sitzung (Plan #773, Issue #778) — hinter Testlimit und technischem
   // Fehler, weil sie ein REGULAERES Ende verfeinert: Die Session hat eine lange Arbeit
   // angestossen, darauf gewartet und damit ihren Zug beendet. Ohne diesen Zweig zaehlte
   // sie als `fertig`, obwohl sie nichts hinterlassen hat.
-  //
-  // Vor dem Kostendeckel, weil der Grund der konkretere ist: Eine Kette, die beides
-  // zugleich erreicht, soll im Bericht den Fall benennen und nicht den Betrag.
   if (wartendBeendet(stufe, leseErgebnisText(res.stdout), dokId, ergebnisDa)) {
     // `wartend` reist am Ergebnis mit, statt ueber den Modul-Merker WARTEND_BEENDET zu
     // laufen: Der gehoert einer Implementierungs-RUNDE und wird vor jeder zurueckgesetzt
     // — unter Variante B saehe die Ketten-Einheit sonst den Befund einer Paket-Session.
     return abbruch({ ausgang: "abgebrochen", grund: GRUND_WARTEND, wartend: true, dauerMs, kennzahlen });
   }
-  // Das Kostenbudget wird hier nur gemerkt: Die Stufe verbucht erst, was die Session
-  // hinterlassen hat (den Plan, die Korrektur), und bricht dann ab — sonst stuende ein
-  // angelegter Plan nicht im Ergebnisstand.
-  const deckel = kettenKostendeckel(kette);
-  if (kette.kosten.kostenSumme > deckel && !kette.kostenGrund) {
-    kette.kostenGrund = t("kostenbudget", { summe: kette.kosten.kostenSumme.toFixed(2), deckel, stufe });
-  }
   return { ausgang: "fertig", dauerMs, kennzahlen, res, vorgang };
+}
+
+// --- Eintraege der Kette in die Sammelmeldung (Issue #2890, Plan #2858, E6, E7, E12) ---
+
+/** Minuten als Text fuer einen Eintrag: ganze ohne Nachkommastelle, sonst eine. */
+function minutenText(ms) {
+  const min = ms / 60_000;
+  return `${Number.isInteger(min) ? min : Number(min.toFixed(1))} min`;
+}
+
+/** Ein Text als eine Zeile: Ein Eintrag der Sammelmeldung traegt keinen Umbruch. */
+const einzeilig = (text) => String(text).split(/\r\n|\r|\n/).map((z) => z.trim()).filter(Boolean).join(" ");
+
+/** Der Gegenstand einer Stufe: die Kette mit ihrer Wurzel, ohne Wurzel (Vorbereitung) die Stufe allein. */
+const stufenGegenstand = (kette, stufe) => (kette.F ? t("meldungStufeGegenstand", { id: kette.F, stufe }) : t("meldungStufeOhneKette", { stufe }));
+
+/**
+ * Hat die Stufe ihr Zeitbudget ueberschritten, ein Eintrag `zeit-stufe` (Gruppe 3, E6): Die
+ * Stufe laeuft weiter, die Grenze steht mit der gemessenen Dauer seit ihrem Beginn in der
+ * Sammelmeldung. Derselbe Schluessel je Stufe, der juengste Wert gilt.
+ */
+function stufenZeitMelden(kette, stufe, stufeStart, budgetMs) {
+  const dauerMs = abh.jetzt().getTime() - stufeStart;
+  if (dauerMs <= budgetMs) return;
+  laufMeldung({
+    regel: "zeit-stufe", gegenstand: stufenGegenstand(kette, stufe), text: t("meldungZeitStufe", { stufe }),
+    grenze: minutenText(budgetMs), wert: minutenText(dauerMs),
+  });
+}
+
+/**
+ * Der Kostendeckel der Kette ist ueberschritten: ein Eintrag `kosten-kette` mit Deckel und Kosten
+ * (Gruppe 3, E7). Er haelt keine Stufe an; nur die Stufe umsetzung beginnt danach kein weiteres Paket.
+ */
+function kostenMelden(kette) {
+  laufMeldung({
+    regel: "kosten-kette", gegenstand: t("meldungKetteGegenstand", { id: kette.F }), text: t("meldungKostenKette"),
+    grenze: `${kettenKostendeckel(kette)} USD`, wert: `${kette.kosten.kostenSumme.toFixed(2)} USD`,
+  });
 }
 
 /**
@@ -1205,11 +1234,6 @@ const VORGANG_STUFEN = Object.freeze({ plan: "PLAN", review: "REVIEW", pakete: "
  */
 function kettenKostendeckel(kette) {
   return kette.variante === "B" ? kette.budget.kostenUsdB : kette.budget.kostenUsd;
-}
-
-/** Der Abbruch wegen Kosten — `null`, solange das Budget reicht. */
-function kostenErschoepft(kette) {
-  return kette.kostenGrund ? { ausgang: "abgebrochen", grund: kette.kostenGrund } : null;
 }
 
 /**
@@ -1248,7 +1272,6 @@ async function stufePlan(kette) {
   vorgangAbschliessen(s.vorgang, { gelungen: true, dokumente: [stand.id, ...stand.weitere] });
   const weitere = stand.weitere.length ? t("planWeitere", { ids: stand.weitere.map((i) => "#" + i).join(", ") }) : "";
   log(t("planEntstanden", { plan: stand.id, id: F, weitere }));
-  if (kostenErschoepft(kette)) return kostenErschoepft(kette);
 
   const form = await formSicherstellen(kette, stand, stufeStart, budgetMs, summe, "PLAN");
   if (form !== null) return form;
@@ -1259,12 +1282,14 @@ async function stufePlan(kette) {
 }
 
 /**
- * Formpruefung mit Korrekturrunden (Plan #638, A7) — `null`, wenn die Form gruen ist,
- * sonst der Ausgang der Stufe.
+ * Formpruefung mit Korrekturrunden (Plan #638, A7) — `null`, wenn die Kette mit dem Dokument
+ * weiterlaeuft, sonst der Ausgang der Stufe.
  *
  * Das Kommando sagt "fertig", nicht die Selbstauskunft der Session, obwohl der Skill
  * selbst prueft. Jede Korrekturrunde ist eine frische Session mit genau den Verstoessen;
- * ihre Zeit zaehlt gegen dieselbe Stufe.
+ * ihre Zeit zaehlt gegen dieselbe Stufe. Bleibt die Form nach den Korrekturrunden rot, gibt
+ * sie den Stand weiter und traegt die Verstoesse ein (Issue #2890, Plan #2858, E12). I8 bleibt
+ * der Halt am Gate der Umsetzungsstufe, I10 (Groessenmarke) ist ein Eintrag ohne Korrekturrunde.
  *
  * Jede Korrekturrunde ist ein Vorgang der Stufe `vorgangStufe` am korrigierten Dokument (Issue
  * #2486, E6, E7). Gelungen ist er, wenn die naechste Formpruefung gruen ist (E9); ohne diese
@@ -1282,13 +1307,16 @@ async function formSicherstellen(kette, stand, stufeStart, budgetMs, summe, vorg
     }
     // I8 ist kein Korrekturfall (Plan #987, E15): Die geschuetzte Datei verlangt eine
     // [Mensch]-Karte und eine Teilung, und der korrekturPrompt verbietet beides. Der Verstoss
-    // steht im Protokoll, die Karte laeuft ins Gate der Umsetzungsstufe.
-    const geschuetzt = (form.json.verstoesse || []).filter((v) => v.gate === "I8");
-    const zuKorrigieren = (form.json.verstoesse || []).filter((v) => v.gate !== "I8");
+    // steht im Protokoll, die Karte laeuft ins Gate der Umsetzungsstufe. I10 ebenso wenig: Die
+    // Groessenmarke ist eine Grenze der Gruppe 2 und wird eingetragen (Plan #2858, E12).
+    const verstoesseAlle = form.json.verstoesse || [];
+    const geschuetzt = verstoesseAlle.filter((v) => v.gate === "I8");
+    const zuKorrigieren = verstoesseAlle.filter((v) => v.gate !== "I8" && v.gate !== "I10");
     if (geschuetzt.length > 0) {
       const meldungen = geschuetzt.map((v) => `${v.gate}: ${v.meldung}`).join("; ");
       log(t("formGeschuetzt", { id: stand.id, meldungen }));
     }
+    for (const v of verstoesseAlle.filter((x) => x.gate === "I10")) groesseMelden(stand.id, v.meldung);
     if (form.json.ok || zuKorrigieren.length === 0) {
       korrekturAbschliessen(true);
       log(t("formGruen", { id: stand.id }));
@@ -1300,19 +1328,37 @@ async function formSicherstellen(kette, stand, stufeStart, budgetMs, summe, vorg
     const verstoesse = zuKorrigieren.map((v) => `${v.gate}: ${v.meldung}`).join("; ");
     korrekturAbschliessen(false);
     if (stand.korrekturrunden >= budget.korrekturrunden) {
-      return { ausgang: "abgebrochen", grund: t("formVerletzt", { runden: stand.korrekturrunden, id: stand.id, verstoesse }) };
+      formMelden(stand.id, budget.korrekturrunden, zuKorrigieren.length, verstoesse);
+      log(t("formWeiter", { runden: stand.korrekturrunden, id: stand.id, verstoesse }));
+      return null;
     }
     stand.korrekturrunden++;
     log(t("formRot", { id: stand.id, verstoesse, runde: stand.korrekturrunden, max: budget.korrekturrunden }));
-    const k = await ketteSession(kette, "form", korrekturPrompt(stand.id, zuKorrigieren), stufeStart, budgetMs, { dokId: stand.id, vorgangStufe });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: eine Korrekturrunde wartet auf das Urteil der vorigen
+    const k = await ketteSession(kette, "form", korrekturPrompt(stand.id, zuKorrigieren), stufeStart, budgetMs, { dokId: stand.id, vorgangStufe, budgetStufe: vorgangStufe.toLowerCase() });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: eine Korrekturrunde wartet auf das Urteil der vorigen
     summe(k);
     if (k.ausgang !== "fertig") return k;
     korrektur = k.vorgang;
-    if (kostenErschoepft(kette)) {
-      korrekturAbschliessen(false);
-      return kostenErschoepft(kette);
-    }
   }
+}
+
+/** Die Form bleibt nach den Korrekturrunden rot: ein Eintrag `form` mit den Verstoessen (Gruppe 2, E12). */
+function formMelden(id, runden, anzahl, verstoesse) {
+  laufMeldung({
+    regel: "form", gegenstand: t("meldungKarteGegenstand", { id }), text: einzeilig(t("meldungForm", { id, verstoesse })),
+    grenze: t("meldungFormGrenze", { runden }), wert: t("meldungFormWert", { anzahl }),
+  });
+}
+
+/**
+ * I10, die Groessenmarke eines Pakets: ein Eintrag `paket-groesse` (Gruppe 2, E12). Der Wert ist
+ * die erste Zahl der Meldung — der Umfang, wenn das Paket einen nennt; ohne ihn fehlt der Wert.
+ */
+function groesseMelden(id, meldung) {
+  const umfang = /\d+/.exec(String(meldung))?.[0];
+  laufMeldung({
+    regel: "paket-groesse", gegenstand: t("meldungKarteGegenstand", { id }), text: einzeilig(t("meldungGroesse", { id, meldung })),
+    grenze: t("meldungZeilen", { anzahl: paketGroesseMarke(ZUSTAND.config) }), ...(umfang ? { wert: t("meldungZeilen", { anzahl: umfang }) } : {}),
+  });
 }
 
 /**
@@ -1555,7 +1601,6 @@ async function stufeReview(kette, planId, { planReviewer = kette.planReviewer } 
   const nachher = abh.board("issue", "get", planId);
   reviewVorgangAbschliessen(s.vorgang, vorher, nachher, hatPlanReviewMarker(nachher.body) || hatFachplanReviewMarker(nachher.body));
   if (kette.karte) prueferVorgaengeBuchen(kette.karte.id, neueKommentare(vorher, nachher), planId);
-  if (kostenErschoepft(kette)) return kostenErschoepft(kette);
   stand.marker = hatPlanReviewMarker(nachher.body);
   const grund = stoppFragenGrund(nachher.body);
   if (grund !== null) {
@@ -1625,7 +1670,6 @@ async function stufePakete(kette, planId) {
     return { ausgang: "abgebrochen", grund: t("keinPaket", { id: planId }) };
   }
   log(t("paketeAusPlan", { id: planId, ids: stand.ids.map((i) => "#" + i).join(", ") }));
-  if (kostenErschoepft(kette)) return kostenErschoepft(kette);
 
   // Formpruefung je Paket, mit demselben Korrekturbudget je Dokument wie beim Plan.
   for (const id of stand.ids) {
@@ -1641,9 +1685,9 @@ async function stufePakete(kette, planId) {
  * Stufe Abdeckung: eine lesende Session haelt die Pakete gegen den Fachplan (Plan #638, A9),
  * beim Plan ohne fachliche Anforderung gegen den Plan (Plan #1645, E4).
  *
- * Ihr Text kommt aus dem `result`-Ereignis. Zeitbudget, Fehlstart oder fehlender Text
- * lassen die Kette trotzdem `fertig` enden — die Abdeckung ist eine Auskunft, kein Tor
- * (Kriterium 5); der Grund steht an der Stufe. Nur das Kostenbudget bricht ab.
+ * Ihr Text kommt aus dem `result`-Ereignis. Fehlstart oder fehlender Text lassen die Kette
+ * trotzdem `fertig` enden — die Abdeckung ist eine Auskunft, kein Tor (Kriterium 5); der Grund
+ * steht an der Stufe. Zeit- und Kostenbudget melden nur (Issue #2890).
  */
 async function stufeAbdeckung(kette, fachplanId, planId, paketIds) {
   const { budget } = kette;
@@ -1668,7 +1712,6 @@ async function stufeAbdeckung(kette, fachplanId, planId, paketIds) {
   }
   // Gelungen mit einem Text; ohne ihn traegt die Stufe einen Grund (E9).
   vorgangAbschliessen(s.vorgang, { gelungen: leseErgebnisText(s.res.stdout) !== null });
-  if (kostenErschoepft(kette)) return kostenErschoepft(kette);
   stand.text = leseErgebnisText(s.res.stdout);
   if (stand.text === null) {
     stand.grund = t("abdeckungKeinText");
@@ -1747,17 +1790,29 @@ function paketeAbschliessen(stand, gezogen) {
       continue;
     }
     if (stand.angehalten.includes(id)) continue;
-    if (status === "backlog") {
-      stand.zurueckgestellt.push({ id, grund: umsetzungSchonZurueck() });
-      continue;
-    }
-    stand.zurueckgestellt.push({ id, grund: t("rundeEndeteIn", { status: status ?? t("statusUnbekannt") }) });
-    abh.boardRoh("issue", "comment", id, "--text", umsetzungRueckstellung());
-    const move = abh.boardRoh("issue", "move", id, "backlog");
-    log(move.status === 0
-      ? t("paketZurueckgestellt", { id })
-      : t("paketNichtZurueck", { id, text: move.text.slice(0, 200) }));
+    // Ein wartendes Paket bleibt in Ready (Issue #2556, E10): Es ist fertig und wartet auf seine Uebernahme.
+    if (status === "ready" && (stand.wartend ?? []).some((w) => w.id === String(id))) continue;
+    paketZurueckstellen(stand, id, status, einheit);
   }
+}
+
+/**
+ * Ein gezogenes Paket ohne In-review-Ergebnis: Liegt es schon in Backlog, nur in die Liste; sonst
+ * mit Kommentar zurueck nach Backlog. Wurde es beim Uebernehmen zurueckgestellt (Kriterium 5 aus
+ * #2506, Issue #2556), geht der Grund des Kerns in den Bericht.
+ */
+function paketZurueckstellen(stand, id, status, einheit) {
+  if (status === "backlog") {
+    stand.zurueckgestellt.push({ id, grund: umsetzungSchonZurueck() });
+    return;
+  }
+  const uebernahme = einheit?.zusammenfuehrung === "zurueckgestellt" && einheit.grund ? einheit.grund : null;
+  stand.zurueckgestellt.push({ id, grund: uebernahme ?? t("rundeEndeteIn", { status: status ?? t("statusUnbekannt") }) });
+  abh.boardRoh("issue", "comment", id, "--text", umsetzungRueckstellung());
+  const move = abh.boardRoh("issue", "move", id, "backlog");
+  log(move.status === 0
+    ? t("paketZurueckgestellt", { id })
+    : t("paketNichtZurueck", { id, text: move.text.slice(0, 200) }));
 }
 
 /** Die nicht begonnenen Pakete ueber alle Ketten des Laufs — fuer die Schlusszeile (Issue #1170). */
@@ -1805,29 +1860,20 @@ function gateZusatz(karte, gate) {
 }
 
 /**
- * Der Grund, aus dem vor dem naechsten Paket keine Session mehr startet — `null`,
- * solange beide Budgets reichen.
+ * Der Grund, aus dem vor dem naechsten Paket keine Session mehr startet — `null`, solange
+ * der Kostendeckel reicht (unter Variante B `kostenUsdB`).
  *
- * Die Mindestrestzeit ist dieselbe wie bei den erzeugenden Stufen: Was darunter liegt,
- * reicht fuer kein Arbeitspaket, und eine Session, die sofort ins Limit laeuft, kostet
- * nur. Der Kostendeckel ist unter Variante B `kostenUsdB`.
- *
- * Faehrt die Kette am Ende selbst den Integrationslauf, haelt sie seine Obergrenze als Reserve
- * zurueck (Issue #1985, Plan #1969, E9): Ein neues Paket beginnt nur, wenn danach noch Zeit fuer
- * ihn bleibt. Mit einem Ziel ab `umsetzung` endet der Lauf mit der Vorbereitung, die ihr eigenes
- * Budget hat — dort keine Reserve (Plan #2131, A1; Issue #2136).
+ * Nur der Kostendeckel beginnt kein weiteres Paket (Issue #2890, Plan #2858, E7); das begonnene
+ * laeuft zu Ende, und ein Eintrag nennt Deckel und Kosten. Das Zeitbudget der Stufe haelt den
+ * Beginn nicht mehr auf (E6): Ist es ueberschritten, steht ein Eintrag `zeit-stufe` in der
+ * Sammelmeldung. Mit ihm entfaellt die Reserve fuer den Integrationslauf (Issue #1985): Sie hielt
+ * Zeit zurueck, die nichts mehr begrenzt.
  */
 export function umsetzungBudgetGrund(kette, lauf) {
-  const restMs = lauf.budgetMs - (abh.jetzt().getTime() - lauf.stufeStart);
-  if (restMs < KETTE_MINDEST_REST_MS) {
-    return t("umsetzungZeitbudget", { minuten: kette.budget.umsetzungMin });
-  }
-  const reserveMs = integrationAmEnde(kette) ? integrationObergrenzeMs() : 0;
-  if (restMs < KETTE_MINDEST_REST_MS + reserveMs) {
-    return t("umsetzungReserve", { minuten: kette.budget.umsetzungMin, reserve: Math.round(reserveMs / 60_000) });
-  }
+  stufenZeitMelden(kette, "umsetzung", lauf.stufeStart, lauf.budgetMs);
   const deckel = kettenKostendeckel(kette);
   if (kette.kosten.kostenSumme > deckel) {
+    kostenMelden(kette);
     return t("umsetzungKosten", { summe: kette.kosten.kostenSumme.toFixed(2), deckel });
   }
   return null;
@@ -1907,6 +1953,9 @@ export async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = nul
   const ausgang = await imArbeitsbaum(arbeitsbaum,
     () => abh.runde({ id, title: karte.title, labels: karte.labels }, kette.args, lauf.salvageAttempted, lauf.pruefungen, vorgang));
   rundeVerbuchen(kette, id);
+  // Die Eintraege des Pakets fuer die Sammelmeldung (Issue #2891, Plan #2858, E4): wie im Lauf ueber
+  // Ready aus Zusammenfassung und Abschlussbericht, hier ohne dessen Schleife.
+  eintraegeDerKarte(id, lauf.pruefungen?.at(-1), ausgang === "erfolg");
   // Die Umsetzungsstufe laeuft nicht durch `laufEndetNachRunde` und sichert selbst (Issue #2469,
   // Plan #2461 E9). Ein Reparaturlauf im Arbeitsbaum sichert nicht: Dort rueckt der lokale
   // `mainBranch` nicht vor.
@@ -1953,7 +2002,7 @@ export async function imArbeitsbaum(arbeitsbaum, fn) {
   }
 }
 
-/** Die Pakete der Reihe nach (E16), bis eines hart stoppt oder ein Budget endet. */
+/** Die Pakete der Reihe nach (E16), bis eines hart stoppt oder der Kostendeckel erreicht ist. */
 async function umsetzungSchleife(kette, paketIds, lauf) {
   for (let i = 0; i < paketIds.length; i++) {
     const budgetGrund = umsetzungBudgetGrund(kette, lauf);
@@ -1978,7 +2027,7 @@ async function umsetzungSchleife(kette, paketIds, lauf) {
  * `kette.stufen.pakete.ids` (E16); gewertet wird mit `laufeRunde` unveraendert (E8), und
  * die Session erfaehrt von der Variante nichts — sie sieht ein regulaeres Ready-Paket (E11).
  *
- * Ausgaenge: `fertig` auch bei erschoepftem Zeit- oder Kostenbudget (E14, die uebrigen
+ * Ausgaenge: `fertig` auch bei erschoepftem Kostenbudget (E14, die uebrigen
  * Pakete stehen als nicht begonnen im Bericht), `unvollstaendig` bei einem Umsetzungs-Lock,
  * der bis zum Ende des Umsetzungsbudgets gehalten blieb (Issue #696, #1185, der Rueckfall
  * auf Variante A), und bei einer unsauberen
@@ -2040,8 +2089,16 @@ async function stufeUmsetzung(kette, paketIds) {
       kette.wt = null;
       log(t("worktreeAbgebaut", { pfad: kette.repoRoot }));
     }
-    // Variante B baut in der Hauptkopie: Auch dort arbeiten die Sessions mit dem festen
-    // Kit-Stand (Issue #1102, A3). Die Markierung ist vom Sauberkeits-Guard ausgenommen.
+    // In Pro baut die Stufe ueber den gemeinsamen Kern, je Paket in einer eigenen Arbeitskopie
+    // (Issue #2556, Plan #2546, A2, A6, E12): kein Sauberkeits-Guard, und den festen Kit-Stand
+    // bekommen die Arbeitskopien je Paket.
+    if (abh.getrennt()) {
+      log(t("umsetzungStart", { anzahl: paketIds.length, minuten: budget.umsetzungMin, deckel: kettenKostendeckel(kette) }));
+      lauf.lock = lock;
+      return await umsetzungGetrennt(kette, paketIds, lauf);
+    }
+    // Variante B baut in Community in der Hauptkopie: Auch dort arbeiten die Sessions mit dem
+    // festen Kit-Stand (Issue #1102, A3). Die Markierung ist vom Sauberkeits-Guard ausgenommen.
     kitStandInBaum(kette.repoRoot);
     log(t("umsetzungStart", { anzahl: paketIds.length, minuten: budget.umsetzungMin, deckel: kettenKostendeckel(kette) }));
 
@@ -2057,45 +2114,205 @@ async function stufeUmsetzung(kette, paketIds) {
       return umsetzungAusgelassen(kette, stand, paketIds, stufeStart, grund, t("hauptkopieBereinigen"));
     }
 
-    let ergebnis;
-    try {
-      ergebnis = await umsetzungSchleife(kette, paketIds, lauf);
-    } finally {
-      // Auch nach einem Wurf: Die Rueckstellpflicht ist der Grund fuer dieses finally.
-      paketeAbschliessen(stand, lauf.gezogen);
-      stand.dauerMs = abh.jetzt().getTime() - stufeStart;
-      for (const zeile of pruefBericht(lauf.pruefungen, ZUSTAND.LAUF?.einheiten ?? [], ZUSTAND.config?.night?.zielUmsetzungMin,
-        { sicherung: lauf.sicherung })) log(`  ${zeile}`);
-    }
-    // Vor der Freigabe des Locks: Kein anderer Lauf veraendert den Stand, den er misst.
-    await integrationNachDenPaketen(kette, stand, ergebnis);
-    if (ergebnis.ausgang === "fertig" && stand.angehalten.length > 0) {
-      // Das kit:klaeren traegt bereits das Paket; ein zweites am Fachplan schloesse ihn aus
-      // `waehleKettenKandidaten` aus und blockierte die naechste Kette (E17).
-      // Ersetzte die Vorbereitung den Integrationslauf, faehrt der Lauf sie auch fuer diese Kette (Issue #2136).
-      return { ausgang: "angehalten", ...umsetzungHaltGrund(stand), ohneHaltAmFachplan: true, ...(stand.vorbereitung ? { vorbereitung: true } : {}) };
-    }
-    return ergebnis;
+    return await umsetzungAbschliessen(kette, lauf, () => umsetzungSchleife(kette, paketIds, lauf));
   } finally {
     // Auch nach einem Wurf aus der Stufe heraus: Ein liegengebliebener Lock haelt den
-    // naechsten Lauf ab, bis sein Prozess als tot erkannt wird.
+    // naechsten Lauf ab, bis sein Prozess als tot erkannt wird. Der Kern nimmt ihn beim Warten
+    // auf ein Paket neu (Issue #2556): freigegeben wird, was zuletzt gehalten wurde.
+    if (lauf.lock && lauf.lock !== lock && lauf.lock.ok) lauf.lock.freigeben();
     lock.freigeben();
     kitStandAbgeben(kette.repoRoot);
   }
 }
 
-// --- Der Integrationslauf am Ende der Kette (Issue #1985, Plan #1969, E7, E9, E12) ---
+/**
+ * Faehrt die Pakete der Stufe (`schleife`) und schliesst sie ab: Rueckstellpflicht, Dauer,
+ * Pruefbericht, Integrationslauf und der Ausgang bei angehaltenen Paketen — gemeinsam fuer den Weg in
+ * der Hauptkopie (Community) und den ueber den Kern (Pro, Issue #2556).
+ */
+async function umsetzungAbschliessen(kette, lauf, schleife) {
+  const { stand, stufeStart } = lauf;
+  let ergebnis;
+  try {
+    ergebnis = await schleife();
+  } finally {
+    // Auch nach einem Wurf: Die Rueckstellpflicht ist der Grund fuer dieses finally.
+    paketeAbschliessen(stand, lauf.gezogen);
+    stand.dauerMs = abh.jetzt().getTime() - stufeStart;
+    for (const zeile of pruefBericht(lauf.pruefungen, ZUSTAND.LAUF?.einheiten ?? [], ZUSTAND.config?.night?.zielUmsetzungMin,
+      { sicherung: lauf.sicherung })) log(`  ${zeile}`);
+  }
+  // Vor der Freigabe des Locks: Kein anderer Lauf veraendert den Stand, den er misst.
+  await integrationNachDenPaketen(kette, stand, ergebnis);
+  if (ergebnis.ausgang === "fertig" && stand.angehalten.length > 0) {
+    // Das kit:klaeren traegt bereits das Paket; ein zweites am Fachplan schloesse ihn aus
+    // `waehleKettenKandidaten` aus und blockierte die naechste Kette (E17).
+    // Ersetzte die Vorbereitung den Integrationslauf, faehrt der Lauf sie auch fuer diese Kette (Issue #2136).
+    return { ausgang: "angehalten", ...umsetzungHaltGrund(stand), ohneHaltAmFachplan: true, ...(stand.vorbereitung ? { vorbereitung: true } : {}) };
+  }
+  return ergebnis;
+}
+
+// --- Die Stufe umsetzung ueber den gemeinsamen Kern (Issue #2556, Plan #2546, A2, E10, E12) ---
 
 /**
- * Haelt die Kette fuer einen eigenen Integrationslauf nach ihrem letzten Paket Zeit zurueck
- * (Kriterium 3)? Nicht mit einem Ziel ab `umsetzung` (Plan #2131, A1; Issue #2136): Dort endet der
- * Lauf mit unveroeffentlichten Paketen mit der Vorbereitung, deren voller Lauf der Integrationslauf
- * ist (E12) und die ihr eigenes Budget hat. `push-vorbereitet` wirkt dabei wie `umsetzung`.
+ * Der Weg der Stufe in Pro: `getrenntUmsetzen` mit den Paketen der Kette, einem Platz und
+ * `night.chain.implementationMin` als Grenze ab dem Beginn der Stufe. Die Haken tragen, was
+ * `umsetzePaket` je Paket zusaetzlich tut: `vorStart` zieht nach Ready und haelt den Kostendeckel der
+ * Kette (`umsetzungBudgetGrund`, das Zeitbudget meldet nur), `nachSession` bucht jede Session bei ihrem Ende auf
+ * `kette.kosten` (Issue #2781), `nachPaket` vermerkt angehaltene Pakete, `vorgang` stellt die Anlaeufe
+ * an die Kettenkarte (#2484). Gates und `wartetAufPush` laufen schon bei der
+ * Auswahl (`kandidaten`): Ein Grund aus `vorStart` beendet das Starten der ganzen Stufe, ein Gate
+ * nur dieses eine Paket.
+ *
+ * Haengt ein Paket nur an Paketen dieser Kette (Issue #2920), entscheidet die Auswahl es nicht: Es
+ * bleibt offen, ohne Kommentar und ohne Eintrag, und geht an den Kern, sobald jeder dieser Vorgaenger
+ * gezogen ist und nicht zurueck in Backlog liegt — der Kern prueft es dann wie im Einzellauf
+ * (`bereiteKarten` mit `unterwegs`). Was am Ende der Stufe noch an einem Vorgaenger haengt, bekommt
+ * Kommentar und Eintrag genau einmal, mit dem Vorgaenger als Grund. Kommt in einer Auswahl kein Paket
+ * hinzu und laeuft keines, endet der Kern und mit ihm die Stufe.
+ *
+ * Wartet ein Paket am Ende an offener Arbeit des Menschen, steht es in `stand.wartend` mit seinen
+ * Dateien, seine Karte bleibt in Ready, und der Ausgang der Stufe bleibt `fertig` (E10).
  */
-function integrationAmEnde(kette) {
-  const rang = (ziel) => KETTE_ZIELE.findIndex((z) => z.ziel === ziel);
-  return !kette.ziel || rang(kette.ziel) < rang("umsetzung");
+async function umsetzungGetrennt(kette, paketIds, lauf) {
+  const { stand } = lauf;
+  stand.wartend = [];
+  // Die Felder, die der Kern in seinem Lauf fuehrt (wie `laufeImplementierung`); `pruefungen`,
+  // `salvageAttempted` und `lock` teilt er mit der Stufe.
+  Object.assign(lauf, {
+    sessions: 0, begonnen: new Set(), zahlGemeldet: false, hardStop: false,
+    zaehler: { erfolg: 0, deferred: 0, fehlschlag: 0, angehalten: 0, abgebrochen: 0, festgefahren: 0 },
+    ohneArbeit: null, umgesetzt: [], integration: [], gesperrtePlaene: new Set(), nachgeholt: true, wartendeNachgeholt: 0,
+  });
+  const ids = paketIds.map(String);
+  const entschieden = new Set();
+  const imLauf = new Set(ids.map(Number));
+  const kandidaten = (offen) => {
+    const karten = [];
+    for (const id of ids) {
+      if (entschieden.has(id)) continue;
+      const vor = paketVorstufe(id, lauf, imLauf);
+      if (!vor) {
+        entschieden.add(id);
+        continue;
+      }
+      if (vor.vorgaenger && !vorgaengerUnterwegs(vor.vorgaenger, ids, lauf)) continue;
+      if (offen(vor.top)) karten.push(vor.top);
+    }
+    return karten.length > 0 ? { karten } : { ohneArbeit: { fall: "readyLeer", daten: {} } };
+  };
+  const vorStart = (id) => {
+    const grund = umsetzungBudgetGrund(kette, lauf);
+    if (grund) return grund;
+    entschieden.add(String(id));
+    abh.board("issue", "move", id, "ready");
+    lauf.gezogen.add(String(id));
+    log(t("paketGezogen", { id, zaehler: `${ids.indexOf(String(id)) + 1}/${ids.length}` }));
+    if (process.env.NIGHT_KETTE_WURF === String(id)) throw new Error(`Test-Hook NIGHT_KETTE_WURF bei Paket #${id}`);
+    return null;
+  };
+  // Gebucht wird beim Ende der Session, genau einmal (Issue #2781): Ein fertiges Paket, das an
+  // offener Arbeit wartet, erreicht `nachPaket` erst bei der Uebernahme oder nie, und bis dahin
+  // muss sein Verbrauch schon im Kostendeckel von `vorStart` stehen.
+  const nachSession = (id, kennzahlen) => kostenAddieren(kette.kosten, kennzahlen);
+  const nachPaket = (id) => {
+    const einheit = ZUSTAND.LAUF?.einheiten.findLast((e) => e.id === String(id));
+    if (einheit?.ausgang === "angehalten" && !stand.angehalten.includes(String(id))) {
+      stand.angehalten.push(String(id));
+      stand.haltArten[id] = einheit.haltArt ?? "klaeren";
+    }
+  };
+  return umsetzungAbschliessen(kette, lauf, async () => {
+    // Mit allen Paketen der Kette, nicht mit `--max`: Die Stufe begrenzen ihr Budget und ihr Kostendeckel.
+    const args = { ...kette.args, max: Number.POSITIVE_INFINITY, maxTasks: null, concurrentPackages: 1 };
+    const ergebnis = await imArbeitsbaum(kette.repoRoot, () => abh.kern({
+      args, kandidaten, plaetze: 1, lauf, grenze: kette.budget.umsetzungMin, startMs: lauf.stufeStart,
+      vorStart, nachSession, nachPaket, vorgang: kette.karte ? { einheit: String(kette.karte.id) } : undefined,
+    }));
+    for (const w of ergebnis?.wartend ?? []) {
+      if (!lauf.gezogen.has(w.id)) continue;
+      stand.wartend.push({ id: w.id, dateien: w.dateien });
+      log(t("paketWartet", { id: w.id, dateien: w.dateien.join(", ") }));
+    }
+    const offen = ids.filter((id) => !entschieden.has(id));
+    if (lauf.hardStop) {
+      const gestoppt = [...lauf.gezogen].find((id) => ZUSTAND.LAUF?.einheiten.findLast((e) => e.id === id)?.ausgang === "harterStopp");
+      paketeNichtBegonnen(stand, offen, t("frueherGestoppt"));
+      return { ausgang: "abgebrochen", grund: t("harterStopp", { id: gestoppt ?? [...lauf.gezogen].at(-1) ?? "?" }) };
+    }
+    const ohneVorgaenger = offen.filter((id) => !amVorgaengerVermerkt(id, lauf));
+    if (ohneVorgaenger.length > 0) paketeNichtBegonnen(stand, ohneVorgaenger, ergebnis?.vorStartGrund ?? t("kernNichtBegonnen"));
+    return { ausgang: "fertig" };
+  });
 }
+
+/**
+ * Die Vorstufe eines Pakets vor der Auswahl des Kerns, wie in `umsetzePaket`: Karte lesen, Gates,
+ * Warten auf einen Push. Liefert `{ top }` mit der Karte fuer den Kern oder `null`, wenn das Paket
+ * nicht beginnt — dann steht es mit Grund unter „nicht begonnen“.
+ *
+ * Ist der einzige Grund eine unerfuellte Abhaengigkeit auf Pakete aus `imLauf` (Issue #2920), ist
+ * das Paket noch nicht entschieden: Rueckgabe `{ top, vorgaenger }` mit deren Nummern, ohne Kommentar
+ * und ohne Eintrag. Ein Gate, das sich im Lauf nicht aendert — Menschenschritt, geschuetzte Datei,
+ * Warten auf einen Push, eine Abhaengigkeit ausserhalb der Kette —, entscheidet wie bisher sofort.
+ */
+function paketVorstufe(id, lauf, imLauf = new Set()) {
+  const karte = leseKarte(id);
+  if (!karte) {
+    paketeNichtBegonnen(lauf.stand, [id], t("karteNichtLesbar"));
+    return null;
+  }
+  const gate = pruefeIssueGates(karte);
+  const vorgaenger = gate?.unmet && gate.unmet.every((n) => imLauf.has(Number(n))) ? gate.unmet.map(Number) : null;
+  if (gate && !vorgaenger) {
+    paketAmGateVermerken(lauf.stand, karte, id, gate);
+    return null;
+  }
+  const push = wartetAufPush(karte.body);
+  if (push.length > 0) {
+    const verweise = push.map((n) => "Issue #" + n).join(", ");
+    paketeNichtBegonnen(lauf.stand, [id], t("wartetAufPush", { verweise }));
+    wartenAmBoardVermerken(karte, verweise);
+    return null;
+  }
+  const top = { id: String(karte.id), title: karte.title, labels: karte.labels, body: karte.body, status: karte.status };
+  return vorgaenger ? { top, vorgaenger } : { top };
+}
+
+/** Kommentar und Eintrag eines Gates, wie in `umsetzePaket`. */
+function paketAmGateVermerken(stand, karte, id, gate) {
+  gateVermerken(karte, id, gate);
+  paketeNichtBegonnen(stand, [id], (gate.kommentar ?? gate.log).replace(/^(?:Nachtlauf|Night run):\s*/, ""), gateZusatz(karte, gate));
+}
+
+/**
+ * Sind alle Vorgaenger eines Pakets dieser Kette unterwegs (Issue #2920)? Unterwegs ist ein gezogenes
+ * Paket, das nicht zurueck in Backlog liegt — es laeuft, wartet auf die Uebernahme oder ist fertig.
+ * Erst dann bekommt der Kern das abhaengige Paket; vorher saehe er den Vorgaenger nicht als
+ * `unterwegs` und stellte es zurueck. Ein Vorgaenger, der noch nicht begonnen hat, haelt es offen.
+ */
+function vorgaengerUnterwegs(vorgaenger, ids, lauf) {
+  return vorgaenger.every((n) => {
+    const id = ids.find((i) => Number(i) === n);
+    return lauf.gezogen.has(id) && leseKarte(id)?.status !== "backlog";
+  });
+}
+
+/**
+ * Am Ende der Stufe (Issue #2920): Haengt ein offenes Paket noch an einer unerfuellten
+ * Abhaengigkeit, stehen Kommentar und Eintrag mit dem Vorgaenger als Grund genau hier, einmal.
+ * Liefert, ob es so vermerkt ist; sonst gilt der allgemeine Grund des Aufrufers.
+ */
+function amVorgaengerVermerkt(id, lauf) {
+  const karte = leseKarte(id);
+  const gate = karte ? pruefeIssueGates(karte) : null;
+  if (!gate?.unmet) return false;
+  paketAmGateVermerken(lauf.stand, karte, id, gate);
+  return true;
+}
+
+// --- Der Integrationslauf am Ende der Kette (Issue #1985, Plan #1969, E7, E9, E12) ---
 
 /** Sperrt das Projekt den Uebergang zur Vorbereitung nach einer Umsetzung, die in diesem Lauf lief? */
 const vorbereitungGesperrt = (kette, umsetzung) => uebergangGesperrt(kette, "umsetzungVorbereitung", umsetzung);
@@ -2523,8 +2740,8 @@ async function reparaturRundeUmsetzen(ctx, lauf, karten, runde) {
  * Hoechstens `REPARATUR_RUNDEN_MAX` Runden je Basis `origin/<mainBranch>`; der Zaehler steht als
  * `reparaturRunden` in `.claude/push-vorbereitung.json` und zaehlt jede begonnene Runde. Die erste
  * Pruefung zaehlt nicht mit, Reparatur-Commits setzen ihn nicht zurueck. Ist die Nachpruefung der
- * letzten Runde rot, legt sie ueber `menschKarte` eine `[Human]`-Karte mit den offenen Funden an
- * und haelt an. Reicht das Budget nicht (`umsetzungMin`, `kostenUsd` aus `budget`), bleiben die
+ * letzten Runde rot, traegt sie ueber `menschKarte` die offenen Funde in die Sammelmeldung des
+ * Laufs ein (Issue #2887) und haelt an. Reicht das Budget nicht (`umsetzungMin`, `kostenUsd` aus `budget`), bleiben die
  * Karten in Ready; der naechste Lauf setzt sie um, und seine Vorbereitung ist die Nachpruefung.
  *
  * In Pro gibt sie die Umsetzung an den Kreislauf der Pruefung je Karte ab (Issue #2153, Plan #2145,
@@ -2549,7 +2766,7 @@ export async function reparaturSchleife(optionen, erste, { budget = ladeKetteBud
     if (runden >= REPARATUR_RUNDEN_MAX) {
       const mensch = menschKarte(0, { runden, funde: offeneFunde(letzte.vorbereitung, karten) });
       letzte.integration.karten.push(mensch);
-      log(t("reparaturHalt", { runden, id: mensch.id }));
+      log(t("reparaturHalt", { runden, eintrag: mensch.eintrag }));
       break;
     }
     // In Pro setzt der Kreislauf der Pruefung je Karte um (Issue #2153, E10): im eigenen Worktree,
@@ -2568,28 +2785,38 @@ export async function reparaturSchleife(optionen, erste, { budget = ladeKetteBud
 
 // --- Der Reparaturlauf des Kreislaufs (Issue #2153, Plan #2145, E10) ---
 
-const NIGHT = join(dirname(fileURLToPath(import.meta.url)), "..", "night.mjs");
-
 // SYNC: dieselbe Zeile liest `reparaturErgebnisLesen` in kit/night/kartenpruefung.mjs (Pro-Teil,
 // darum kein Import von hier).
 const REPARATUR_ERGEBNIS = "Reparatur-Ergebnis:";
 
 /**
  * Gibt die Reparatur an den Kreislauf der Pruefung je Karte ab, wenn der Pro-Teil `card-check` da
- * ist: startet `--card-check --detach` in `repoRoot` und liefert `true`. In Community `false`.
+ * ist: startet `--card-check --detach` in `repoRoot` und liefert, ob der Start gelang. In Community
+ * `false`. Gestartet wird wie nach dem Umsetzungslauf ueber `kartenpruefungStarten` (Issue #2729,
+ * Plan #2727, E1): das `night.mjs` der Hauptkopie, ohne den geerbten Stand dieses Laufs.
  */
 async function kreislaufAbgeben(repoRoot) {
   const pro = await import("../board/pro.mjs").catch(() => null);
   if (!pro || !(await pro.proLaden("card-check"))) return false;
-  const res = abh.spawnSync(process.execPath, [NIGHT, "--card-check", "--detach"], { cwd: repoRoot, stdio: "ignore" });
-  return res.status === 0;
+  return kartenpruefungStarten(repoRoot);
+}
+
+/**
+ * Die letzte Zeile des Reparaturlaufs (Issue #2153, E10): die Kosten fuer den Rahmen des Kreislaufs
+ * und, wenn die Runde mit Erfolg und Commit endete, dieser Commit (Issue #2785). Der Kreislauf liest
+ * ihn, statt allein dem Kopf seines Worktrees zu trauen.
+ */
+export function reparaturErgebnisZeile(kosten, einheit) {
+  const kostenUsd = kosten.kostenUnbekannt > 0 ? null : kosten.kostenSumme;
+  const commit = einheit?.ausgang === "erfolg" && einheit.commit ? einheit.commit : null;
+  return `${REPARATUR_ERGEBNIS} ${JSON.stringify({ kostenUsd, ...(commit ? { commit } : {}) })}\n`;
 }
 
 /**
  * Der Reparaturlauf `--repair <N>` (Issue #2153, E10): Der Kreislauf der Pruefung je Karte startet
  * ihn in seinem Worktree, und er setzt genau Karte N mit `umsetzePaket` um — mit Laufstand,
  * Lauf-ID und Meldung an den Leitstand wie jeder Lauf. Die letzte Zeile nennt die Kosten fuer den
- * Rahmen des Kreislaufs. Beendet den Prozess selbst.
+ * Rahmen des Kreislaufs und den Commit der Runde (`reparaturErgebnisZeile`). Beendet den Prozess selbst.
  */
 export async function laufeReparatur(args) {
   const id = String(args.reparatur);
@@ -2601,8 +2828,8 @@ export async function laufeReparatur(args) {
   };
   log(t("reparaturLauf", { id, baum: repoRoot }));
   const stopp = await umsetzePaket(ctx, id, lauf, "1/1", { arbeitsbaum: repoRoot });
-  const kostenUsd = ctx.kosten.kostenUnbekannt > 0 ? null : ctx.kosten.kostenSumme;
-  process.stdout.write(`${REPARATUR_ERGEBNIS} ${JSON.stringify({ kostenUsd })}\n`);
+  const einheit = ZUSTAND.LAUF?.einheiten?.findLast((e) => e.id === id) ?? null;
+  process.stdout.write(reparaturErgebnisZeile(ctx.kosten, einheit));
   anbindung.laufAbschliessen("regulaer");
   return abh.beenden(stopp ? 1 : 0);
 }
@@ -3146,12 +3373,11 @@ async function stufeMitErgebnis(kette, stufe, ziel, { auftrag, laufen, vorfinden
 async function stufeLaufen(kette, stufe, ziel, { auftrag, laufen, vorfinden }) {
   stufeBeginnt(kette, stufe, ziel);
   let ergebnis = await laufen();
-  // Nur nach dem Abbruch einer SESSION von aussen (Zeitlimit, technischer Fehler): Dort ist
-  // offen, was sie hinterlassen hat. Eine rote Form, ein erschoepftes Kostenbudget oder ein
-  // harter Stopp sind dagegen ein Urteil ueber das Ergebnis — ein vorgefundener Plan
-  // ueberginge die Form, eine vorgefundene Stufe das Budget. Die wartende Sitzung ebenso:
-  // Sie sagt selbst, dass ihre Arbeit noch nicht durch ist (Issue #778).
-  if (ergebnis.ausgang === "abgebrochen" && ergebnis.sitzungsAbbruch && !kette.kostenGrund) {
+  // Nur nach dem Abbruch einer SESSION von aussen (Testlimit, Haengen, technischer Fehler): Dort
+  // ist offen, was sie hinterlassen hat. Ein harter Stopp ist dagegen ein Urteil ueber das
+  // Ergebnis. Die wartende Sitzung ebenso: Sie sagt selbst, dass ihre Arbeit noch nicht durch
+  // ist (Issue #778). Der Kostendeckel bricht keine Stufe mehr ab (Issue #2890).
+  if (ergebnis.ausgang === "abgebrochen" && ergebnis.sitzungsAbbruch) {
     const nachher = ergebnisVorhanden(stufe, auftrag);
     if (nachher) {
       log(t("abgebrochenErgebnisDa", { stufe, grund: ergebnis.grund }));
@@ -3660,7 +3886,7 @@ async function ketteMitKarte(auftrag, nummer, args) {
     F, art: auftrag.art, karte, args, budget: KETTE_BUDGET, repoRoot: process.cwd(), wt: null, start: abh.jetzt(),
     // Der Plan ohne Anforderung ist seine eigene Wurzel (Plan #1645, E1).
     ohneAnforderung: auftrag.ohneAnforderung === true,
-    kosten: { kostenSumme: 0, kostenUnbekannt: 0 }, kostenGrund: null, stufen: {},
+    kosten: { kostenSumme: 0, kostenUnbekannt: 0 }, stufen: {},
     // Die Variante steht an der gekennzeichneten Karte, nicht an der Wurzel: Wer den
     // Plan durchziehen lassen will, zeichnet den Plan (Issue #895).
     variante: varianteVon(karte, KETTE_BUDGET),
@@ -3724,6 +3950,7 @@ async function ketteMitKarte(auftrag, nummer, args) {
       kostenUsd: kette.kosten.kostenSumme,
       kostenUnbekannt: kette.kosten.kostenUnbekannt,
     });
+    kette.sammelmeldung = sammelmeldungDerKette(kette);
     // Der Bericht ist der letzte Schritt jeder Kette, bei jedem Ausgang (A10) — nach dem
     // Halt-Kommentar, damit er hinter der Frage steht, und vor dem Abbau des Worktrees.
     // Adressat ist die gekennzeichnete Karte, wie beim Halt (Issue #896).
@@ -3737,6 +3964,19 @@ async function ketteMitKarte(auftrag, nummer, args) {
   const zusatz = ergebnis.grund ? ` — ${ergebnis.grund}` : "";
   log(t("ketteEnde", { id: F, ausgang: ergebnis.ausgang, zusatz, kosten: kette.kosten.kostenSumme.toFixed(2) }));
   return { ausgang: ergebnis.ausgang, vorbereitung: ergebnis.vorbereitung === true, kette };
+}
+
+/**
+ * Die Sammelmeldung am Ende einer Kette (Issue #2891, Plan #2858, E2, E4 c, E19): erst die
+ * Entscheidungen mit `Gemeldet:` aus dem Plan der Kette, dann die Eintraege des Laufs in seine eine
+ * Karte — ein spaeterer Aufruf, auch am Ende des Laufs, ergaenzt sie. Rueckgabe ist die Nummer der
+ * Karte, wenn diese Kette etwas hineingeschrieben hat, sonst `null`. Der Ausgang der Kette bleibt,
+ * wie er ist: Die Sammelmeldung ist keine wartende Sache, der Bericht nennt sie nur.
+ */
+function sammelmeldungDerKette(kette) {
+  planEntscheidungenMelden(kette.stufen.plan?.id);
+  const ergebnis = sammelmeldungAmLaufende();
+  return ergebnis?.karte && ergebnis.neu?.length > 0 ? String(ergebnis.karte) : null;
 }
 
 /** Ziel und Projektgrenze fuer die Einheit, nur wenn gesetzt (E5, E6): Ohne Ziel bleibt der Bericht wie bisher. */

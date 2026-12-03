@@ -31,6 +31,7 @@
 import { spawn as kindStarten, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, appendFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, renameSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
+import { nodeBinaer } from "./node-pfad.mjs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 
@@ -39,6 +40,7 @@ import {
   ladeConfigMitOverrides, vergleicheText,
 } from "./grundlagen.mjs";
 import { RECHNER_DATEI, rechnerErmitteln } from "../board/rechner.mjs";
+import { eintragen as meldungEintragen } from "./meldungen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-laufstand.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-laufstand.mjs";
@@ -107,7 +109,7 @@ const isoJetzt = () => abh.jetzt().toISOString();
 
 // SYNC: dieselben Vorgaben stehen in templates/workflow.config.schema.json unter
 // `night.stand` (fristMin, pauseMin).
-const STAND_VORGABEN = Object.freeze({ fristMin: 10, pauseMin: 5 });
+export const STAND_VORGABEN = Object.freeze({ fristMin: 10, pauseMin: 5 });
 // Journal und Puls eines Laufs liegen unter `.claude/lauf/<lauf>.jsonl` und
 // `.claude/lauf/<lauf>.puls`; `<lauf>` ist der Stempel des Laufberichts.
 export const LAUF_ORDNER = join(".claude", "lauf");
@@ -129,10 +131,11 @@ let ABBRUCH_LAEUFT = false;
  * oder `{ fehler }` mit dem Feldnamen. `pauseMin` muss unter `fristMin` liegen: Waehrend
  * der Pause vor dem einen Versuch schweigt der Puls, und ein lebender Lauf gaelte sonst
  * schon als verstummt. Die Labelnamen prueft `issue run-state` in kit/board.mjs selbst.
+ * `vorgaben` reicht einem Test Frist und Pause am Leser vorbei (Plan #2593, E13).
  */
-export function nightStandLaden(cfg) {
+export function nightStandLaden(cfg, vorgaben = STAND_VORGABEN) {
   const block = cfg?.night?.stand ?? {};
-  const stand = { ...STAND_VORGABEN };
+  const stand = { ...STAND_VORGABEN, ...vorgaben };
   for (const feld of Object.keys(STAND_VORGABEN)) {
     const wert = block[feld];
     if (wert === undefined) continue;
@@ -456,6 +459,82 @@ function journalNachtragen(repoRoot, lauf) {
   return nachgetragen;
 }
 
+// Woran ein Lauf einen voruebergehenden Engpass beim Anbieter eines Modells erkennt (Issue
+// #1766), und wie lange er davor wartet. Ein fehlendes Werkzeug oder eine fehlende Freigabe steht
+// bewusst nicht darin: Das heilt nicht durch Warten. Der Vorflug in kit/night.mjs und der
+// Veroeffentlichungslauf (Issue #2704, Plan #2642, E4: das Kontingent) lesen beide von hier.
+export const VORFLUG_ENGPASS_MUSTER = Object.freeze([
+  /at capacity/i, /overloaded/i, /rate limit/i, /\b429\b/, /\b529\b/, /temporarily unavailable/i,
+]);
+export const VORFLUG_ENGPASS_WARTEZEIT_MS = 5 * 60 * 1000;
+
+/**
+ * Der Puls neben einer langen Arbeit (Issue #2704, Plan #2642, E13): Solange `arbeit` laeuft, ruft
+ * `schlag` im Takt `taktMs` ueber `schlafe`; danach nicht mehr. Der Schlag schreibt das Lebenszeichen
+ * und erkennt einen Abbruch, der von einem anderen Rechner kommen kann. Ein Fehler im Schlag haelt
+ * die Arbeit nicht auf. Rueckgabe das Ergebnis der Arbeit.
+ */
+export async function mitPuls(arbeit, { schlag, taktMs, schlafe }) {
+  let fertig = false;
+  const takt = async () => {
+    while (!fertig) {
+      try {
+        await schlafe(taktMs);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Takt wartet per Definition
+      } catch {
+        // Ohne Uhr gibt es keinen Takt mehr; die Arbeit laeuft ohne Puls weiter (Issue #2854).
+        return;
+      }
+      if (fertig) return;
+      try {
+        await schlag();  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Schlag nach dem anderen
+      } catch {
+        // Ein verfehlter Schlag ist kein Ende der Arbeit; der naechste versucht es wieder.
+      }
+    }
+  };
+  // Der Takt laeuft bewusst neben der Arbeit und wird nicht abgewartet; er faengt seine Fehler
+  // selbst ab, das Promise kann also nicht unbehandelt scheitern (Issue #2854, Sonar S9383).
+  void takt();
+  try {
+    return await arbeit;
+  } finally {
+    fertig = true;
+  }
+}
+
+/**
+ * Der Puls des Veroeffentlichungslaufs (Issue #2707, Plan #2642, E9): ein Lauf gilt als lebend,
+ * solange sein Puls (`puls` im Zustand `.claude/publish-run.json`) juenger ist als diese Frist.
+ * Nicht die Prozessnummer: `ps` ist in der Sandbox gesperrt, und die Nummer ueberlebt keinen Neustart.
+ */
+export const VEROEFFENTLICHUNG_PULS_FRIST_MS = 3 * 60_000;
+
+/** Ob der Puls `puls` (ISO-Zeit) zur Zeit `jetzt` (ms) juenger als `fristMs` ist; ohne lesbaren Puls nein. */
+export function veroeffentlichungsPulsLebt(puls, jetzt = Date.now(), fristMs = VEROEFFENTLICHUNG_PULS_FRIST_MS) {
+  const zeit = Date.parse(puls ?? "");
+  return Number.isFinite(zeit) && Math.abs(jetzt - zeit) < fristMs;
+}
+
+/**
+ * Schlaegt den Puls des Veroeffentlichungslaufs fuer seine ganze Lebenszeit: `schreiben()` sofort und
+ * danach im Takt `taktMs`, auch zwischen den Schritten, in denen kein `mitPuls` laeuft. `unref`: Der
+ * Takt haelt den Prozess nicht am Leben. `takt` und `stopp` sind fuer Tests ersetzbar. Rueckgabe die
+ * Funktion, die den Takt beendet.
+ */
+export function veroeffentlichungsPulsStarten(schreiben, { taktMs = PULS_TAKT_MS, takt = setInterval, stopp = clearInterval } = {}) {
+  const schlag = () => {
+    try {
+      schreiben();
+    } catch {
+      // Ein verfehlter Schlag ist kein Ende des Laufs; der naechste versucht es wieder.
+    }
+  };
+  schlag();
+  const timer = takt(schlag, taktMs);
+  timer?.unref?.();
+  return () => stopp(timer);
+}
+
 /**
  * Erneuert die Puls-Datei: Zeitstempel und PID (E6), dazu `art` und `phase`, soweit gesetzt
  * (Plan #1243, E8). Ohne Lauf ein Leerlauf.
@@ -599,27 +678,74 @@ function mitVersuchVermerk(karte, eintrag) {
   return eintrag ? `${eintrag}\n\n${vermerk}` : vermerk;
 }
 
-/** Die Pause vor dem zweiten Versuch: `night.stand.pauseMin`, ein unbrauchbarer Block faellt auf die Vorgabe. */
+// Bis wann der Lauf auf einen ausgefallenen Dienst wartet (Issue #2889, Plan #2858, E13): eine
+// feste Endzeit (`endzeitMs`) oder eine Spanne ab dem ersten Fehlschlag (`ersatzMs`); `warten`
+// false heisst kein weiterer Versuch. Ohne Angabe — Import durch Tests, ein Lauf, der sie nicht
+// setzt — gilt eine Pause ab dem ersten Fehlschlag, wie bis Issue #2889 der eine zweite Versuch.
+const AUSFALL = { endzeitMs: null, ersatzMs: null, warten: true };
+
+/** Setzt die Frist des Wartens auf einen ausgefallenen Dienst; ohne Argument gilt wieder die Vorgabe. */
+export function ausfallEndzeitSetzen({ endzeitMs = null, ersatzMs = null, warten = true } = {}) {
+  Object.assign(AUSFALL, { endzeitMs, ersatzMs, warten });
+}
+
+// Woran eine abgelaufene Anmeldung zu erkennen ist: Board und Schnittstelle antworten mit 401,
+// `gh` empfiehlt `auth login`, die Sitzung meldet `Failed to authenticate` (Issue #2373). Die
+// Anmeldung erneuert nur der Mensch — ein weiterer Versuch hilft nicht.
+const ANMELDUNG_ABGELAUFEN = /\bHTTP 401\b|\b401 Unauthorized\b|Bad credentials|auth login|Failed to authenticate/i;
+
+/** Ist der Fehlertext der einer abgelaufenen Anmeldung? */
+export function anmeldungAbgelaufen(grund) {
+  return ANMELDUNG_ABGELAUFEN.test(String(grund ?? ""));
+}
+
+/** Die Pause zwischen zwei Versuchen: `night.stand.pauseMin`, ein unbrauchbarer Block faellt auf die Vorgabe. */
 function pauseMs() {
   const stand = nightStandLaden(ZUSTAND.config);
   return (stand.fehler ? STAND_VORGABEN.pauseMin : stand.pauseMin) * 60_000;
 }
 
+/** Die Endzeit dieses Ausfalls: die des Laufs oder die Spanne ab seinem ersten Fehlschlag. */
+function ausfallEnde(ausfall, jetztMs) {
+  if (AUSFALL.endzeitMs !== null) return AUSFALL.endzeitMs;
+  ausfall.ersterMs ??= jetztMs;
+  return ausfall.ersterMs + (AUSFALL.ersatzMs ?? pauseMs());
+}
+
 /**
- * Vermerkt einen Umgebungsfehler und wartet die Pause ab, synchron (`schlaf`): `board()` ist
- * synchron, und ein asynchroner Umbau beruehrte jede Aufrufstelle (E13). Der Puls davor und
- * danach — waehrend der Pause schweigt der Takt, und `pauseMin < fristMin` haelt den
- * Waechter still.
+ * Ein Umgebungsfehler: Folgt noch ein Versuch? Wiederholt wird nach der Pause
+ * `night.stand.pauseMin`, bis die Endzeit erreicht ist; die letzte Pause endet genau an ihr
+ * (Issue #2889, Plan #2858, E13). `ausfall` ist ein Objekt je Ausfall, das der Aufrufer anlegt
+ * und bei jedem Versuch desselben Ausfalls wieder uebergibt: Darin zaehlt der Teil die Versuche
+ * und haelt den ersten Fehlschlag fest. Rueckgabe `{ weiter, grund }`: `weiter` true nach der
+ * Pause, sonst false mit dem Grund des Anhaltens.
+ *
+ * Synchron (`schlaf`): `board()` ist synchron, und ein asynchroner Umbau beruehrte jede
+ * Aufrufstelle. Der Puls davor und danach — waehrend der Pause schweigt der Takt, und
+ * `pauseMin < fristMin` haelt den Waechter still.
  */
-export function zweiterVersuch(grund) {
-  const ms = pauseMs();
+export function zweiterVersuch(grund, ausfall = {}) {
+  ausfall.versuche ??= 1;
+  if (anmeldungAbgelaufen(grund)) return { weiter: false, grund: t("anmeldungGrund", { grund }) };
+  if (!AUSFALL.warten) return { weiter: false, grund: t("ausfallOhneWarten", { grund }) };
+  const jetztMs = abh.jetzt().getTime();
+  const ende = ausfallEnde(ausfall, jetztMs);
+  if (jetztMs >= ende) {
+    return { weiter: false, grund: t("ausfallEndzeit", { grund, endzeit: new Date(ende).toISOString(), versuche: ausfall.versuche }) };
+  }
+  const ms = Math.min(pauseMs(), ende - jetztMs);
   const zeit = isoJetzt();
-  log(t("umgebungsfehler", { grund, sekunden: ms / 1000 }));
-  if (ZUSTAND.LAUF_STEMPEL) journalZeile(laufPfad(process.cwd(), ZUSTAND.LAUF_STEMPEL, "jsonl"), { art: "lauf", zeit, pid: process.pid, text: t("zweiterVersuch", { grund: ersteZeile(grund) }) });
-  if (LAUF_KONTEXT.karte) VERSUCH_VERMERKE.set(String(LAUF_KONTEXT.karte), t("versuchVermerk", { zeit, grund: ersteZeile(grund) }));
+  ausfall.versuche += 1;
+  log(t("umgebungsfehlerWeiter", { grund, nr: ausfall.versuche, sekunden: ms / 1000 }));
+  // Journal und Vermerk an der Karte einmal je Ausfall, beim ersten weiteren Versuch.
+  if (ausfall.versuche === 2) {
+    if (ZUSTAND.LAUF_STEMPEL) journalZeile(laufPfad(process.cwd(), ZUSTAND.LAUF_STEMPEL, "jsonl"), { art: "lauf", zeit, pid: process.pid, text: t("zweiterVersuch", { grund: ersteZeile(grund) }) });
+    if (LAUF_KONTEXT.karte) VERSUCH_VERMERKE.set(String(LAUF_KONTEXT.karte), t("versuchVermerk", { zeit, grund: ersteZeile(grund) }));
+  }
   pulsSchreiben();
   abh.schlaf(ms);
   pulsSchreiben();
+  return { weiter: true, grund };
 }
 
 /**
@@ -634,17 +760,36 @@ export function vermerkAnDieKarte() {
   if (letzter && letzter.zustand !== "abgegeben") standSetzen(karte, letzter.zustand, letzter.text);
 }
 
+// Die Regeln der Eintraege eines Ausfalls (Issue #2889, E13): Der Gegenstand ist der Lauf, nicht
+// die Karte — ein Ausfall betrifft jede Karte gleich, und der Schluessel `<regel> | <gegenstand>`
+// haelt es bei einem Eintrag, wie oft der Lauf auch anhaelt.
+export const REGEL_AUSFALL = "ausfall-umgebung";
+export const REGEL_ANMELDUNG = "anmeldung-abgelaufen";
+
+/** Der eine Eintrag des Ausfalls in der Sammelmeldung des Laufs; ein Fehlschlag geht nur ins Protokoll. */
+export function ausfallMelden(grund, regel) {
+  const id = ZUSTAND.LAUF?.start ?? null;
+  if (!id) return;
+  const text = t(regel === REGEL_ANMELDUNG ? "meldungAnmeldung" : "meldungAusfall");
+  try {
+    meldungEintragen({ id, root: process.cwd() }, { regel, gegenstand: t("meldungGegenstand", { lauf: id }), text, wert: ersteZeile(grund).slice(0, 200) });
+  } catch (e) {
+    log(t("meldungFehlgeschlagen", { regel, fehler: e.message }));
+  }
+}
+
 /**
  * Setzt die Staende des Anhaltens (E15): die laufende Karte auf `abgebrochen`, jede Karte,
  * die der Lauf als naechste aufgenommen haette, auf `wartet` mit "nicht begonnen", Grund und
  * Zeitpunkt. Was das Board nicht annimmt, bleibt offen im Journal. Lassen sich die naechsten
  * Karten nicht bestimmen, weil das Board schweigt, gilt dort ihr zuletzt sichtbarer Stand.
  */
-export function anhaltenVermerken(grund) {
+export function anhaltenVermerken(grund, { regel = null } = {}) {
   ANHALTEN_LAEUFT = true;
   const zeit = isoJetzt();
   const karte = LAUF_KONTEXT.karte ? String(LAUF_KONTEXT.karte) : null;
   log(t("laufHaeltAn", { grund }));
+  ausfallMelden(grund, regel ?? (anmeldungAbgelaufen(grund) ? REGEL_ANMELDUNG : REGEL_AUSFALL));
   if (karte) standSetzen(karte, "abgebrochen", t("abgebrochenUmgebung", { zeit, grund }), { budgetMs: ABBRUCH_BUDGET_MS });
   let ids;
   try {
@@ -687,7 +832,7 @@ export function hatSitzungsereignis(stdout) {
  * laesst sich Umgebung nicht von Paket trennen, und es bleibt beim harten Stopp ohne Versuch.
  */
 export function sitzungsStartGescheitert(res, kommando) {
-  const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM";
+  const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM" || Boolean(res.haengend);
   if (timedOut || !(res.error || res.status !== 0)) return false;
   return !kommando && !hatSitzungsereignis(res.stdout);
 }
@@ -752,17 +897,54 @@ function waechterLage(repoRoot, lauf, fristMs) {
 }
 
 /**
+ * Die Lauf-ID im juengsten Laufstand der Karte am Board (Issue #2662, E11): `null`, wenn er keine
+ * Zeile `Lauf-ID:` traegt, `undefined`, wenn das Board keinen lesbaren Laufstand liefert oder das
+ * Register fehlt — dann laesst sich nichts vergleichen.
+ */
+function juengsteLaufIdAmBoard(karte, repoRoot) {
+  if (!namen) return undefined;
+  const res = abh.board("issue", "get", String(karte), { cwd: repoRoot, budgetMs: ABBRUCH_BUDGET_MS });
+  const kommentare = res.status === 0 ? res.json?.comments : undefined;
+  if (!Array.isArray(kommentare)) return undefined;
+  const juengster = kommentare.map((k) => String(k?.body ?? "")).findLast((b) => namen.erkenneMarker(b) === "laufstand");
+  if (juengster === undefined) return undefined;
+  return namen.markerWerte(juengster, "laufId", { eingerueckt: false }).map((rest) => rest.trim().split(/\s+/)[0]).find(Boolean) ?? null;
+}
+
+/**
+ * Gehoert die Karte am Board noch dem verstummten Lauf (E11)? Ja, wenn ihr juengster Laufstand die
+ * Lauf-ID traegt, mit der der Lauf sie zuletzt schrieb, oder wenn sich das nicht vergleichen laesst
+ * (Journal ohne Lauf-ID, Board ohne lesbaren Laufstand) — dann bleibt es beim bisherigen Abschluss.
+ */
+function gehoertNochDemLauf(karte, staende, repoRoot) {
+  const eigene = staende.findLast((s) => s.karte === karte && s.laufId)?.laufId;
+  if (!eigene) return true;
+  const amBoard = juengsteLaufIdAmBoard(karte, repoRoot);
+  return amBoard === undefined || amBoard === eigene;
+}
+
+/**
  * Schliesst einen verstummten Lauf ab (E7): Journalzeile, jede Karte mit Journalstand
  * `laeuft` auf `abgebrochen`, offene Zeilen nachtragen, Laufbericht `abschluss:
  * "verstummt"` samt Einlieferung. Einen Neustart gibt es nicht — ein Neustart von aussen
  * waere ein Lauf ohne Geste (Kriterium 12 aus #1075).
+ *
+ * Eine Karte, deren juengster Laufstand eine andere Lauf-ID traegt, hat inzwischen jemand anderes
+ * abgeschlossen oder neu begonnen — der Taktgeber oder ein Lauf nach `--retry` (Issue #2662, E11).
+ * Sie bekommt nichts und wird im Journal ausgetragen, damit auch der Nachtrag sie nicht ueberschreibt.
  */
 function verstummtAbschliessen(repoRoot, lauf, fristMs) {
   const text = t("verstummtText", { zeit: pulsLesen(repoRoot, lauf)?.zeit ?? t("lebenszeichenUnbekannt"), frist: fristText(fristMs) });
   log(t("verstummtLog", { lauf, text }));
   const pfad = laufPfad(repoRoot, lauf, "jsonl");
   journalZeile(pfad, { art: "lauf", zeit: isoJetzt(), pid: process.pid, text: t("verstummtJournal", { text }) });
-  for (const karte of laufendeKarten(journalLesen(pfad).staende)) {
+  const staende = journalLesen(pfad).staende;
+  for (const karte of laufendeKarten(staende)) {
+    if (!gehoertNochDemLauf(karte, staende, repoRoot)) {
+      log(t("verstummtFremd", { karte, lauf }));
+      abgeben(karte, { lauf, repoRoot });
+      continue;
+    }
     standSetzen(karte, "abgebrochen", text, { lauf, repoRoot, budgetMs: ABBRUCH_BUDGET_MS });
   }
   journalNachtragen(repoRoot, lauf);
@@ -840,7 +1022,7 @@ export function waechterStartOptionen(cwd) {
 export function waechterStarten() {
   if (!ZUSTAND.LAUF_STEMPEL || process.env.KIT_NIGHT_WAECHTER === "0") return;
   try {
-    const kind = abh.spawn(process.execPath, [EINSTIEG, "--watcher", ZUSTAND.LAUF_STEMPEL], waechterStartOptionen(process.cwd()));
+    const kind = abh.spawn(nodeBinaer(), [EINSTIEG, "--watcher", ZUSTAND.LAUF_STEMPEL], waechterStartOptionen(process.cwd()));
     kind.on("error", (err) => log(t("waechterFehler", { fehler: err.message })));
     kind.unref();
     WAECHTER_PID = kind.pid ?? null;
@@ -873,6 +1055,7 @@ export function laufstandZuruecksetzen() {
   ANHALTEN_LAEUFT = false;
   WAECHTER_PID = null;
   VERSUCH_VERMERKE.clear();
+  ausfallEndzeitSetzen();
   LAUF_POSITIONEN.clear();
   KIT_FASSUNG_WARNUNG = null;
   Object.assign(LAUF_KONTEXT, { karte: null, kandidaten: () => [] });

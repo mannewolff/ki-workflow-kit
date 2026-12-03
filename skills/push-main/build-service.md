@@ -31,7 +31,7 @@ node .claude/kit/checks.mjs run --in <pfad> --since HEAD --finish --retry
 Mit `--finish` wählt der Lauf wie beim Abschluss eines Pakets nach Tests (Plan #1969, E15):
 Er fährt die Tests, die Version, Änderungsprotokoll und Installer selbst laden oder nennen,
 und lässt den übrigen Katalog dem Build-Dienst. Mit `--retry` wie in Schritt 5
-(Plan #1395, E3), und ein Wackler hält vor dem Commit an wie dort. Der Job des
+(Plan #1395, E3), und ein Wackler wird ohne Frage gemeldet wie dort. Der Job des
 Build-Dienstes oben bleibt ohne den Schalter (E18). Auf dem lokalen Weg bleibt Schritt 5
 der volle Lauf der Stufe `push`.
 
@@ -53,14 +53,21 @@ wird der Batch, der hinausgeht. `kritisch` und `ausfall` halten an wie dort.
 
    ```bash
    node .claude/kit/worktree.mjs clean-check-branch
-   git -C <pfad> push origin HEAD:refs/heads/<zweig>
+   node .claude/kit/worktree.mjs push --in <pfad> --to full-check-branch
    ```
 
-   Der volle Name `refs/heads/<zweig>` ist nötig: Der Worktree steht auf einem losgelösten
-   `HEAD`, und den Prüfzweig gibt es vor dem Push nicht, weil Schritt 8 ihn nach jedem Lauf
-   löscht. Mit dem kurzen Namen weist git den Push ab, weil es das Ziel nicht als Zweig
-   erkennt (Issue #1518). Wird er abgewiesen, liegt auf `<zweig>` noch ein fremder Stand — der Lauf endet mit
-   dieser Meldung, weiter mit Schritt 8. Kein `--force`.
+   Beide sind Netz-Schritte des Kits aus `worktree.md`, von der Sandbox ausgenommen; meldet
+   `clean-check-branch` einen Hook, gilt das wie `bereinigt: false`. Ab hier ist `<zweig>` das Feld
+   `zweig` der Ausgabe von `push` und `<sha>` ihr Feld `commit`. `full-check-branch` ist
+   `pushCheck.branch` selbst, getrennt von den Prüfzweigen je Rechner
+   `<pushCheck.branch>-<rechner>` der Prüfung je Karte (Issue #2754): Auf dem eigenen liegt nach ihr
+   ihr geprüfter Stand mit eigenem Release-Commit, und der Release-Commit dieses Laufs entsteht auf
+   dem lokalen `<mainBranch>` — beide folgen auf denselben Ausgangsstand, und der Push dorthin
+   scheiterte als Non-Fast-Forward. Der Rückfall aus `worktree.md` nennt den vollen Namen
+   `refs/heads/<zweig>`: Der Worktree steht auf einem losgelösten `HEAD`, und den Prüfzweig gibt es
+   vor dem Push nicht, weil Schritt 8 ihn nach jedem Lauf löscht (Issue #1518). Wird der Push
+   abgewiesen, liegt auf `<zweig>` noch ein fremder Stand, etwa der volle Lauf eines anderen
+   Rechners — der Lauf endet mit dieser Meldung, weiter mit Schritt 8. Kein `--force`.
 2. Warten, bis der Build-Dienst fertig ist. `<sha>` ist die volle Ausgabe von
    `git -C <pfad> rev-parse HEAD`, nie ein gekürzter Hash:
 
@@ -89,7 +96,7 @@ wird der Batch, der hinausgeht. `kritisch` und `ausfall` halten an wie dort.
 3. `<mainBranch>` nur bei `gruen` pushen — mit demselben Kommando wie in Schritt 7:
 
    ```bash
-   git -C <pfad> push origin HEAD:<mainBranch>
+   node .claude/kit/worktree.mjs push --in <pfad> --to main
    ```
 
    Für ihn gilt der Absatz zu `--force` und zum abgewiesenen Push aus Schritt 7. Unmittelbar
@@ -122,13 +129,15 @@ Das ist ein Widerspruch in der Config: kein Push auf `<mainBranch>`, Meldung mit
 Grund, weiter mit Schritt 8.
 
 **Schritt 8 auf diesem Weg** löscht zusätzlich den Prüfzweig, sobald er gepusht wurde — vor
-dem Rückweg, auch nach Rot, Fristablauf oder abgewiesenem Push:
+dem Rückweg, auch nach Rot, Fristablauf oder abgewiesenem Push. `<sha>` ist der Commit, den
+Schritt 7 auf den Prüfzweig gepusht hat:
 
 ```bash
-git -C <pfad> push origin --delete <zweig>
+node .claude/kit/worktree.mjs push --delete full-check-branch --lease <sha>
 ```
 
-So beginnt der nächste Lauf auf einem leeren Prüfzweig und braucht nie `--force`. Scheitert
+Gelöscht wird nur mit Lease, neu gegenüber dem früheren Löschen ohne (Plan #2579, E8): Steht auf
+dem Prüfzweig inzwischen ein anderer Stand, bleibt er stehen. So beginnt der nächste Lauf auf einem leeren Prüfzweig und braucht nie `--force`. Scheitert
 das Löschen, steht es in einer Zeile im Bericht und hält den Abbau nicht auf.
 
 **Schritt 9 auf diesem Weg** nennt in der Nachweiszeile statt der lokalen Prüfungen den

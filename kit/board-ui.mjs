@@ -18,6 +18,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSy
 import { readdir, readFile, mkdir, rename, stat } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
 import { execFileSync } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // Der Normalisierer der Einstellungsnamen aus dem Board-Teil config-namen (Issue #1436, Plan
@@ -75,8 +76,11 @@ export const TEXTE = {
     kommentarLeer: "Leerer Kommentar",
     bodyMitKommentarkopf: "Der Text von Issue {id} enthaelt einen Kommentarkopf ('---' und '**Kommentar** (…)'). Dort beginnt ein Kommentar — Text nicht gespeichert, Kommentare ueber das Kommentarfeld anhaengen.",
     idsKeinArray: "ids muss ein Array sein",
+    idUngueltig: "Ungueltige Kartenkennung '{id}'",
     goCommit: "GO: #{id} nach ready",
     goCommitFehler: "GO-Commit fehlgeschlagen (nicht kritisch): {fehler}",
+    zugangFremd: "Zugriff abgewiesen: fremder Host oder Ursprung",
+    zugangOhneToken: "Zugriff abgewiesen: Zugangstoken fehlt oder stimmt nicht",
     seitenTitel: "claude-workflow-kit Board",
     untertitel: "Lokaler Modus — Dateien in issues/",
     ansichtBoard: "Board",
@@ -128,8 +132,11 @@ export const TEXTE = {
     kommentarLeer: "Empty comment",
     bodyMitKommentarkopf: "The text of issue {id} contains a comment header ('---' and '**Kommentar** (…)'). A comment starts there — text not saved, add comments through the comment field.",
     idsKeinArray: "ids must be an array",
+    idUngueltig: "Invalid card id '{id}'",
     goCommit: "GO: #{id} to ready",
     goCommitFehler: "GO commit failed (not critical): {fehler}",
+    zugangFremd: "Access denied: foreign host or origin",
+    zugangOhneToken: "Access denied: access token missing or wrong",
     seitenTitel: "claude-workflow-kit Board",
     untertitel: "Local mode — files in issues/",
     ansichtBoard: "Board",
@@ -250,6 +257,12 @@ function columnMap(config) {
   };
 }
 
+// Was eine Kartendatei als Kennung und Farbe traegt, landet in der Seite; nur diese Formen
+// gehen hinaus, damit kein Wert dort zu HTML wird (Issue #2571). Die Kennung ist zugleich ein
+// Dateiname ohne Pfadanteil (Issue #2572).
+const KENNUNG = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const FARBE = /^#(?:[0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
+
 function readIssues(issuesDir) {
   if (!existsSync(issuesDir)) return [];
   return readdirSync(issuesDir)
@@ -258,11 +271,14 @@ function readIssues(issuesDir) {
     .map((f) => {
       const raw = readFileSync(join(issuesDir, f), "utf-8");
       const { meta, body } = parseFrontmatter(raw);
+      // Eine ungueltige Kennung weicht dem Dateinamen; taugt auch der nicht, bleibt die Karte weg.
+      const id = [meta.id, basename(f, ".md")].find((k) => KENNUNG.test(k || ""));
+      if (!id) return null;
       return {
-        id: meta.id || basename(f, ".md"),
+        id,
         type: meta.type || "task",
         parent: meta.parent || "",
-        color: meta.color || "",
+        color: FARBE.test(meta.color || "") ? meta.color : "",
         shortcode: meta.shortcode || "",
         title: meta.title || f,
         status: (meta.status || "backlog").replace(/-/g, "_"),
@@ -271,7 +287,8 @@ function readIssues(issuesDir) {
         priority: meta.priority ? Number(meta.priority) : null,
         body,
       };
-    });
+    })
+    .filter(Boolean);
 }
 
 // --- Issue bearbeiten ---
@@ -372,8 +389,55 @@ async function archiveOldIssues(issuesDir) {
 
 // --- HTTP-Handler ---
 
+// Kartenkennung aus einem Request -> Pfad der Issue-Datei, oder null, wenn es sie nicht gibt.
+// Die Kennung ist ein Dateiname ohne Pfadanteil, und die aufgeloeste Datei liegt — auch durch
+// einen Symlink hindurch — direkt im Issue-Ordner; sonst wirft die Funktion (Issue #2572).
+function issueDateiImOrdner(issuesDir, id) {
+  if (typeof id !== "string" || !KENNUNG.test(id)) {
+    throw new Error(t("idUngueltig", { id: String(id) }));
+  }
+  const file = join(issuesDir, `${id}.md`);
+  if (!existsSync(file)) return null;
+  if (resolve(realpathSync(file), "..") !== realpathSync(issuesDir)) {
+    throw new Error(t("idUngueltig", { id }));
+  }
+  return file;
+}
+
+// Zugangstoken des laufenden Servers, gesetzt in `starten`; die Seite traegt es, jeder
+// API-Aufruf schickt es zurueck (Issue #2571).
+let zugangsToken = "";
+
+function tokenStimmt(gesendet) {
+  if (!zugangsToken || typeof gesendet !== "string") return false;
+  const a = Buffer.from(gesendet);
+  const b = Buffer.from(zugangsToken);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Schluessel des Abweistexts, oder null, wenn der Request durchdarf (Issue #2571). Host und
+// Origin muessen den eigenen Loopback-Port nennen — das haelt eine fremde Seite ab, auch
+// ueber einen umgebogenen DNS-Namen. Die Seite selbst gibt es ohne Token, denn sie bringt es
+// erst mit; jeder Zugriff unter /api/ braucht es.
+function zugangVerweigert(req, pfad) {
+  const port = req.socket.localPort;
+  const hosts = [`localhost:${port}`, `127.0.0.1:${port}`];
+  if (!hosts.includes(req.headers.host)) return "zugangFremd";
+  const origin = req.headers.origin;
+  if (origin !== undefined && !hosts.some((h) => origin === `http://${h}`)) return "zugangFremd";
+  if (pfad.startsWith("/api/") && !tokenStimmt(req.headers["x-board-token"])) return "zugangOhneToken";
+  return null;
+}
+
 function handleRequest(req, res, issuesDir) {
   const url = new URL(req.url, `http://localhost`);
+
+  const verweigert = zugangVerweigert(req, url.pathname);
+  if (verweigert) {
+    res.writeHead(403, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: t(verweigert) }));
+    return;
+  }
 
   // GET /
   if (req.method === "GET" && url.pathname === "/") {
@@ -605,9 +669,10 @@ function handleRequest(req, res, issuesDir) {
       try {
         const { ids } = JSON.parse(body);
         if (!Array.isArray(ids)) throw new Error(t("idsKeinArray"));
-        ids.forEach((id, idx) => {
-          const file = join(issuesDir, `${id}.md`);
-          if (!existsSync(file)) return;
+        // Erst alle Kennungen pruefen, dann schreiben: ein abgewiesener Request aendert nichts.
+        const dateien = ids.map((id) => issueDateiImOrdner(issuesDir, id));
+        dateien.forEach((file, idx) => {
+          if (!file) return;
           const raw = readFileSync(file, "utf-8");
           const { meta, body: issueBody } = parseFrontmatter(raw);
           meta.priority = String(idx + 1);
@@ -1179,6 +1244,13 @@ export function seite() {
 
 <script>
 const TEXTE_SEITE = ${texteSeite};
+const BOARD_TOKEN = ${JSON.stringify(zugangsToken)};
+
+// Jeder Aufruf der Board-API traegt das Zugangstoken dieser Seite (Issue #2571).
+function api(url, opts) {
+  const o = opts || {};
+  return fetch(url, Object.assign({}, o, { headers: Object.assign({}, o.headers, { "X-Board-Token": BOARD_TOKEN }) }));
+}
 
 // Nach derselben Regel wie der Texthelfer aus kit/board/namen.mjs: ein fehlender Text oder
 // Wert wirft, nie still die andere Sprache.
@@ -1365,13 +1437,13 @@ function openModal(issue) {
     const text = textarea.value.trim();
     if (!text) return;
     sendBtn.disabled = true;
-    await fetch(\`/api/issues/\${issue.id}/comment\`, {
+    await api(\`/api/issues/\${issue.id}/comment\`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
     });
     closeModal();
-    const freshIssues = await (await fetch("/api/issues")).json();
+    const freshIssues = await (await api("/api/issues")).json();
     buildBoard(freshIssues);
     const fresh = freshIssues.find(i => i.id === issue.id);
     if (fresh) openModal(fresh);
@@ -1460,7 +1532,7 @@ function enterEditMode(window_, issue, mainBody) {
       payload.shortcode = shortcodeInput.value.trim();
       payload.color = getEpicColor();
     }
-    const res = await fetch(\`/api/issues/\${issue.id}/edit\`, {
+    const res = await api(\`/api/issues/\${issue.id}/edit\`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1596,7 +1668,7 @@ async function openNewIssueModal(opts) {
       payload.shortcode = shortcodeInput.value.trim();
       payload.color = getEpicColor();
     }
-    const res = await fetch("/api/issues", {
+    const res = await api("/api/issues", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1641,7 +1713,7 @@ function buildCard(issue) {
   card.innerHTML =
     badgeHtml +
     \`<div class="card-header">
-      <span class="card-id">#\${issue.id}</span>
+      <span class="card-id">#\${escHtml(issue.id)}</span>
       <span class="card-title">\${escHtml(issue.title)}</span>
     </div>\`;
 
@@ -1676,7 +1748,7 @@ function escAttr(str) {
 }
 
 async function moveIssue(id, to) {
-  const res = await fetch("/api/issues/" + id + "/move", {
+  const res = await api("/api/issues/" + id + "/move", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ to }),
@@ -1688,7 +1760,7 @@ async function moveIssue(id, to) {
 
 async function loadBoard() {
   await loadEpicsMap();
-  const res = await fetch("/api/issues");
+  const res = await api("/api/issues");
   const issues = await res.json();
   buildBoard(issues);
 }
@@ -1721,8 +1793,9 @@ function hashId(id) {
 }
 function epicColor(epic) {
   if (!epic) return '#5e6c84';
+  // Nur eine Hex-Farbe geht in Stil und HTML; alles andere faellt auf die Palette (Issue #2571).
   const c = (epic.color || '').trim();
-  return c || EPIC_PALETTE[hashId(epic.id) % EPIC_PALETTE.length];
+  return /^#[0-9A-Fa-f]{3,8}$/.test(c) ? c : EPIC_PALETTE[hashId(epic.id) % EPIC_PALETTE.length];
 }
 function epicShortcode(epic) {
   if (!epic) return '';
@@ -1756,7 +1829,7 @@ function buildColorPicker(container, initial) {
 }
 async function loadEpicsMap() {
   try {
-    const res = await fetch('/api/epics');
+    const res = await api('/api/epics');
     const epics = await res.json();
     epicsById = {};
     for (const e of epics) epicsById[e.id] = e;
@@ -1768,7 +1841,7 @@ let currentEpicDetail = null;
 
 async function loadEpics() {
   currentEpicDetail = null;
-  const res = await fetch('/api/epics');
+  const res = await api('/api/epics');
   const epics = await res.json();
   buildEpics(epics);
 }
@@ -1809,7 +1882,7 @@ function buildEpics(epics) {
 
 async function openEpicDetail(epic) {
   currentEpicDetail = epic;
-  const res = await fetch('/api/issues');
+  const res = await api('/api/issues');
   const all = await res.json();
   const children = all.filter(i => i.type !== 'epic' && i.parent === epic.id);
 
@@ -1968,7 +2041,7 @@ function buildListRow(issue) {
   const isArchived = issue.status === 'archived';
 
   const badge = STATUS_BADGE[issue.status] || { bg: '#e0e0e0', color: '#444', label: issue.status };
-  const badgeEl = \`<span class="modal-badge list-badge" style="background:\${badge.bg};color:\${badge.color}">\${badge.label}</span>\`;
+  const badgeEl = \`<span class="modal-badge list-badge" style="background:\${badge.bg};color:\${badge.color}">\${escHtml(badge.label)}</span>\`;
 
   const epic = issue.parent ? epicsById[issue.parent] : null;
   let epicEl = '';
@@ -2046,7 +2119,7 @@ async function listSaveOrder() {
       return (ai === -1 ? 9999 : ai) - (bi === -1 ? 9999 : bi);
     })
     .map(i => i.id);
-  await fetch('/api/issues/reorder', {
+  await api('/api/issues/reorder', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids: reorderIds }),
@@ -2060,8 +2133,8 @@ async function listSaveOrder() {
 async function loadList() {
   await loadEpicsMap();
   const [res, archRes] = await Promise.all([
-    fetch('/api/issues'),
-    activeFilters.has('archived') ? fetch('/api/issues?archive=1') : Promise.resolve(null),
+    api('/api/issues'),
+    activeFilters.has('archived') ? api('/api/issues?archive=1') : Promise.resolve(null),
   ]);
   const issues = await res.json();
   const archived = archRes ? await archRes.json() : [];
@@ -2091,7 +2164,7 @@ function pollRefreshView() {
 async function pollState() {
   let sig;
   try {
-    const res = await fetch('/api/state');
+    const res = await api('/api/state');
     if (!res.ok) return;
     sig = (await res.json()).sig;
   } catch (e) { return; }
@@ -2119,7 +2192,7 @@ document.addEventListener('visibilitychange', function () {
 async function init() {
   document.getElementById("board-copyright").textContent =
     "© " + new Date().getFullYear() + " Manfred Wolff";
-  const res = await fetch("/api/config");
+  const res = await api("/api/config");
   const cfg = await res.json();
   if (cfg.columns && cfg.columns.length) COLUMNS = cfg.columns;
   if (cfg.boardName) {
@@ -2158,6 +2231,7 @@ function starten(argv) {
     process.exit(0);
   }
   config = loadConfig();
+  zugangsToken = randomBytes(32).toString("hex");
   const issuesDir = resolve(config.local?.issuesDir || "issues");
   // Vorrang: config.local.uiPort (workflow.config.json) > --port > Default 3000.
   const port = config.local?.uiPort ?? args.port ?? 3000;
@@ -2175,7 +2249,8 @@ function starten(argv) {
   archiveOldIssues(issuesDir).catch(logArchiveError);
   setInterval(() => archiveOldIssues(issuesDir).catch(logArchiveError), 60 * 60 * 1000);
 
-  server.listen(port, () => {
+  // Nur Loopback: ohne Host bindet Node an alle Netzadressen des Rechners (Issue #2571).
+  server.listen(port, "127.0.0.1", () => {
     console.log(t("laeuftAuf", { port }));
     console.log(t("issuesVerzeichnis", { pfad: issuesDir }));
   });

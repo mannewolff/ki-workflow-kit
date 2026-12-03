@@ -8,7 +8,7 @@ Auslieferung legt. Die Schritte, die der Text nennt (Schritt 6, 8 und 9), sind d
 `/push-main`; wie `/merge-production` sie liest, steht dort.
 
 **Die Sicherheitsprüfung vor jedem Push** (Plan #1988, E3 bis E6). Nach dem grünen Prüflauf
-und einem beantworteten Wackler, vor Schritt 6, prüft ein Modell die Änderungen, die
+und dem Eintrag eines Wacklers, vor Schritt 6, prüft ein Modell die Änderungen, die
 hinausgehen, auf Sicherheitslücken — von selbst, ohne dass jemand `/kit-review` gestartet
 hat, in Community wie in Pro. Sie trägt keine eigene Nummer und zählt in keiner
 Fortschrittszeile mit.

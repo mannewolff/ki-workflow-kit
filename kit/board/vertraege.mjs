@@ -58,6 +58,11 @@ const OFFEN = new Set(["weichtAb", "fehlt", "nichtPruefbar"]);
 
 const klein = (s) => s.trim().toLowerCase();
 
+// Die Zeile, mit der eine Sitzung eine Entscheidung meldet, die frueher eine Stopp-Frage war
+// (Entscheidungsformat im Kern, Regel `R-decision-format`). Sie steht am Eintrag unter
+// `## Architektonische Entscheidungen`, nicht im Vertrag; P14 nennt sie nur in seiner Meldung.
+const GEMELDET = Object.freeze({ de: "Gemeldet:", en: "Reported:" });
+
 /** Die Zeilen des Unterabschnitts `### Verträge` oder `null`, wenn er fehlt (E1). */
 function unterabschnitt(abschnitte) {
   const zeilen = abschnitte.find((a) => a.titel === ENTSCHEIDUNGEN)?.zeilen ?? [];
@@ -191,7 +196,10 @@ function eintragVerstoesse(e, repos, sprache) {
 /**
  * (d) aus E4: Jeder offene Vertrag — `weicht ab`, `fehlt` oder `nicht prüfbar` ohne Zeile
  * `Entschieden:` — steht in einer Frage unter `## Offene Fragen`, deren erste Zeile nicht
- * `- Keine.` ist. Die Meldung nennt alle offenen V-Nummern.
+ * `- Keine.` ist. Die Meldung nennt alle offenen V-Nummern und den Weg, den die Sitzung selbst
+ * gehen darf (Issue #2880, Plan #2858 E14): nur die eigene Seite entscheiden, `Entschieden: Plan
+ * angepasst` mit dem Vermerk eintragen und mit `Gemeldet:` melden. Ein so entschiedener Vertrag
+ * ist nicht mehr offen und erfuellt P14.
  */
 function offenVerstoss(eintraege, abschnitte, sprache) {
   const offen = eintraege.filter((e) => istVertragOffen(e, sprache));
@@ -204,8 +212,11 @@ function offenVerstoss(eintraege, abschnitte, sprache) {
   return t("offen", {
     nummern: offen.map((e) => `V${e.nummer}`).join(", "),
     fragen: ueberschriftName("offeneFragen", sprache),
+    entscheidungen: ueberschriftName("architektonischeEntscheidungen", sprache),
     abgleich: vertragWort("abgleich", sprache),
     entschieden: vertragWort("entschieden", sprache),
+    planAngepasst: vertragWort("planAngepasst", sprache),
+    gemeldet: GEMELDET[sprache] ?? GEMELDET.de,
   });
 }
 

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
-// Beispieldatei zu .claude/workflow.config.json: jede Einstellung, die das Kit kennt, mit dem Satz der Einstellungsseite.
+// Ein neues Projekt setzt 8 Einstellungen; 84 weitere kann es setzen.
+// Beispieldatei zu .claude/workflow.config.json: jede Einstellung, die ein Projekt setzen kann, mit dem Satz der Einstellungsseite.
 // Das Kit liest diese Datei nie, und jedes Update erneuert sie — Änderungen hier gehen verloren.
 // Aktiv stehen die Einstellungen, die beim Einrichten nötig sind, mit Beispielwerten; alle übrigen stehen auskommentiert mit ihrer Vorgabe.
 // Übernehmen: die Zeile nach .claude/workflow.config.json kopieren, das // davor entfernen und den Wert anpassen.
 {
   // === Beim Einrichten nötig ===
+
+  // --- Projekt ---
+  // Was das Kit über das Projekt nicht erraten kann: Sprache, Ablage, Board, Prüfungen und laufender Betrieb.
 
   // Sprache des Kits in diesem Projekt: de (Deutsch) oder en (Englisch). Gültig: `de`, `en`. Vorgabe: `de`. Stellt Texte, Board-Namen und Kommentare des Kits auf Englisch um; `en` setzen, wenn das Team englisch arbeitet.
   "language": "de",
@@ -42,124 +46,95 @@
     }
   ],
 
-  // Marke für das Ergebnis von "mutationCommand" (optional). Keine Vorgabe. Gibt dem Mutationstest eine Marke, unter der `strict` das Veröffentlichen anhält; setzen, wenn das Projekt `mutationCommand` hat.
-  // "mutationQuality": {
-    // Regulärer Ausdruck mit genau einer Gruppe; sie greift den gemessenen Prozentwert aus der Ausgabe des Mutationstests, wie "pattern" im "quality"-Block eines buildChecks-Eintrags. Keine Vorgabe.
-    // "pattern": "",
-    // Der Prozentwert, ab dem der Mutationstest genügt. Werte: 0 bis 100. Keine Vorgabe.
-    // "marker": 0
+  // `false`: keine laufende Instanz. Vorgabe: `true`. Mit `false` entfallen Zurückkehren und der Halt ohne Rückkehrpunkt; auf `false` setzen, wenn das Projekt keine laufende Instanz betreibt.
+  // "runsInstance": true,
+
+  // --- Zugang zum Board ---
+  // Die Angaben des Trackers, den `issueTracker` nennt; ein Projekt braucht nur die seines Trackers.
+
+  "github": {
+    // Nummer des GitHub Project Boards (gh project list). Werte: ab 1. Keine Vorgabe. Bestimmt, welches GitHub-Projekt das Board ist; mit einem Board auf GitHub nötig, der Installer trägt es ein.
+    "projectNumber": 1
+  }
+
+  // "toolbox": {
+    // Basis-URL der Toolbox-Instanz. Keine Vorgabe. Bestimmt, welche Toolbox-Instanz das Board führt; nur mit `issueTracker` `toolbox` setzen.
+    // "host": "",
+    // Pfad (relativ zum Projektverzeichnis) zu einer Datei mit dem projekt-/board-gebundenen Token. Keine Vorgabe. Bestimmt, mit welchem Schlüssel das Kit das Board liest und schreibt; nur mit `issueTracker` `toolbox` setzen.
+    // "tokenFile": ""
   // },
+
+  // === Vorgabe genügt ===
+
+  // --- Strenge ---
+  // Wie viel vor dem Veröffentlichen geprüft wird, im Ganzen und einzeln.
 
   // Wie streng das Kit dieses Projekt prüft: "light" für Ideen, Prototypen und Experimente, "normal" für ein gewöhnliches Projekt, "strict" für Projekte mit hohem Sicherheitsanspruch. Gültig: `leicht`, `normal`, `streng`. Vorgabe: `normal`. Legt fest, wie viel vor dem Veröffentlichen läuft; `light` für Prototypen, `strict` für Projekte mit hohem Sicherheitsanspruch.
   // "strictness": "normal",
 
-  // Einzelne Abweichungen von dem, was die Strenge vorgibt (optional). Keine Vorgabe. Weicht einzeln von der Strenge ab; setzen, wenn eine Vorgabe der Strenge für dieses Projekt nicht passt.
   // "strictnessOverrides": {
-    // Umfang des Prüflaufs vor dem Veröffentlichen: "areas" nur die seit dem letzten Veröffentlichen berührten Bereiche, "full" der ganze Stand. Gültig: `bereiche`, `voll`. Keine Vorgabe.
+    // Umfang des Prüflaufs vor dem Veröffentlichen: "areas" nur die seit dem letzten Veröffentlichen berührten Bereiche, "full" der ganze Stand. Gültig: `bereiche`, `voll`. Keine Vorgabe. Ändert nur den Umfang des Prüflaufs vor dem Veröffentlichen; setzen, wenn er hier anders sein soll, als die Strenge vorgibt.
     // "pushScope": "",
-    // Was mit dem Mutationstest vor dem Veröffentlichen geschieht: "off" er läuft nicht, "report" er läuft und berichtet, "block" ein Wert unter der Marke aus "mutationQuality" hält an. Gültig: `aus`, `bericht`, `halt`. Keine Vorgabe.
+    // Was mit dem Mutationstest vor dem Veröffentlichen geschieht: "off" er läuft nicht, "report" er läuft und berichtet, "block" er läuft, und ein Wert unter der Marke aus "mutationQuality" wird gemeldet; anhalten lässt nur ein Ergebnis ohne Wert. Gültig: `aus`, `bericht`, `halt`. Keine Vorgabe. Ändert nur, was der Mutationstest vor dem Veröffentlichen bewirkt; setzen, wenn er anders wirken soll, als die Strenge vorgibt.
     // "mutation": "",
-    // Ob die Gütemessung Pflicht ist: "as-configured" sie läuft, wie ein "quality"-Block sie einrichtet, "required" eine fehlende Messung oder Marke wird als Lücke genannt. Gültig: `wie-eingerichtet`, `pflicht`. Keine Vorgabe.
+    // Ob die Gütemessung Pflicht ist: "as-configured" sie läuft, wie ein "quality"-Block sie einrichtet, "required" eine fehlende Messung oder Marke wird als Lücke genannt. Gültig: `wie-eingerichtet`, `pflicht`. Keine Vorgabe. Ändert nur, ob eine fehlende Gütemessung als Lücke gilt; setzen, wenn das anders sein soll, als die Strenge vorgibt.
     // "quality": "",
-    // Wann die Sicherheitsprüfung läuft: "before-push" vor jedem Veröffentlichen, "before-delivery" erst vor der Auslieferung. Gültig: `vor-push`, `vor-auslieferung`. Keine Vorgabe.
+    // Wann die Sicherheitsprüfung läuft: "before-push" vor jedem Veröffentlichen, "before-delivery" erst vor der Auslieferung. Gültig: `vor-push`, `vor-auslieferung`. Keine Vorgabe. Ändert nur den Zeitpunkt der Sicherheitsprüfung; setzen, wenn sie früher oder später laufen soll, als die Strenge vorgibt.
     // "security": "",
-    // Selbsttätiges Code-Review in Pro. Gültig: `aus`, `an`. Keine Vorgabe.
+    // Selbsttätiges Code-Review in Pro. Gültig: `aus`, `an`. Keine Vorgabe. Schaltet nur das selbsttätige Code-Review um; setzen, wenn es anders laufen soll, als die Strenge vorgibt.
     // "codeReview": "",
-    // Zahl der Prüfer für Anforderung und Plan, unabhängig von der Strenge. Keine Vorgabe.
-    // "reviewers": {
-      // Zahl der Prüfer für eine Anforderung. Werte: ab 1. Keine Vorgabe.
-      // "requirement": 0,
-      // Zahl der Prüfer für einen Plan. Werte: ab 1. Keine Vorgabe.
-      // "plan": 0
-    // },
-    // Ob vor der Auslieferung der volle Prüflauf, der Mutationstest und die Sicherheitsprüfung nachgeholt werden. Keine Vorgabe.
+    // Ob vor der Auslieferung der volle Prüflauf, der Mutationstest und die Sicherheitsprüfung nachgeholt werden. Keine Vorgabe. Ändert nur, ob vor der Auslieferung nachgeholt wird; setzen, wenn das anders sein soll, als die Strenge vorgibt.
     // "deliveryCatchUp": false
   // },
 
-  // Branch für lokale Commits und Push (Schritt 7). Vorgabe: `main`. Der Zweig für lokale Commits und `push main`; nur setzen, wenn er nicht `main` heißt.
-  "mainBranch": "main",
+  // --- Prozess ---
+  // Die Prüfung vor jedem Commit und die Zielmarke eines Hotfix.
 
-  // Ziel-Branch für den PR in Schritt 8 (merge production). Vorgabe: `production`. Der Zweig, in den `merge production` den Pull Request stellt; nur setzen, wenn er nicht `production` heißt.
-  "productionBranch": "production",
-
-  // `false` hält den Verzicht auf das Commit-Gate fest. Vorgabe: `true`. Schreibt der Installer, wenn das Gate abgelehnt wird.
+  // `false` hält den Verzicht auf das Commit-Gate fest. Vorgabe: `true`. Ohne das Gate prüft niemand vor dem Commit; nicht von Hand setzen, der Installer schreibt den Wert, wenn das Gate abgelehnt wird.
   // "commitGate": true,
 
-  // `false`: keine laufende Instanz. Vorgabe: `true`. Dann entfallen Zurückkehren und der Halt ohne Rückkehrpunkt.
-  // "runsInstance": true,
+  // Zielmarke eines Hotfix in Minuten. Werte: ab 1. Vorgabe: `20`. Ändert die Marke, an der ein Hotfix als zu langsam gilt; setzen, wenn ein Hotfix im Projekt länger dauern darf.
+  // "hotfixMinutes": 20,
 
-  // Einstellungen für den lokalen Issue-Tracker (issueTracker: 'local'). Vorgabe: die Werte der Felder darunter. Der Ordner der Issues; nur mit `issueTracker` `local` und einem anderen Ordner als `issues` setzen.
-  "local": {
-    // Verzeichnis der Issue-Markdown-Dateien, relativ zum Projekt-Root. Vorgabe: `issues`.
-    "issuesDir": "issues"
-  },
+  // --- Werkzeuge des Projekts ---
+  // Kommandos des Projekts, die das Kit neben den Prüfungen aufruft.
 
-  // GitHub-spezifische Einstellungen. Keine Vorgabe. Das GitHub-Projekt, dessen Spalten das Board sind; beim Einrichten mit einem Board auf GitHub nötig, der Installer trägt es ein.
-  "github": {
-    // Nummer des GitHub Project Boards (gh project list). Werte: ab 1. Keine Vorgabe.
-    "projectNumber": 1
-  },
+  // Kommando für Mutations-Tests (optional). Vorgabe: leer. Lässt vor jedem `push main` Mutationstests laufen, die nur berichten; setzen, wenn das Projekt ein Werkzeug wie PIT oder Stryker hat.
+  // "mutationCommand": "",
 
-  // Einstellungen für den Toolbox-Issue-Tracker (issueTracker: 'toolbox'). Keine Vorgabe. Der Zugang zum Toolbox-Tracker des Autors; nur mit `issueTracker` `toolbox` setzen.
-  // "toolbox": {
-    // Basis-URL der Toolbox-Instanz. Keine Vorgabe.
-    // "host": "",
-    // Pfad (relativ zum Projektverzeichnis) zu einer Datei mit dem projekt-/board-gebundenen Token. Keine Vorgabe.
-    // "tokenFile": ""
+  // "mutationQuality": {
+    // Regulärer Ausdruck mit genau einer Gruppe; sie greift den gemessenen Prozentwert aus der Ausgabe des Mutationstests, wie "pattern" im "quality"-Block eines buildChecks-Eintrags. Keine Vorgabe. Ohne Muster liest das Kit keinen Wert aus dem Mutationstest; zusammen mit `mutationQuality.marker` setzen, wenn das Projekt `mutationCommand` hat.
+    // "pattern": "",
+    // Der Prozentwert, ab dem der Mutationstest genügt. Werte: 0 bis 100. Keine Vorgabe. Unter dieser Marke meldet das Kit in jeder Strenge einen Eintrag der Sammelmeldung und hält nicht an; setzen, wenn das Projekt `mutationCommand` hat.
+    // "marker": 0
   // },
 
-  // Issue-Review über mehrere Modelle. Keine Vorgabe. Legt fest, welche Modelle Fachplan, Plan und Pakete prüfen; beim Einrichten setzen, denn ohne Reviewer hält die Kette vor dem Start an.
-  "issueReview": {
-    // Ist es true, stellt der Runner Ready-Issues ohne Review-Marker kommentiert ins Backlog zurück. Vorgabe: `false`.
-    "requiredBeforeReady": false,
-    // Die Reviewer in der Reihenfolge, in der sie genommen werden; der Autor nie. Keine Vorgabe.
-    // `issueReview.reviewers[].name` — Kurzname, wird mit dem Autor-Modell des Issues verglichen. Keine Vorgabe.
-    // `issueReview.reviewers[].kind` — 'claude' läuft als Subagent über das Agent-Tool, 'command' als beliebiges fremdes CLI (Prompt über stdin). Gültig: `claude`, `command`. Keine Vorgabe.
-    // `issueReview.reviewers[].model` — Nur bei kind 'claude': Modell-Identifier. Keine Vorgabe.
-    // `issueReview.reviewers[].command` — Nur bei kind 'command': Kommandozeile, z.B. 'codex exec --model gpt-5'. Keine Vorgabe.
-    // `issueReview.reviewers[].readLimit` — Nur bei kind 'command': der Nur-Lese-Schalter des fremden Werkzeugs. Keine Vorgabe.
-    // `issueReview.reviewers[].family` — Modellfamilie des Prüfers. Vorgabe: aus `model`, sonst `name`.
-    "reviewers": [
-      {
-        "name": "opus",
-        "kind": "claude",
-        "model": "claude-opus-5"
-      },
-      {
-        "name": "sonnet",
-        "kind": "claude",
-        "model": "claude-sonnet-5"
-      },
-      {
-        "name": "fable",
-        "kind": "claude",
-        "model": "claude-fable-5"
-      }
-    ],
-    // Explizite Zuordnung Autor -> Reviewer. Vorgabe: keine Zuordnung, es gilt die Reihenfolge in `reviewers`.
-    "pairs": {
-      "opus": [
-        "sonnet",
-        "fable"
-      ],
-      "sonnet": [
-        "opus",
-        "fable"
-      ],
-      "fable": [
-        "opus",
-        "sonnet"
-      ],
-      "haiku": [
-        "sonnet",
-        "opus"
-      ]
-    }
-  }
+  // Weitere Kommandos bzw. Kommando-Präfixe, die eine Gütemessung starten (optional). Vorgabe: `[]`. Hält weitere Gütemessungen aus den Akzeptanzkriterien der Pakete heraus; setzen, wenn das Projekt eine teure Messung hat, die keine Prüfung ist.
+  // "qualityCommands": [],
 
-  // === Lohnt sich ===
+  // Kommando, das Formatierungsverstöße behebt. Vorgabe: leer. Prüft danach einmal neu, statt den Lauf rot enden zu lassen; setzen, wenn das Projekt einen Formatierer hat.
+  // "formatFixCommand": "",
 
-  // Benannte Bereiche des Projekts. Keine Vorgabe. Ordnet Pfade benannten Bereichen zu, damit eine Prüfung nur läuft, wenn ihr Bereich berührt ist; setzen, sobald der volle Prüflauf zu lange dauert.
+  // Kommando, das die Abhängigkeiten herstellt. Vorgabe: leer. Läuft in einem frischen Worktree; setzen, wenn das Projekt Worktrees nutzt und Pakete installieren muss, etwa mit `npm ci`.
+  // "installCommand": "",
+
+  // "release": {
+    // Die Befehlszeilen der Reihe nach, im Kit-Repo `node tools/version.mjs --patch`, `node tools/changelog.mjs --marke v<version>` und `node tools/sync-blobs.mjs`. Vorgabe: `[]`. Schreibt Version und Änderungsprotokoll mit jeder geprüften Karte fort; setzen, wenn beide zum geprüften Stand gehören sollen.
+    // "commands": [],
+    // Die Befehlszeilen für den kurzen Weg von `merge production` der Reihe nach, `<stage>` für die gewählte Stufe und `<version>` für die neue Versionsnummer, im Kit-Repo `node tools/version.mjs --<stage>`, `node tools/changelog.mjs --marke v<version>` und `node tools/sync-blobs.mjs`. Vorgabe: `[]`. Schreibt Version und Änderungsprotokoll auf dem kurzen Weg von `merge production` fort; setzen, wenn das Projekt so veröffentlicht.
+    // "publishCommands": []
+  // },
+
+  // Wo der volle Prüflauf vor 'push main' stattfindet. Gültig: `lokal`. Vorgabe: `lokal`. Verlegt den Lauf in den Build-Dienst; setzen, wenn er lokal zu lange dauert.
+  // `pushCheck.location` — Der Ort des vollen Laufs: der Build-Dienst des Projekts. Gültig: `buildDienst`. Keine Vorgabe.
+  // `pushCheck.branch` — Der Prüfzweig, den /push-main vor dem Push pusht und danach löscht. Keine Vorgabe.
+  // `pushCheck.machine` — Die Kennung dieses Rechners, die sein eigener Prüfzweig hinter branch und einem Bindestrich trägt, aus Kleinbuchstaben, Ziffern und Bindestrichen. Vorgabe: die Kennung, die das Kit für den Rechner ermittelt.
+  // "pushCheck": "local",
+
+  // --- Prüfbereiche ---
+  // Welche Prüfung zu welchen Dateien gehört; die Bereiche wachsen mit dem Projekt.
+
+  // Benannte Bereiche des Projekts. Keine Vorgabe. Ordnet Pfade benannten Bereichen zu, damit eine Prüfung nur läuft, wenn ihr Bereich berührt ist. Beim Einrichten legt niemand Bereiche an, sie entstehen mit dem Projekt; siehe Seite Prüfbereiche.
   // "checkAreas": {
   //   "frontend": [
   //     "frontend/**"
@@ -182,107 +157,10 @@
   // `testLocations[].defaults` — Fügt die Vorgaben des Kits an dieser Stelle ein. Wert: `true`. Keine Vorgabe.
   // "testLocations": [],
 
-  // Kommando für Mutations-Tests (optional). Vorgabe: leer. Lässt vor jedem `push main` Mutationstests laufen, die nur berichten; setzen, wenn das Projekt ein Werkzeug wie PIT oder Stryker hat.
-  // "mutationCommand": "",
-
-  // Weitere Kommandos bzw. Kommando-Präfixe, die eine Gütemessung starten (optional). Vorgabe: `[]`. Hält weitere Gütemessungen aus den Akzeptanzkriterien der Pakete heraus; setzen, wenn das Projekt eine teure Messung hat, die keine Prüfung ist.
-  // "qualityCommands": [],
-
-  // Kommando, das Formatierungsverstöße behebt. Vorgabe: leer. Prüft danach einmal neu, statt den Lauf rot enden zu lassen; setzen, wenn das Projekt einen Formatierer hat.
-  // "formatFixCommand": "",
-
-  // Kommando, das die Abhängigkeiten herstellt. Vorgabe: leer. Läuft in einem frischen Worktree; setzen, wenn das Projekt Worktrees nutzt und Pakete installieren muss, etwa mit `npm ci`.
-  // "installCommand": "",
-
-  // Wo der volle Prüflauf vor 'push main' stattfindet. Gültig: `lokal`. Vorgabe: `lokal`. Verlegt den Lauf in den Build-Dienst; setzen, wenn er lokal zu lange dauert.
-  // `pushCheck.location` — Der Ort des vollen Laufs: der Build-Dienst des Projekts. Gültig: `buildDienst`. Keine Vorgabe.
-  // `pushCheck.branch` — Der Prüfzweig, den /push-main vor dem Push pusht und danach löscht. Keine Vorgabe.
-  // `pushCheck.machine` — Die Kennung dieses Rechners, die sein eigener Prüfzweig hinter branch und einem Bindestrich trägt, aus Kleinbuchstaben, Ziffern und Bindestrichen. Vorgabe: die Kennung, die das Kit für den Rechner ermittelt.
-  // "pushCheck": "local",
-
-  // Befehle, die Version und Änderungsprotokoll in den geprüften Stand legen. Keine Vorgabe. Schreibt Version und Änderungsprotokoll mit jeder geprüften Karte fort; setzen, wenn beide zum geprüften Stand gehören sollen.
-  // "release": {
-    // Die Befehlszeilen der Reihe nach, im Kit-Repo `node tools/version.mjs --patch`, `node tools/changelog.mjs --marke v<version>` und `node tools/sync-blobs.mjs`. Vorgabe: `[]`.
-    // "commands": [],
-    // Die Befehlszeilen für den kurzen Weg von `merge production` der Reihe nach, `<stage>` für die gewählte Stufe und `<version>` für die neue Versionsnummer, im Kit-Repo `node tools/version.mjs --<stage>`, `node tools/changelog.mjs --marke v<version>` und `node tools/sync-blobs.mjs`. Vorgabe: `[]`.
-    // "publishCommands": []
-  // },
-
-  // Umfang des Review-Materials. Gültig: `diff`, `full`. Vorgabe: `diff`. Diff seit dem letzten Push oder ganzer Quelltext; `full` setzen für ein Review des ganzen Projekts.
-  // "reviewScope": "diff",
-
-  // Das Claude-Modell des Code-Reviews. Vorgabe: `claude-opus-4-8`. Das Claude-Modell, das den Code prüft; setzen, wenn ein anderes Modell als die Vorgabe prüfen soll.
-  // "reviewModel": "claude-opus-4-8",
-
-  // Eine fremde CLI als Code-Reviewer, Gegenstück zu reviewModel. Vorgabe: nicht gesetzt, es prüft `reviewModel`. Lässt eine fremde CLI prüfen; setzen, wenn ein Modell eines anderen Anbieters prüfen soll.
-  // "reviewCommand": "",
-
-  // Modellfamilie des Prüfers aus reviewCommand. Vorgabe: aus `reviewCommand` abgeleitet. Setzen, wenn die Familie unerkannt bleibt.
-  // "reviewFamily": "",
-
-  // Besetzung und Blickwinkel der drei Prüfstufen: das fachliche Anliegen, der Plan dorthin, das einzelne Arbeitspaket. Vorgabe: je Stufe die Rollen des Rollenkatalogs, ein Reviewer je Rolle, nur, wenn der ganze Block fehlt; ein unvollständiger Block bricht die Prüfung der Config ab. Bestimmt die Reviewer je Stufe; setzen, wenn eine Stufe gründlicher oder sparsamer prüfen soll.
-  // "reviewStages": {
-    // Prüfung des fachlichen Anliegens ([Requirement]-Issue), bevor daraus ein Plan wird. Keine Vorgabe.
-    // "requirement": {
-      // Wie viele Reviewer diese Stufe prüfen. Werte: ab 1. Vorgabe: `2`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld.
-      // "reviewer": 2,
-      // Ein Rollenname je Reviewer, in der Reihenfolge der Zuteilung. Vorgabe: `form-beobachtbarkeit`, `abgrenzung`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld.
-      // "roles": [
-      //   "form-beobachtbarkeit",
-      //   "abgrenzung"
-      // ]
-    // },
-    // Prüfung des Plandokuments ([Plan]-Issue), bevor es in Arbeitspakete zerfällt. Keine Vorgabe.
-    // "plan": {
-      // Wie viele Reviewer diese Stufe prüfen. Werte: ab 1. Vorgabe: `2`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld.
-      // "reviewer": 2,
-      // Ein Rollenname je Reviewer, in der Reihenfolge der Zuteilung. Vorgabe: `architektur-bestand`, `schnitt-abhaengigkeiten`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld.
-      // "roles": [
-      //   "architektur-bestand",
-      //   "schnitt-abhaengigkeiten"
-      // ]
-    // },
-    // Prüfung des einzelnen Arbeitspakets vor dem GO. Keine Vorgabe.
-    // "issue": {
-      // Wie viele Reviewer diese Stufe prüfen. Werte: ab 1. Vorgabe: `1`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld.
-      // "reviewer": 1,
-      // Ein Rollenname je Reviewer, in der Reihenfolge der Zuteilung. Vorgabe: `pruefbarkeit`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld.
-      // "roles": [
-      //   "pruefbarkeit"
-      // ]
-    // }
-  // },
-
-  // Der Taktgeber, der fachliche Anforderungen von selbst in den nächsten Schritt schickt. Vorgabe: die Werte der Felder darunter. Schickt ungeprüfte Anforderungen von selbst zur Prüfung, eine nach der anderen; setzen, wenn niemand mehr jede Karte selbst anstoßen soll.
-  // "pacer": {
-    // Schaltet den Taktgeber für dieses Projekt ein. Vorgabe: `false`.
-    // "enabled": false,
-    // Die Zustimmung zu Ausbaustufe 2: Aus einer geprüften und geklärten Anforderung stößt der Taktgeber Plan, Prüfung des Plans und Arbeitspakete an. Vorgabe: `false`.
-    // "stage2": false,
-    // Wie viel der Taktgeber je Tag höchstens ausgeben darf, in US-Dollar. Vorgabe: `20`.
-    // "dailyCostUsd": 20,
-    // Fester Abstand in Minuten, in dem der Taktgeber zusätzlich zum Ende jedes Laufs an der Reihe ist. Werte: ab 1. Vorgabe: `60`.
-    // "intervalMinutes": 60,
-    // Abstand in Minuten, in dem der Taktgeber im Fernbetrieb nach neuen Ideen, Antworten und Gesprächszügen sieht. Werte: ab 1. Vorgabe: `2`.
-    // "dialogMinutes": 2,
-    // Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe. Vorgabe: keiner — ohne ihn taktet kein Rechner.
-    // "machine": ""
-  // },
-
-  // Der Fernbetrieb: Das Kit arbeitet beim Anbieter, und der Kunde arbeitet allein mit Leitstand und App. Vorgabe: keine — ohne den Block gilt kein Fernbetrieb. Lässt die ganze Arbeit der KI beim Anbieter laufen, Fragen und Freigaben gehen über das Board; setzen, wenn der Kunde allein mit Leitstand und App arbeitet.
-  // "hosting": {
-    // Schaltet den Fernbetrieb ein: Klärung, Prüfung, Planung, Umsetzung und Veröffentlichen laufen im Rechenzentrum des Anbieters, Fragen und Freigaben gehen über das Board. Gültig: `provider`. Vorgabe: keine — ohne sie gilt kein Fernbetrieb.
-    // "mode": ""
-  // },
-
-  // Das automatische Sichern auf den Sicherungszweig dieses Rechners. Vorgabe: die Werte der Felder darunter. Bringt den Stand nach jedem Paket des unbeaufsichtigten Laufs und nach jedem push main ungeprüft auf den Server; setzen, wenn der eigene Rechner nicht der einzige Ort des Stands sein soll.
-  // "backup": {
-    // Automatisch sichern: Der unbeaufsichtigte Lauf sichert nach jedem Commit eines Pakets, und 'push main' zieht die Sicherung dieses Rechners auf den gepushten Stand nach. Vorgabe: `false`.
-    // "automatic": false
-  // },
-
-  // Frühere Fachpläne zum selben Gegenstand. Vorgabe: `true`. Lässt Fachplan und Plan sie nennen; nur mit `false` ausschalten, wenn die Vorgeschichte des Boards nicht zählt.
-  // "history": true,
+  // Pfade, die Testdateien nur als Gerüst anlegen — ihre Erwähnung in einer Testdatei belegt keine Kopplung. Vorgabe: `[]`. Nimmt diese Pfade aus dem Abgleich der Prüfbereiche; setzen, wenn areas suggest einen Pfad als Kandidaten für diese Liste nennt.
+  // `scaffoldOnly[].pattern` — Pfadmuster wie in checkAreas: "*" innerhalb eines Segments, "**" über Segmentgrenzen hinweg, "/" als Trenner. Keine Vorgabe.
+  // `scaffoldOnly[].reason` — Warum keine Testdatei diesen Pfad prüft, sondern ihn höchstens als Gerüst anlegt. Keine Vorgabe.
+  // "scaffoldOnly": [],
 
   // Die Partnerrepos dieses Projekts. Vorgabe: `[]`, kein Partnerrepo. Verlangt je Plan einen Abschnitt Verträge; eintragen, sobald ein anderes Repo Namen oder Formate dieses Projekts liest oder schreibt.
   // `contractRepos[].name` — Kurzname des Partnerrepos, etwa kanban-kit: Kleinbuchstaben und Ziffern, Wörter durch einzelne Bindestriche getrennt. Keine Vorgabe.
@@ -290,267 +168,274 @@
   // `contractRepos[].branch` — Hauptzweig des Partnerrepos: Gegen den gebauten Stand auf diesem Zweig wird ein Vertrag abgeglichen. Vorgabe: `main`.
   // "contractRepos": [],
 
-  // Desktop-App. Keine Vorgabe. Setzen für Kunden der App.
+  // --- Zweige, Ablage und Board ---
+  // Die Namen der Zweige, des Issue-Ordners und der Spalten, wenn das Projekt sie anders nennt als das Kit.
+
+  // Branch für lokale Commits und Push (Schritt 7). Vorgabe: `main`. Der Zweig für lokale Commits und `push main`; nur setzen, wenn er nicht `main` heißt.
+  // "mainBranch": "main",
+
+  // Ziel-Branch für den PR in Schritt 8 (merge production). Vorgabe: `production`. Der Zweig, in den `merge production` den Pull Request stellt; nur setzen, wenn er nicht `production` heißt.
+  // "productionBranch": "production",
+
+  // "local": {
+    // Verzeichnis der Issue-Markdown-Dateien, relativ zum Projekt-Root. Vorgabe: `issues`. Der Ordner der Issues; nur mit `issueTracker` `local` und einem anderen Ordner als `issues` setzen.
+    // "issuesDir": "issues"
+  // },
+
+  // "columns": {
+    // Name der Spalte bzw. des Labels für Backlog; auf GitLab macht `Open` daraus den offenen Zustand ohne Label. Vorgabe: `Backlog`. Ändert den Namen, unter dem das Kit die Spalte am Board sucht; setzen, wenn das Board sie nicht `Backlog` nennt.
+    // "backlog": "Backlog",
+    // Name der Spalte bzw. des Labels für Ready — freigegeben, das GO des Menschen. Vorgabe: `Ready`. Ändert den Namen, unter dem das Kit die Spalte am Board sucht; setzen, wenn das Board sie nicht `Ready` nennt.
+    // "ready": "Ready",
+    // Name der Spalte bzw. des Labels für In progress — das Arbeitspaket, an dem gerade gearbeitet wird. Vorgabe: `In progress`. Ändert den Namen, unter dem das Kit die Spalte am Board sucht; setzen, wenn das Board sie nicht `In progress` nennt.
+    // "in_progress": "In progress",
+    // Name der Spalte bzw. des Labels für In review — lokal fertig, noch nicht gepusht. Vorgabe: `In review`. Ändert den Namen, unter dem das Kit die Spalte am Board sucht; setzen, wenn das Board sie nicht `In review` nennt.
+    // "in_review": "In review",
+    // Name der Spalte für Done auf GitHub und lokal; GitLab nimmt immer den geschlossenen Zustand. Vorgabe: `Done`. Ändert den Namen, unter dem das Kit die Spalte am Board sucht; setzen, wenn das Board sie nicht `Done` nennt.
+    // "done": "Done"
+  // },
+
+  // --- Prüfer ---
+  // Welche Modelle Fachplan, Plan, Pakete und Code prüfen und wie viele je Stufe.
+
+  // "issueReview": {
+    // Die Reviewer in der Reihenfolge, in der sie genommen werden; der Autor nie. Keine Vorgabe. Legt fest, welche Modelle Fachplan, Plan und Pakete prüfen; ohne Reviewer hält die Kette vor dem Start an, darum setzen, wenn die Vorlage fehlt oder andere Modelle prüfen sollen.
+    // `issueReview.reviewers[].name` — Kurzname, wird mit dem Autor-Modell des Issues verglichen. Keine Vorgabe.
+    // `issueReview.reviewers[].kind` — 'claude' läuft als Subagent über das Agent-Tool, 'command' als beliebiges fremdes CLI (Prompt über stdin). Gültig: `claude`, `command`. Keine Vorgabe.
+    // `issueReview.reviewers[].model` — Nur bei kind 'claude': Modell-Identifier. Keine Vorgabe.
+    // `issueReview.reviewers[].command` — Nur bei kind 'command': Kommandozeile, z.B. 'codex exec --model gpt-5'. Keine Vorgabe.
+    // `issueReview.reviewers[].readLimit` — Nur bei kind 'command': der Nur-Lese-Schalter des fremden Werkzeugs. Keine Vorgabe.
+    // `issueReview.reviewers[].family` — Modellfamilie des Prüfers. Vorgabe: aus `model`, sonst `name`.
+    // `issueReview.reviewers[].env` — Nur bei kind 'command': weitere Variablen. Vorgabe: keine.
+    // "reviewers": [
+    //   {
+    //     "name": "opus",
+    //     "kind": "claude",
+    //     "model": "claude-opus-5"
+    //   },
+    //   {
+    //     "name": "sonnet",
+    //     "kind": "claude",
+    //     "model": "claude-sonnet-5"
+    //   },
+    //   {
+    //     "name": "fable",
+    //     "kind": "claude",
+    //     "model": "claude-fable-5"
+    //   }
+    // ],
+    // Explizite Zuordnung Autor -> Reviewer. Vorgabe: keine Zuordnung, es gilt die Reihenfolge in `reviewers`. Legt fest, wer wessen Arbeit prüft; setzen, wenn die Reihenfolge in `reviewers` nicht genügt.
+    // "pairs": {
+    //   "opus": [
+    //     "sonnet",
+    //     "fable"
+    //   ],
+    //   "sonnet": [
+    //     "opus",
+    //     "fable"
+    //   ],
+    //   "fable": [
+    //     "opus",
+    //     "sonnet"
+    //   ],
+    //   "haiku": [
+    //     "sonnet",
+    //     "opus"
+    //   ]
+    // },
+    // Ist es true, stellt der Runner Ready-Issues ohne Review-Marker kommentiert ins Backlog zurück. Vorgabe: `false`. Mit `true` beginnt kein Paket ohne Prüfung; setzen, wenn jedes Paket vor dem GO geprüft sein soll.
+    // "requiredBeforeReady": false
+  // },
+
+  // Das Claude-Modell des Code-Reviews. Vorgabe: `claude-opus-5-5`. Das Claude-Modell, das den Code prüft; setzen, wenn ein anderes Modell als die Vorgabe prüfen soll.
+  // "reviewModel": "claude-opus-5-5",
+
+  // Eine fremde CLI als Code-Reviewer, Gegenstück zu reviewModel. Vorgabe: nicht gesetzt, es prüft `reviewModel`. Lässt eine fremde CLI prüfen; setzen, wenn ein Modell eines anderen Anbieters prüfen soll. Kann das Kit Familie oder Leseschutz der CLI nicht bestimmen, startet die Prüfung nicht und nennt das fehlende Feld `reviewFamily` oder `reviewReadLimit`.
+  // "reviewCommand": "",
+
+  // Weitere Variablen für reviewCommand. Vorgabe: keine. Setzen, wenn das Werkzeug eine eigene Anmeldung braucht.
+  // "reviewEnv": [],
+
+  // Umfang des Review-Materials. Gültig: `diff`, `full`. Vorgabe: `diff`. Diff seit dem letzten Push oder ganzer Quelltext; `full` setzen für ein Review des ganzen Projekts.
+  // "reviewScope": "diff",
+
+  // Frühere Fachpläne zum selben Gegenstand. Vorgabe: `true`. Lässt Fachplan und Plan sie nennen; nur mit `false` ausschalten, wenn die Vorgeschichte des Boards nicht zählt.
+  // "history": true,
+
+  // "reviewStages": {
+    // "requirement": {
+      // Wie viele Reviewer diese Stufe prüfen. Werte: ab 1. Vorgabe: `2`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld. Mehr Prüfer finden mehr und kosten mehr; setzen, wenn fachliche Anforderungen gründlicher oder sparsamer geprüft werden sollen.
+      // "reviewer": 2
+    // },
+    // "plan": {
+      // Wie viele Reviewer diese Stufe prüfen. Werte: ab 1. Vorgabe: `2`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld. Mehr Prüfer finden mehr und kosten mehr; setzen, wenn Pläne gründlicher oder sparsamer geprüft werden sollen.
+      // "reviewer": 2
+    // },
+    // "issue": {
+      // Wie viele Reviewer diese Stufe prüfen. Werte: ab 1. Vorgabe: `1`, nur, wenn der ganze Block `reviewStages` fehlt; ein vorhandener Block braucht das Feld. Mehr Prüfer finden mehr und kosten mehr; setzen, wenn Arbeitspakete gründlicher oder sparsamer geprüft werden sollen.
+      // "reviewer": 1
+    // }
+  // },
+
+  // --- Modelle des automatischen Laufs ---
+  // Welches Modell der automatische Lauf startet, im Ganzen und je Schwierigkeit eines Pakets.
+
+  // "night": {
+    // Das Modell jeder Session des automatischen Laufs, die kein eigenes Modell hat. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell jeder Session ohne eigenes; setzen, wenn der automatische Lauf ein anderes Modell als die Vorgabe nehmen soll.
+    // "model": "claude-opus-5-5",
+    // "tiers": {
+      // "hard": {
+        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell schwerer Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
+        // "model": "claude-opus-5-5",
+        // Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI. Mehr Gründlichkeit kostet Zeit und Geld; setzen, wenn schwere Pakete gründlicher oder sparsamer arbeiten sollen.
+        // "effort": ""
+      // },
+      // "medium": {
+        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell mittelschwerer Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
+        // "model": "claude-opus-5-5",
+        // Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI. Mehr Gründlichkeit kostet Zeit und Geld; setzen, wenn mittelschwere Pakete gründlicher oder sparsamer arbeiten sollen.
+        // "effort": ""
+      // },
+      // "easy": {
+        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell leichter Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
+        // "model": "claude-opus-5-5",
+        // Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI. Mehr Gründlichkeit kostet Zeit und Geld; setzen, wenn leichte Pakete gründlicher oder sparsamer arbeiten sollen.
+        // "effort": ""
+      // }
+    // },
+    // --- Kosten ---
+    // "chain": {
+      // Kostenbudget je Kette in US-Dollar, summiert über alle Sessions der Kette; geprüft nach jeder Session. Vorgabe: `50`. Begrenzt, was eine Kette kostet: Ist der Rahmen erreicht, bringt sie ihre Stufen bis zu den Paketen zu Ende, beginnt aber keine weitere Karte, und die Sammelmeldung nennt Deckel und Kosten; höher setzen, wenn Ketten den Rahmen regelmäßig erreichen.
+      // "costUsd": 50,
+      // Kostenbudget je Kette in US-Dollar für die Umsetzungsstufe (Variante B). Vorgabe: `150`. Begrenzt, was die Umsetzung einer Kette unter Variante B kostet: Ist der Rahmen erreicht, beginnt sie kein weiteres Paket, begonnene werden fertig; höher setzen, wenn sie den Rahmen regelmäßig erreicht.
+      // "costUsdB": 150,
+      // --- Zeitgrenzen der Kette ---
+      // Zeitbudget der Stufe Plan in Minuten, einschliesslich Korrekturrunden. Vorgabe: `20`. Eine Überschreitung ist ein Eintrag der Sammelmeldung, die Kette arbeitet weiter; höher setzen, wenn große Pläne die Grenze regelmäßig überschreiten.
+      // "planMin": 20,
+      // Zeitbudget der Stufe Pakete in Minuten, einschliesslich Korrekturrunden. Vorgabe: `15`. Eine Überschreitung ist ein Eintrag der Sammelmeldung, die Kette arbeitet weiter; höher setzen, wenn große Pläne die Grenze regelmäßig überschreiten.
+      // "packagesMin": 15,
+      // Zeitbudget der Prüfer-Session am Plan in Minuten. Vorgabe: `15`. Eine Überschreitung ist ein Eintrag der Sammelmeldung, die Prüfung läuft zu Ende; höher setzen, wenn sie die Grenze regelmäßig überschreitet.
+      // "reviewMin": 15,
+      // Zeitbudget der Abdeckungs-Session in Minuten. Vorgabe: `10`. Eine Überschreitung ist ein Eintrag der Sammelmeldung, der Abgleich läuft zu Ende; höher setzen, wenn er die Grenze regelmäßig überschreitet.
+      // "coverageMin": 10,
+      // Zeitbudget der Umsetzungsstufe (Variante B) in Minuten, über alle Implementierungs-Sessions der Kette. Vorgabe: `120`. Eine Überschreitung ist ein Eintrag der Sammelmeldung, weitere Pakete beginnen trotzdem; höher setzen, wenn Ketten mit vielen Paketen die Grenze regelmäßig überschreiten.
+      // "implementationMin": 120,
+      // Frist der Vorbereitung des Push in Minuten, Warten und Prüflauf eingeschlossen. Vorgabe: `120`. Begrenzt, wie lange die Vorbereitung des Push dauert; höher setzen, wenn der volle Prüflauf des Projekts länger braucht.
+      // "preparationMin": 120,
+      // --- Automatischer Lauf ---
+      // "transitions": {
+        // Ob nach der Umsetzung die Vorbereitung des Push folgt. Vorgabe: `true`. Mit `false` hält die Kette nach der Umsetzung an, statt den Push vorzubereiten; setzen, wenn der Mensch vorher selbst nachsehen will.
+        // "implementationPreparation": true
+      // }
+    // },
+    // --- Kosten ---
+    // Kostenrahmen je Umsetzung, in US-Dollar. Vorgabe: `150`. Begrenzt, was ein Umsetzungslauf kostet: Ist der Rahmen erreicht, beginnt er keine weitere Karte, begonnene werden fertig; höher setzen, wenn der Lauf am Rahmen keine weitere Karte beginnt.
+    // "implementationCostUsd": 150,
+    // --- Automatischer Lauf ---
+    // Gleichzeitige Pakete des Umsetzungslaufs; 1 schaltet sie aus. Werte: ab 1. Vorgabe: `1`. Mehr gleichzeitige Pakete beenden einen Lauf schneller und belasten den Rechner stärker; setzen, wenn der Rechner mehrere Pakete zugleich trägt.
+    // "concurrentPackages": 1,
+    // Zeitgrenze des Umsetzungslaufs in Minuten, gemeldet, nicht vollzogen. Werte: ab 1. Keine Vorgabe. Ist die Grenze erreicht, beginnt der Lauf trotzdem weitere Karten, und die Sammelmeldung bekommt einen Eintrag; bis zu ihr wartet er auf einen ausgefallenen Dienst. Setzen, wenn ein Lauf zu einer festen Zeit fertig sein soll.
+    // "implementationNightMin": 0
+  // },
+
+  // --- Kosten ---
+  // Sechs Rahmen begrenzen, was die KI ausgeben darf; jeder gilt für etwas anderes, und seine Zeile sagt, was er begrenzt.
+
+  // Weitere Einstellungen unter `night` stehen oben unter „Modelle des automatischen Laufs“ — jeder Wurzelschlüssel steht nur einmal in der Datei.
+
+  // "checkRun": {
+    // Kostenbudget je Lauf in US-Dollar, geprüft nach jeder Session. Vorgabe: `25`. Begrenzt, was ein täglicher Prüflauf kostet; höher setzen, wenn er Karten am Rahmen überspringt.
+    // "costUsd": 25
+  // },
+
+  // "pacer": {
+    // Wie viel der Taktgeber je Tag höchstens ausgeben darf, in US-Dollar. Vorgabe: `20`. Begrenzt, was der Taktgeber an einem Tag ausgibt; setzen, wenn er mehr oder weniger ausgeben darf.
+    // "dailyCostUsd": 20,
+    // --- Automatischer Lauf ---
+    // Schaltet den Taktgeber für dieses Projekt ein. Vorgabe: `false`. Schickt ungeprüfte Anforderungen von selbst zur Prüfung, eine nach der anderen; einschalten, wenn niemand mehr jede Karte selbst anstoßen soll.
+    // "enabled": false,
+    // Die Zustimmung zu Ausbaustufe 2: Aus einer geprüften und geklärten Anforderung stößt der Taktgeber Plan, Prüfung des Plans und Arbeitspakete an. Vorgabe: `false`. Lässt den Taktgeber aus einer geklärten Anforderung auch Plan und Pakete anstoßen; setzen, wenn auch das ohne Anstoß weitergehen soll.
+    // "stage2": false,
+    // Fester Abstand in Minuten, in dem der Taktgeber zusätzlich zum Ende jedes Laufs an der Reihe ist. Werte: ab 1. Vorgabe: `60`. Ändert, wie oft der Taktgeber außer am Ende eines Laufs an die Reihe kommt; setzen, wenn er öfter oder seltener nachsehen soll.
+    // "intervalMinutes": 60,
+    // Abstand in Minuten, in dem der Taktgeber im Fernbetrieb nach neuen Ideen, Antworten und Gesprächszügen sieht. Werte: ab 1. Vorgabe: `2`. Ändert, wie schnell der Taktgeber im Fernbetrieb auf neue Ideen und Antworten reagiert; setzen, wenn er öfter oder seltener nachsehen soll.
+    // "dialogMinutes": 2,
+    // Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe. Vorgabe: keiner — ohne ihn taktet kein Rechner. Ohne ihn taktet kein Rechner; den Rechner eintragen, auf dem der Taktgeber laufen soll.
+    // "machine": ""
+  // },
+
+  // "publishRun": {
+    // Deckel in US-Dollar. Werte: ab 0. Vorgabe: `150`. Begrenzt die Kosten nicht hart: Ist der Deckel erreicht, endet der Lauf nicht, sondern trägt einen Eintrag mit Deckel und Kosten in die Sammelmeldung ein; höher setzen, wenn er den Deckel regelmäßig erreicht.
+    // "costUsd": 150,
+    // --- Automatischer Lauf ---
+    // Uhrzeit HH:MM des laufenden Rechners. Vorgabe: `06:30`. Ist sie erreicht, endet der Lauf nicht, sondern trägt einen Eintrag in die Sammelmeldung ein; hart ist sie nur beim Warten auf einen ausgefallenen Dienst. Setzen, wenn der Lauf früher fertig sein soll.
+    // "deadline": "06:30"
+  // },
+
+  // --- Zeitgrenzen der Kette ---
+  // Wie lange jeder Schritt der Kette dauern soll; eine Überschreitung bricht nichts ab, sie wird ein Eintrag der Sammelmeldung.
+
+  // Weitere Einstellungen unter `night` stehen oben unter „Modelle des automatischen Laufs“ — jeder Wurzelschlüssel steht nur einmal in der Datei.
+
+  // --- Automatischer Lauf ---
+  // Wie der automatische Lauf, der Taktgeber, der Fernbetrieb und das Sichern arbeiten.
+
+  // Weitere Einstellungen unter `night` stehen oben unter „Modelle des automatischen Laufs“ — jeder Wurzelschlüssel steht nur einmal in der Datei.
+
+  // Weitere Einstellungen unter `pacer` stehen oben unter „Kosten“ — jeder Wurzelschlüssel steht nur einmal in der Datei.
+
+  // Weitere Einstellungen unter `publishRun` stehen oben unter „Kosten“ — jeder Wurzelschlüssel steht nur einmal in der Datei.
+
+  // "hosting": {
+    // Schaltet den Fernbetrieb ein: Klärung, Prüfung, Planung, Umsetzung und Veröffentlichen laufen im Rechenzentrum des Anbieters, Fragen und Freigaben gehen über das Board. Gültig: `provider`. Vorgabe: keine — ohne sie gilt kein Fernbetrieb. Lässt die ganze Arbeit der KI beim Anbieter laufen, Fragen und Freigaben gehen über das Board; setzen, wenn der Kunde allein mit Leitstand und App arbeitet.
+    // "mode": ""
+  // },
+
+  // "backup": {
+    // Automatisch sichern: Der unbeaufsichtigte Lauf sichert nach jedem Commit eines Pakets, und 'push main' zieht die Sicherung dieses Rechners auf den gepushten Stand nach. Vorgabe: `false`. Bringt den Stand nach jedem Paket des unbeaufsichtigten Laufs und nach jedem push main ungeprüft auf den Server; einschalten, wenn der eigene Rechner nicht der einzige Ort des Stands sein soll.
+    // "automatic": false
+  // },
+
+  // --- Prüfzeiten ---
+  // Ab wann eine Prüfung oder Sitzung als hängend abgebrochen und ab wann eine Prüfung als lang gemeldet wird.
+
+  // "checkLimits": {
+    // Obergrenze in Minuten für Prüfläufe während der Arbeit und beim Abschluss, ab Werk 10. Werte: ab 1. Vorgabe: `10`. Ab dieser Dauer meldet das Kit eine Prüfung beim Arbeiten als lang, ohne sie abzubrechen; höher setzen, wenn die Prüfungen des Projekts länger brauchen.
+    // "workMin": 10,
+    // Obergrenze in Minuten für Prüfläufe vor dem Veröffentlichen und den Integrationslauf, ab Werk 20. Werte: ab 1. Vorgabe: `20`. Ab dieser Dauer meldet das Kit eine Prüfung vor dem Veröffentlichen als lang, und der Integrationslauf endet ohne Urteil; höher setzen, wenn der volle Lauf des Projekts länger braucht.
+    // "publishMin": 20,
+    // Stille in Minuten, nach der eine Prüfung oder eine Sitzung des automatischen Laufs als hängend abgebrochen wird, ab Werk 15. Werte: ab 1. Vorgabe: `15`. Gilt für jede Prüfung in `checks.mjs` und für jede Sitzung des Runners, die so lange weder etwas ausgibt noch ihren Stand ändert; höher setzen, wenn eine Prüfung des Projekts lange nichts ausgibt, ohne zu hängen, niedriger, wenn ein Hänger früher auffallen soll.
+    // "silenceMin": 15
+  // },
+
+  // --- App ---
+  // Marke, Sätze und Prioritäten der Desktop-App; nur für Kunden der App.
+
   // "app": {
-    // Marke des Kunden. Keine Vorgabe.
     // "brand": {
-      // Name der App. Keine Vorgabe.
+      // Name der App. Keine Vorgabe. Ändert den Namen, unter dem die App erscheint; setzen für Kunden der App mit eigener Marke.
       // "name": "",
-      // Logo, PNG oder SVG. Keine Vorgabe.
+      // Logo, PNG oder SVG. Keine Vorgabe. Ändert das Logo der App; setzen für Kunden der App mit eigener Marke.
       // "logo": "",
-      // Akzentfarbe, #rrggbb. Keine Vorgabe.
+      // Akzentfarbe, #rrggbb. Keine Vorgabe. Ändert die Akzentfarbe der App; setzen für Kunden der App mit eigener Marke.
       // "accent": "",
-      // Akzentfarbe im Dunkelmodus. Keine Vorgabe.
+      // Akzentfarbe im Dunkelmodus. Keine Vorgabe. Ändert die Akzentfarbe der App im Dunkelmodus; setzen für Kunden der App mit eigener Marke.
       // "accentDark": ""
     // },
-    // Sätze zum Veröffentlichen. Keine Vorgabe.
     // "publish": {
-      // Satz zu „An das Team geben“. Keine Vorgabe.
+      // Satz zu „An das Team geben“. Keine Vorgabe. Ändert den Satz, den die App beim Geben an das Team zeigt; setzen, wenn er im Projekt anders lauten soll.
       // "team": "",
-      // Satz zu „In den Betrieb übernehmen“. Keine Vorgabe.
+      // Satz zu „In den Betrieb übernehmen“. Keine Vorgabe. Ändert den Satz, den die App bei der Übernahme in den Betrieb zeigt; setzen, wenn er im Projekt anders lauten soll.
       // "production": ""
     // },
-    // Adresse des Leitstands, Pfad /boards/:boardId/leitstand. Keine Vorgabe.
+    // Adresse des Leitstands, Pfad /boards/:boardId/leitstand. Keine Vorgabe. Verbindet die App mit dem Leitstand; setzen, wenn das Projekt einen Leitstand hat.
     // "controlCenterUrl": "",
-    // Rahmen für „Gleich erledigen“. Keine Vorgabe.
-    // "quickFix": {
-      // Zeitrahmen, Minuten je Start. Vorgabe: `30`.
-      // "timeMin": 30,
-      // Kostenrahmen, US-Dollar je Start. Vorgabe: `10`.
-      // "costUsd": 10
-    // },
-    // Prioritäten am Board, höchste zuerst. Vorgabe: `["PRIO I","PRIO II","PRIO III","NiceToHave"]`.
+    // Prioritäten am Board, höchste zuerst. Vorgabe: `["PRIO I","PRIO II","PRIO III","NiceToHave"]`. Ändert die Prioritäten, die die App an Karten vergibt; setzen, wenn das Board andere Prioritäten führt.
     // "priorities": [
     //   "PRIO I",
     //   "PRIO II",
     //   "PRIO III",
     //   "NiceToHave"
     // ]
-  // },
-
-  // === Vom Kit verwaltet ===
-
-  // _Vom Installer gesetzt._ Versionskennung x.y.z. Vorgabe: `1.4.0`.
-  // "version": "1.4.0",
-
-  // _Veraltet._ Wird beim Laden auf `codeHost` und `issueTracker` übertragen; neu nicht setzen. Gültig: `github`, `gitlab`, `local`. Keine Vorgabe.
-  // "provider": "",
-
-  // _Vom Installer gesetzt._ Stichtag der Szenarien-Pflicht als Kartennummer. Werte: ab 1. Vorgabe: nicht gesetzt, die Pflicht gilt für keine Karte am Board; der Installer setzt das Feld beim Update.
-  // "scenariosFrom": 0,
-
-  // === Feinabstimmung ===
-
-  // Ausnahmen für den Abgleich der Prüfbereiche; setzen, wenn areas suggest einen Pfad als Kandidaten für diese Liste nennt.
-  // Pfade, die Testdateien nur als Gerüst anlegen — ihre Erwähnung in einer Testdatei belegt keine Kopplung. Vorgabe: `[]`.
-  // `scaffoldOnly[].pattern` — Pfadmuster wie in checkAreas: "*" innerhalb eines Segments, "**" über Segmentgrenzen hinweg, "/" als Trenner. Keine Vorgabe.
-  // `scaffoldOnly[].reason` — Warum keine Testdatei diesen Pfad prüft, sondern ihn höchstens als Gerüst anlegt. Keine Vorgabe.
-  // "scaffoldOnly": [],
-
-  // Zielmarke eines Hotfix in Minuten. Werte: ab 1. Vorgabe: `20`.
-  // "hotfixMinutes": 20,
-
-  // Größenmarke für die geänderten Zeilen eines Arbeitspakets, ab Werk 800. Werte: ab 1. Vorgabe: `800`.
-  // "packageSizeLines": 800,
-
-  // Der Nur-Lese-Schalter der fremden CLI aus reviewCommand. Vorgabe: für codex der eingebaute Schalter.
-  // "reviewReadLimit": "",
-
-  // Die Phrasen, mit denen der Mensch an seinen Stop-Punkten freigibt.
-  // Trigger-Phrasen für die menschlichen Stop-Punkte. Vorgabe: die Werte der Felder darunter.
-  // "triggers": {
-    // Phrase für das GO zur Implementierung. Vorgabe: `GO`.
-    // "go": "GO",
-    // Phrase für Push auf mainBranch (Schritt 7). Vorgabe: `push main`.
-    // "push": "push main",
-    // Phrase für PR nach productionBranch (Schritt 8). Vorgabe: `merge production`.
-    // "merge": "merge production",
-    // Phrase für den Hotfix. Vorgabe: `hotfix production`.
-    // "hotfix": "hotfix production",
-    // Phrase für das Zurückkehren. Vorgabe: `rollback production`.
-    // "rollback": "rollback production",
-    // Phrase für das Sichern; im englischen Projekt ist die Vorgabe `push backup`. Vorgabe: `push sicherung`.
-    // "backup": "push sicherung"
-  // },
-
-  // Die Namen der Spalten und Labels, wenn das Board sie anders nennt als das Kit.
-  // Mapping der internen Status auf Board-Spalten- bzw. Label-Namen. Vorgabe: die Werte der Felder darunter.
-  // "columns": {
-    // Name der Spalte bzw. des Labels für Backlog; auf GitLab macht `Open` daraus den offenen Zustand ohne Label. Vorgabe: `Backlog`.
-    // "backlog": "Backlog",
-    // Name der Spalte bzw. des Labels für Ready — freigegeben, das GO des Menschen. Vorgabe: `Ready`.
-    // "ready": "Ready",
-    // Name der Spalte bzw. des Labels für In progress — das Arbeitspaket, an dem gerade gearbeitet wird. Vorgabe: `In progress`.
-    // "in_progress": "In progress",
-    // Name der Spalte bzw. des Labels für In review — lokal fertig, noch nicht gepusht. Vorgabe: `In review`.
-    // "in_review": "In review",
-    // Name der Spalte für Done auf GitHub und lokal; GitLab nimmt immer den geschlossenen Zustand. Vorgabe: `Done`.
-    // "done": "Done"
-  // },
-
-  // Der unbeaufsichtigte Betrieb: welche Modelle laufen dürfen, wie lange eine Umsetzung dauern soll und wann ein Lauf als festgefahren gilt.
-  // Der unbeaufsichtigte Betrieb. Keine Vorgabe.
-  // "night": {
-    // Die Budgets der Kette: Zeit, Kosten und Korrekturrunden je Schritt, bevor die Kette abbricht.
-    // Budgets und Kennzeichen der Kette (night.mjs --chain). Keine Vorgabe.
-    // "chain": {
-      // Das Kennzeichen an der fachlichen Anforderung oder am Plandokument, das die Kette startet. Vorgabe: `kit:night`.
-      // "label": "kit:night",
-      // Das Kennzeichen, das die gekennzeichnete Karte für die Umsetzungsstufe der Kette (Variante B) kennzeichnet. Vorgabe: `kit:carry-through`.
-      // "variantBLabel": "kit:carry-through",
-      // Zeitbudget der Stufe Plan in Minuten, einschliesslich Korrekturrunden. Vorgabe: `20`.
-      // "planMin": 20,
-      // Zeitbudget der Stufe Pakete in Minuten, einschliesslich Korrekturrunden. Vorgabe: `15`.
-      // "packagesMin": 15,
-      // Zeitbudget der Prüfer-Session am Plan in Minuten. Vorgabe: `15`.
-      // "reviewMin": 15,
-      // Zeitbudget der Abdeckungs-Session in Minuten. Vorgabe: `10`.
-      // "coverageMin": 10,
-      // Zeitbudget der Umsetzungsstufe (Variante B) in Minuten, über alle Implementierungs-Sessions der Kette. Vorgabe: `120`.
-      // "implementationMin": 120,
-      // Frist der Vorbereitung des Push in Minuten, Warten und Prüflauf eingeschlossen. Vorgabe: `120`.
-      // "preparationMin": 120,
-      // Kostenbudget je Kette in US-Dollar, summiert über alle Sessions der Kette; geprüft nach jeder Session. Vorgabe: `50`.
-      // "costUsd": 50,
-      // Kostenbudget je Kette in US-Dollar für die Umsetzungsstufe (Variante B). Vorgabe: `150`.
-      // "costUsdB": 150,
-      // Höchstzahl der Korrektursessions je Dokument nach einer roten Formprüfung. Werte: ab 1. Vorgabe: `2`.
-      // "correctionRounds": 2,
-      // Welche Übergänge der Kette automatisch folgen dürfen. Vorgabe: jeder Übergang folgt, die Umsetzung nur an einer Karte mit dem Variante-B-Label.
-      // "transitions": {
-        // Nach dem Plan folgt die Prüfung des Plans automatisch. Vorgabe: `true`.
-        // "planReview": true,
-        // Nach der Prüfung des Plans folgen die Arbeitspakete automatisch. Vorgabe: `true`.
-        // "reviewPackages": true,
-        // Nach den Arbeitspaketen folgt die Abdeckung gegen die fachliche Anforderung oder gegen den Plan automatisch. Vorgabe: `true`.
-        // "packagesCoverage": true,
-        // Nach der Abdeckung folgt die Umsetzung automatisch. Vorgabe: nur eine Karte mit dem Variante-B-Label wird umgesetzt.
-        // "coverageImplementation": false,
-        // Ob nach der Umsetzung die Vorbereitung des Push folgt. Vorgabe: `true`.
-        // "implementationPreparation": true
-      // }
-    // },
-    // Wie eine Karte ihren Laufstand am Board zeigt: Labels, Frist und Pause.
-    // Der Laufstand einer Karte am Board. Vorgabe: die Werte der Felder darunter.
-    // "status": {
-      // Die Namen der drei Laufstand-Labels. Vorgabe: die Werte der Felder darunter.
-      // "labels": {
-        // Label einer Karte, an der ein Lauf gerade arbeitet. Vorgabe: `run:running`.
-        // "running": "run:running",
-        // Label einer technisch abgebrochenen Karte: Wiederholen genügt. Vorgabe: `run:aborted`.
-        // "aborted": "run:aborted",
-        // Label einer wartenden Karte; worauf sie wartet, steht wörtlich im Laufstand. Vorgabe: `run:waiting`.
-        // "waiting": "run:waiting"
-      // },
-      // Erkennungsfrist in Minuten ab dem letzten Lebenszeichen eines Laufs. Vorgabe: `10`.
-      // "deadlineMin": 10,
-      // Pause in Minuten vor dem einen automatischen Versuch nach einem Umgebungsfehler des lebenden Laufs. Vorgabe: `5`.
-      // "pauseMin": 5
-    // },
-    // Das Modell jeder Session des automatischen Laufs, die kein eigenes Modell hat. Vorgabe: das Modell, das der Runner mitbringt.
-    // "model": "",
-    // Die Modellnamen, die der Runner starten darf, das stärkste zuerst. Vorgabe: leer, jede Session startet mit dem Modell des Laufs.
-    // "models": [
-    //   "claude-opus-5",
-    //   "claude-sonnet-5"
-    // ],
-    // Welches Modell der automatische Lauf je Schwierigkeitsstufe eines Pakets startet.
-    // Modell oder Kommando je Schwierigkeitsstufe eines Arbeitspakets, geordnet hard/medium/easy. Vorgabe: keine Stufe, jedes Paket läuft mit dem Modell des Laufs.
-    // "tiers": {
-      // Modell oder Kommando für eine schwere Aufgabe. Keine Vorgabe.
-      // `night.tiers.hard.model` — Modell-ID für diese Stufe. Keine Vorgabe.
-      // `night.tiers.hard.effort` — Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI.
-      // `night.tiers.hard.command` — Kommandozeile eines fremden Programms für diese Stufe. Keine Vorgabe.
-      // `night.tiers.hard.name` — Selbstauskunft des Programms neben command. Keine Vorgabe.
-      // "hard": {},
-      // Modell oder Kommando für eine mittelschwere Aufgabe. Keine Vorgabe.
-      // `night.tiers.medium.model` — Modell-ID für diese Stufe. Keine Vorgabe.
-      // `night.tiers.medium.effort` — Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI.
-      // `night.tiers.medium.command` — Kommandozeile eines fremden Programms für diese Stufe. Keine Vorgabe.
-      // `night.tiers.medium.name` — Selbstauskunft des Programms neben command. Keine Vorgabe.
-      // "medium": {},
-      // Modell oder Kommando für eine leichte Aufgabe. Keine Vorgabe.
-      // `night.tiers.easy.model` — Modell-ID für diese Stufe. Keine Vorgabe.
-      // `night.tiers.easy.effort` — Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI.
-      // `night.tiers.easy.command` — Kommandozeile eines fremden Programms für diese Stufe. Keine Vorgabe.
-      // `night.tiers.easy.name` — Selbstauskunft des Programms neben command. Keine Vorgabe.
-      // "easy": {}
-    // },
-    // Ersetzt die mitgelieferte Regel, nach der /issues und /task die Stufe eines Arbeitspakets bestimmen. Vorgabe: die Regel des Kits.
-    // "tierRule": "",
-    // Zahl gleich gescheiterter Läufe derselben Prüfung, nach der eine unbeaufsichtigte Sitzung gebremst wird. Werte: ab 2. Vorgabe: `3`.
-    // "stuckAfter": 3,
-    // Zielmarke für die Dauer einer Umsetzung in Minuten. Vorgabe: `10`.
-    // "goalImplementationMin": 10,
-    // Gleichzeitige Pakete des Umsetzungslaufs; 1 schaltet sie aus. Werte: ab 1. Vorgabe: `1`.
-    // "concurrentPackages": 1,
-    // Gesamt-Zeitgrenze des Umsetzungslaufs in Minuten. Werte: ab 1. Keine Vorgabe.
-    // "implementationNightMin": 0,
-    // Kostenrahmen je Umsetzung, in US-Dollar. Vorgabe: `150`.
-    // "implementationCostUsd": 150,
-    // Frist in Tagen, nach der der Runner seine Protokolle löscht. Werte: ab 1. Vorgabe: `14`.
-    // "logRetentionDays": 14
-  // },
-
-  // Der tägliche Prüflauf: sein Label, seine Zeit und seine Kosten.
-  // Der tägliche Prüflauf. Vorgabe: die Werte der Felder darunter.
-  // "checkRun": {
-    // Das Kennzeichen an der fachlichen Anforderung, die der Lauf prüfen lässt. Vorgabe: `kit:check`.
-    // "label": "kit:check",
-    // Zeitbudget der Prüfer-Session je Karte in Minuten. Vorgabe: `25`.
-    // "checkMin": 25,
-    // Kostenbudget je Lauf in US-Dollar, geprüft nach jeder Session. Vorgabe: `25`.
-    // "costUsd": 25
-  // },
-
-  // Die Grenzen, nach denen eine hängende Prüfung abgebrochen wird.
-  // Die Zeitgrenzen für hängende Prüfungen. Vorgabe: die Werte der Felder darunter.
-  // "checkLimits": {
-    // Obergrenze in Minuten für Prüfläufe während der Arbeit und beim Abschluss, ab Werk 10. Werte: ab 1. Vorgabe: `10`.
-    // "workMin": 10,
-    // Obergrenze in Minuten für Prüfläufe vor dem Veröffentlichen und den Integrationslauf, ab Werk 20. Werte: ab 1. Vorgabe: `20`.
-    // "publishMin": 20,
-    // Minuten ohne Ausgabe, nach denen eine Mutationsprüfung abbricht, ab Werk 5. Werte: ab 1. Vorgabe: `5`.
-    // "silenceMin": 5
-  // },
-
-  // Die Schwellen, ab denen die Aufwandsauswertung einen Befund meldet.
-  // Umfang und Schwellen der Aufwandsauswertung. Vorgabe: die Werte der Felder darunter.
-  // "workload": {
-    // Wie viele der jüngsten abgeschlossenen Ergebnisstände die Auswertung höchstens einbezieht, die jüngsten zuerst. Vorgabe: `10`.
-    // "runs": 10,
-    // Ab welchem Anteil die Auswertung einen Befund meldet. Vorgabe: die Werte der Felder darunter.
-    // "thresholds": {
-      // Höchster Anteil der größten Pflichtprüfung an der Prüfzeit ohne Befund. Werte: 0 bis 1. Vorgabe: `0.5`.
-      // "checkShare": 0.5,
-      // Ob ein Befund erscheint, wenn die Eingrenzung der Prüfungen über Bereiche gemessen, aber nie gegriffen hat. Vorgabe: `true`.
-      // "narrowingWithoutEffect": true,
-      // Anteil, den reine Werkzeugarbeit an der gesamten Laufzeit einnehmen darf, bevor ein Befund erscheint. Werte: 0 bis 1. Vorgabe: `0.5`.
-      // "toolShare": 0.5,
-      // Höchster Anteil der Schreibkosten an den Gesamtkosten ohne Befund. Werte: 0 bis 1. Vorgabe: `0.75`.
-      // "writeCostShare": 0.75
-    // }
-  // },
-
-  // Zeitfenster und Schwellen, nach denen die Wirksamkeitsauswertung eine Prüfung als wirkungslos meldet.
-  // Zeitfenster und Schwellen der Wirksamkeitsauswertung. Vorgabe: die Werte der Felder darunter.
-  // "effectiveness": {
-    // Wie viele Tage zurück die Auswertung zählt. Vorgabe: `30`.
-    // "windowDays": 30,
-    // Ab wie vielen Ausführungen im Fenster eine Prüfung, die nie beanstandet hat, zum Befund wird. Vorgabe: `10`.
-    // "neverFlaggedFromRuns": 10,
-    // Ab welcher Rückläuferquote ein Befund erscheint. Werte: 0 bis 1. Vorgabe: `0.2`.
-    // "rateThreshold": 0.2,
-    // Ab wie vielen gewerteten Arbeitspaketen im Fenster die Rückläuferquote einen Befund auslösen darf. Vorgabe: `10`.
-    // "rateFromPackages": 10,
-    // Wie viele Karten die Rückläuferquote höchstens wertet, die jüngsten Eintritte in In review zuerst. Vorgabe: `200`.
-    // "candidatesMax": 200
-  // },
-
-  // Ab wie vielen wiederkehrenden Funden der Modell-Prüfungen ein Vorschlag entsteht.
-  // Wiederkehrende Funde der Modell-Prüfungen: ab wie vielen Vorkommen aus ihnen ein Vorschlag entsteht. Vorgabe: die Werte der Felder darunter.
-  // "findings": {
-    // Ab wie vielen Vorkommen desselben Fundes ein Vorschlag entsteht. Vorgabe: `3`.
-    // "threshold": 3
   // },
 }

@@ -35,24 +35,26 @@
 import { spawn as kindStarten } from "node:child_process";
 import {
   existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, cpSync, renameSync, linkSync, realpathSync,
-  openSync, closeSync,
+  openSync, closeSync, lstatSync,
 } from "node:fs";
-import { join, dirname, relative, isAbsolute } from "node:path";
+import { randomBytes } from "node:crypto";
+import { nodeBinaer } from "./node-pfad.mjs";
+import { join, dirname, relative, isAbsolute, resolve } from "node:path";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { mitEnglischenNamen } from "../board/config-namen.mjs";
 import { proVerfuegbar } from "../board/pro.mjs";
 import {
-  ZUSTAND, BEFUNDE_PATH, BOARD_MAX_BUFFER, log, fail, ersteZeile, ladeConfigMitOverrides, laufArt,
+  ZUSTAND, BEFUNDE_PATH, BOARD_MAX_BUFFER, log, fail, ersteZeile, ladeConfigMitOverrides, laufArt, schreibeErgebnisstand,
 } from "./grundlagen.mjs";
 
 // Umgezogen nach kit/board/arbeitskopie.mjs (Issue #1858, Plan #1853, E3, E15); hier nur
 // weiterexportiert, damit Runner und Tests sie unter ihrem Namen finden.
 import {
   UMSETZUNG_LOCK, KIT_STAND_MARKIERUNG, VORBEREITUNG_DATEI, abh as gemeinsam, kitstandAbhaengigkeiten as gemeinsamEinsetzen,
-  gitIm, lockPid, pidAusInhalt, prozessLaeuft, configVonPlatte, ohneVorbereitung, worktreeAnlegen,
-  worktreeEntfernen, worktreesAufraeumen, befundeZurueck, BUILD_DIENST_FRIST_MS,
+  gitIm, halterSchreiben, lockPid, pidAusInhalt, prozessLaeuft, configVonPlatte, ohneVorbereitung, worktreeAnlegen,
+  worktreeEntfernen, worktreesAufraeumen, befundeZurueck, BUILD_DIENST_FRIST_MS, hauptkopieVonWorktree, BOARD_UMLEITUNG_DATEI,
 } from "../board/arbeitskopie.mjs";
 
 export {
@@ -391,7 +393,7 @@ function sicherheitVorAuslieferung(repoRoot) {
  */
 function pushWegAusPlan(pfad) {
   const checks = join(dirname(fileURLToPath(import.meta.url)), "..", "checks.mjs");
-  const res = gemeinsam.spawnSync(process.execPath, [checks, "plan", "--stage", "push"], { cwd: pfad, encoding: "utf-8" });
+  const res = gemeinsam.spawnSync(nodeBinaer(), [checks, "plan", "--stage", "push"], { cwd: pfad, encoding: "utf-8" });
   if (res.status !== 0) {
     throw new Error(t("pushPlanFehlgeschlagen", { meldung: ersteZeile((res.stderr || res.stdout || res.error?.message || "").trim()) }));
   }
@@ -464,6 +466,21 @@ export async function kartenpruefungAktiv(repoRoot) {
   return pro ? Boolean(await abh.kartenpruefungTeil(pro, repoRoot)) : false;
 }
 
+// SYNC: derselbe Name steht als `LAUF_VARIABLE` in kit/night/kartenpruefung.mjs (Pro-Teil, darum
+// kein Import von dort).
+const KARTENPRUEFUNG_LAUF = "KIT_KARTENPRUEFUNG_LAUF";
+
+/**
+ * Vermerkt im Ergebnisstand des laufenden Laufs die gestartete Pruefung je Karte (Issue #2847):
+ * `kartenpruefung.zustand` ist `laeuft`, bis die Pruefung ihren Nachtrag schreibt. Nur fuer den
+ * Lauf, dessen Laufbericht das ist; ohne Ergebnisstand keine Aenderung.
+ */
+function kartenpruefungLaeuftVermerken(lauf) {
+  if (!lauf || !ZUSTAND.LAUF || lauf !== ZUSTAND.LAUF_STEMPEL) return;
+  ZUSTAND.LAUF.kartenpruefung = { zustand: "laeuft", gestartet: gemeinsam.jetzt().toISOString() };
+  schreibeErgebnisstand();
+}
+
 /** Der Runner neben diesem Teil; er startet die Pruefung je Karte (Issue #2155). */
 const NIGHT_PFAD = join(dirname(fileURLToPath(import.meta.url)), "..", "night.mjs");
 
@@ -474,12 +491,30 @@ const NIGHT_PFAD = join(dirname(fileURLToPath(import.meta.url)), "..", "night.mj
  * der Start gelang; ein Fehlschlag steht mit Grund im Protokoll und haelt nichts auf.
  * `NIGHT_KARTENPRUEFUNG_CMD` ersetzt den Start durch ein Shell-Kommando, wie `NIGHT_INTEGRATION_CMD`
  * den Integrationslauf — allein fuer die Ablauftests, die sonst eine echte Pruefung losliessen.
+ *
+ * Gestartet wird das `night.mjs` der Hauptkopie, ohne `KIT_STAND` und `KIT_STAND_PFAD` (Issue #2729,
+ * Plan #2727, E1): Die Pruefung baut so ihren eigenen Stand des lokalen Hauptzweigs. Mit dem
+ * geerbten Stand des Runners liefe sie aus einem Ordner, den der naechste Runner-Start als
+ * liegengeblieben raeumt, sobald der Runner beendet ist. Den Reparatur-Kreislauf der Kette startet
+ * `kreislaufAbgeben` in kit/night/kette.mjs ueber diese Funktion.
+ *
+ * Mit `lauf` — der Lauf-ID, Vorgabe der Stempel des laufenden Laufs — bekommt die Pruefung sie in
+ * `KIT_KARTENPRUEFUNG_LAUF` und traegt an ihrem Ende Dauer, Kosten und Pakete in genau dessen
+ * Laufbericht nach (Issue #2847, Plan #2837 E12). Bis dahin vermerkt der Laufbericht die Pruefung
+ * nach gelungenem Start als `laeuft`, und der Bericht nennt sie „laeuft noch“.
  */
-export function kartenpruefungStarten(repoRoot) {
+export function kartenpruefungStarten(repoRoot, { lauf = ZUSTAND.LAUF_STEMPEL ?? null } = {}) {
   const ersatz = process.env.NIGHT_KARTENPRUEFUNG_CMD;
-  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [process.execPath, [NIGHT_PFAD, "--card-check", "--detach"]];
-  const res = gemeinsam.spawnSync(bin, argv, { cwd: repoRoot, stdio: "ignore" });
-  if (res.status === 0) return true;
+  const installiert = join(repoRoot, ".claude", "kit", "night.mjs");
+  const skript = existsSync(installiert) ? installiert : NIGHT_PFAD;
+  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [nodeBinaer(), [skript, "--card-check", "--detach"]];
+  const { KIT_STAND: _commit, KIT_STAND_PFAD: _pfad, [KARTENPRUEFUNG_LAUF]: _lauf, ...rest } = process.env;
+  const env = lauf ? { ...rest, [KARTENPRUEFUNG_LAUF]: lauf } : rest;
+  const res = gemeinsam.spawnSync(bin, argv, { cwd: repoRoot, stdio: "ignore", env });
+  if (res.status === 0) {
+    kartenpruefungLaeuftVermerken(lauf);
+    return true;
+  }
   log(t("kartenpruefungNichtGestartet", { fehler: res.error?.message ?? t("exit", { status: res.status }) }));
   return false;
 }
@@ -500,14 +535,26 @@ function taktgeberEingeschaltet(repoRoot) {
  * Rueckgabe: ob ein Durchgang angestossen wurde; ein Fehlschlag steht mit Grund im Protokoll und
  * haelt nichts auf. `NIGHT_PACER_CMD` ersetzt den Start durch ein Shell-Kommando wie
  * `NIGHT_KARTENPRUEFUNG_CMD` — allein fuer die Ablauftests.
+ *
+ * Der Durchgang laeuft immer in der Hauptkopie (Issue #2660, Plan #2658, E1, Regel
+ * `R-pacer-main-copy`): Endet der Lauf in einem verknuepften Worktree — der Reparaturlauf der
+ * Pruefung je Karte —, gelten Pro-Teil, Schalter, installierte Kopie und `cwd` der Hauptkopie. Ein
+ * Durchgang im Worktree verloere Zustand und Protokolle mit dem Worktree. Hat die Hauptkopie keine
+ * Einstellungsdatei (Bare-Repo, Submodul), stoesst der Lauf nichts an und nennt den Grund; ohne den
+ * Pro-Teil bleibt auch das still.
  */
 export function taktgeberStarten(repoRoot) {
-  if (!abh.taktgeberVerfuegbar(repoRoot) || !taktgeberEingeschaltet(repoRoot)) return false;
+  const haupt = hauptkopieVonWorktree(repoRoot) ?? repoRoot;
+  if (!existsSync(join(haupt, ".claude", "workflow.config.json"))) {
+    if (abh.taktgeberVerfuegbar(repoRoot)) log(t("taktgeberOhneHauptkopie", { pfad: repoRoot, hauptkopie: haupt }));
+    return false;
+  }
+  if (!abh.taktgeberVerfuegbar(haupt) || !taktgeberEingeschaltet(haupt)) return false;
   const ersatz = process.env.NIGHT_PACER_CMD;
-  const installiert = join(repoRoot, ".claude", "kit", "night.mjs");
+  const installiert = join(haupt, ".claude", "kit", "night.mjs");
   const skript = existsSync(installiert) ? installiert : NIGHT_PFAD;
-  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [process.execPath, [skript, "--pacer", "--detach"]];
-  const res = gemeinsam.spawnSync(bin, argv, { cwd: repoRoot, stdio: "ignore" });
+  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [nodeBinaer(), [skript, "--pacer", "--detach"]];
+  const res = gemeinsam.spawnSync(bin, argv, { cwd: haupt, stdio: "ignore" });
   if (res.status === 0) return true;
   log(t("taktgeberNichtGestartet", { fehler: res.error?.message ?? t("exit", { status: res.status }) }));
   return false;
@@ -538,8 +585,9 @@ function offenePunkte(pfad, bezeugt, offen) {
  * Build-Dienst (E17), ist Gruen hoechstens `gruen-offen`, und der Build-Dienst-Punkt steht
  * vor jedem uebergebenen offenen Punkt. Hat in diesem Lauf eine Pruefung gewackelt, ist Gruen
  * ebenso `gruen-offen`, und je Wackler steht hinter den uebergebenen Punkten
- * `Gewackelt: <cmd> — Entscheidung beim push main` — unbeaufsichtigt fragt niemand, die Entscheidung
- * faellt beim `push main` des Menschen (Plan #1395, E14). Ohne Release-Commit ist `commit`
+ * `Gewackelt: <cmd> — beim push main ein Eintrag der Sammelmeldung, ohne Frage` — gefragt wird
+ * nirgends, `push main` schreibt den Eintrag und pusht weiter (Plan #1395, E14; Plan #2858, E9;
+ * Issue #2926). Ohne Release-Commit ist `commit`
  * der Stand, auf dem der Worktree steht — ohne `RELEASING.md` also `basis` (E15).
  *
  * `sicherheit` ist das Ergebnis der Sicherheitspruefung der Vorbereitung (Plan #1988, E8;
@@ -754,9 +802,11 @@ export function vorbereitungErgaenzen(repoRoot, felder) {
  *
  * Der Taktgeber (Issue #2440, Plan #2427, A4) startet so Prueflauf und Kette, mit `env` samt
  * `KIT_PACER_RUN`; `skript` ersetzt fuer die Ablauftests den Einstieg, den der Prozess selbst faehrt.
+ * Das wahlfreie `gestartet({ pid, log })` erfaehrt nach dem Start den Pfad des Startprotokolls
+ * (Issue #2663, Plan #2658, E8); die Rueckgabe bleibt der Exit-Code.
  */
 export function losgeloestStarten(repoRoot, argv, { vorbereitung = false, melden = (zeile) => process.stdout.write(`${zeile}\n`),
-  skript = process.argv[1], env = process.env } = {}) {
+  skript = process.argv[1], env = process.env, gestartet = null } = {}) {
   // Wie der Stempel des Ergebnisstands: Datum und Uhrzeit ohne Doppelpunkte.
   const iso = gemeinsam.jetzt().toISOString();
   const log = `.claude/night-run-${iso.slice(0, 10)}-${iso.slice(11, 19).replaceAll(":", "")}.log`;
@@ -765,10 +815,11 @@ export function losgeloestStarten(repoRoot, argv, { vorbereitung = false, melden
   try {
     mkdirSync(join(repoRoot, ".claude"), { recursive: true });
     fd = openSync(join(repoRoot, ...log.split("/")), "a");
-    const kind = abh.spawn(process.execPath, [skript, ...argv.filter((a) => a !== "--detach")], {
+    const kind = abh.spawn(nodeBinaer(), [skript, ...argv.filter((a) => a !== "--detach")], {
       cwd: repoRoot, detached: true, stdio: ["ignore", fd, fd], env,
     });
     kind.unref();
+    gestartet?.({ pid: kind.pid, log });
     melden(t("losgeloestGestartet", { pid: kind.pid, log }));
     if (vorbereitung) melden(t("losgeloestErgebnis", { datei: VORBEREITUNG_DATEI }));
     return 0;
@@ -951,7 +1002,7 @@ export async function vorbereitungImBuildDienst() {
 function befundeVorschlagen(repoRoot, art) {
   try {
     if (!existsSync(BEFUNDE_PATH)) throw new Error(t("werkzeugFehlt", { pfad: BEFUNDE_PATH }));
-    const res = gemeinsam.spawnSync(process.execPath, [BEFUNDE_PATH, "suggest", "--kind", art], {
+    const res = gemeinsam.spawnSync(nodeBinaer(), [BEFUNDE_PATH, "suggest", "--kind", art], {
       encoding: "utf-8", cwd: repoRoot, maxBuffer: BOARD_MAX_BUFFER,
     });
     if (res.error) throw new Error(t("nichtGestartet", { fehler: res.error.message }));
@@ -1069,7 +1120,7 @@ export function kitStandBereitstellen(repoRoot, commit, laufart) {
     mkdirSync(join(pfad, ".claude", "agents"), { recursive: true });
     mkdirSync(join(pfad, ".claude", "workflow"), { recursive: true });
     // KIT_ROOT ueberschrieben: Eine ererbte Variable liesse sync-blobs in den fremden Root schreiben.
-    const res = gemeinsam.spawnSync(process.execPath, [join(pfad, "tools", "sync-blobs.mjs")], {
+    const res = gemeinsam.spawnSync(nodeBinaer(), [join(pfad, "tools", "sync-blobs.mjs")], {
       cwd: pfad, encoding: "utf-8", env: { ...process.env, KIT_ROOT: pfad },
     });
     if (res.status !== 0) {
@@ -1082,7 +1133,13 @@ export function kitStandBereitstellen(repoRoot, commit, laufart) {
       cpSync(join(vorlagen, name), join(pfad, ".claude", name));
     }
   } catch (err) {
-    worktreeEntfernen(pfad, repoRoot);
+    // Scheitert auch der Abbau, geht der urspruengliche Fehler hinaus (Issue #2942); der liegende
+    // Ordner faellt der Reste-Bereinigung des naechsten Laufs zu.
+    try {
+      worktreeEntfernen(pfad, repoRoot);
+    } catch (abbau) {
+      log(t("abbauNachFehlerGescheitert", { fehler: ersteZeile(abbau.message) }));
+    }
     throw err;
   }
   return pfad;
@@ -1123,6 +1180,52 @@ export function kitStandAbgeben(baum) {
 }
 
 /**
+ * Beim lokalen Tracker liegt das Board als Dateien im Repo — im Worktree also als Kopie, und ein
+ * ignoriertes fehlt dort ganz. Eine Session dort schriebe Karten in den Worktree oder faende ihre
+ * Karte nicht, und die Hauptkopie saehe nichts. Deshalb zeigt die Umleitung im Worktree auf das
+ * issues-Verzeichnis der Hauptkopie; `board.mjs` legt sie beim Laden ueber `local.issuesDir`.
+ * GitHub, GitLab und Toolbox sind nicht betroffen: Ihr Board liegt nicht im Repo.
+ *
+ * Gilt fuer jeden Worktree, in dem eine Session am Board arbeitet: Kette, Prueflauf und die
+ * Arbeitskopie eines Pakets, beim Anlegen wie beim Nachholen (Issue #2777). Die Umleitung steht in
+ * einer eigenen, nicht versionierten Datei, nicht in der Config (Issue #2788): Eine geaenderte
+ * Config hielte jeden Rebase der Uebernahme auf, sobald der Hauptstand weitergezogen ist.
+ *
+ * Der Worktree kommt aus einem Paket-Commit, und der darf `.claude/board-umleitung.json` oder
+ * `.claude` selbst als Verweis einchecken (Issue #2791). Geschrieben wird deshalb nur in ein echtes
+ * Verzeichnis `.claude` des Worktrees, und nie durch die Datei hindurch: Der Inhalt geht in eine
+ * frisch und exklusiv angelegte Zwischendatei daneben, die die Umleitungsdatei per Umbenennen
+ * ersetzt — ein vorhandener Verweis wird dabei selbst ersetzt, sein Ziel bleibt unberuehrt.
+ */
+export function trackerImWorktreeUmleiten(wt, repoRoot) {
+  if (ZUSTAND.config.issueTracker !== "local") return;
+  const ordner = join(wt, ".claude");
+  if (!existsSync(join(ordner, "workflow.config.json"))) return;
+  if (!echtesUnterverzeichnis(ordner, wt)) {
+    log(t("umleitungAbgewiesen", { pfad: ordner }));
+    return;
+  }
+  const issuesDir = resolve(repoRoot, ZUSTAND.config.local?.issuesDir || "issues");
+  const zwischen = join(ordner, `.board-umleitung-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+  writeFileSync(zwischen, JSON.stringify({ issuesDir }, null, 2) + "\n", { encoding: "utf-8", flag: "wx" });
+  try {
+    renameSync(zwischen, join(wt, BOARD_UMLEITUNG_DATEI));
+  } catch (err) {
+    rmSync(zwischen, { force: true });
+    throw err;
+  }
+}
+
+/** Ist `ordner` ein echtes Verzeichnis direkt unter `wurzel` — kein Verweis, auch nach Aufloesen nicht hinaus? */
+function echtesUnterverzeichnis(ordner, wurzel) {
+  try {
+    return lstatSync(ordner).isDirectory() && realpathSync(ordner) === join(realpathSync(wurzel), relative(wurzel, ordner));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Setzt den Stand dieses Laufs ein, falls es einen gibt — die vier Stellen aus A3. Einmal je
  * Baum: Der Umsetzungslauf ruft es vor jeder Session, eingesetzt wird nur beim ersten Mal.
  */
@@ -1160,6 +1263,18 @@ export function istStandKind(skript, env = process.env) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Das Kind der Pruefung je Karte haelt den Stand, aus dem es laeuft, selbst (Issue #2729, Plan
+ * #2727, E1): Es schreibt dessen Halter mit der eigenen PID neu, gleich welches Praefix der Stand
+ * traegt. Sonst gehoerte er dem Starter, und endet der vor der Pruefung, raeumte ein spaeterer Start
+ * derselben Laufart den Stand mitten in der Pruefung ab. Rueckgabe: ob uebernommen wurde.
+ */
+export function standHalterUebernehmen(args, env = process.env) {
+  if (laufArt(args) !== "card-check" || !env.KIT_STAND_PFAD) return false;
+  halterSchreiben(env.KIT_STAND_PFAD);
+  return true;
 }
 
 /** Was `KIT_STAND` und `KIT_STAND_PFAD` jeder Sitzung mitgeben — leer ohne Stand. */
@@ -1226,6 +1341,7 @@ export async function kitStandSchritt(args, argv) {
   if (args.dryRun) return null;
   if (istStandKind(process.argv[1])) {
     KIT_STAND_LAUF = { commit: process.env.KIT_STAND, pfad: process.env.KIT_STAND_PFAD };
+    standHalterUebernehmen(args);
     return null;
   }
   const repoRoot = process.cwd();
@@ -1243,7 +1359,7 @@ export async function kitStandSchritt(args, argv) {
   process.stdout.write(`${t("laufArbeitetMit", { zeile: kitStandZeile(stand), pfad })}\n`);
   const eigeneGruppe = standKindEigeneGruppe(laufArt(args));
   return await new Promise((fertig) => {
-    const kind = abh.spawn(process.execPath, [join(pfad, ".claude", "kit", "night.mjs"), ...argv], {
+    const kind = abh.spawn(nodeBinaer(), [join(pfad, ".claude", "kit", "night.mjs"), ...argv], {
       cwd: repoRoot, stdio: "inherit", detached: eigeneGruppe,
       env: { ...process.env, KIT_STAND: stand.commit, KIT_STAND_PFAD: pfad },
     });

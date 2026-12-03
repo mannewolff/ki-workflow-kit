@@ -19,12 +19,20 @@
  *
  * Schreibweise der Pfade: deutsche Namen, durch Punkte getrennt; ein Listeneintrag ist `[]`.
  *
- * Dieses Modul importiert nur Node-Bordmittel, damit tools/sync-blobs.mjs es in
- * kit/settings.mjs einbetten kann (E10).
+ * Dieses Modul importiert nur Node-Bordmittel und config-arten.mjs, damit tools/sync-blobs.mjs
+ * es in kit/settings.mjs einbetten kann (E10); den Import des Katalogs schreiben die Einbettung
+ * und der Installer auf ihre eigene Fassung um (Issue #2595, Plan #2593 E1).
  *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
+
+// Der Katalog der Einstellungsarten (Issue #2595, Plan #2593 E1), weitergereicht fuer jeden, der
+// die Namenstabelle schon laedt.
+// Ein Import, kein zweiter: kit/settings.mjs schreibt genau eine Nennung des Nachbarn um.
+import { EINSTELLUNGEN, artVon } from "./config-arten.mjs";
+
+export { artVon };
 
 /** Je Pfad des Schemas der englische Name seines letzten Glieds. */
 export const SCHLUESSEL = Object.freeze({
@@ -95,10 +103,13 @@ export const SCHLUESSEL = Object.freeze({
   reviewModel: "reviewModel",
   reviewCommand: "reviewCommand",
   reviewFamily: "reviewFamily",
+  reviewEnv: "reviewEnv",
   reviewLesegrenze: "reviewReadLimit",
   triggers: "triggers",
   "triggers.go": "go",
   "triggers.push": "push",
+  "triggers.pushUnattended": "pushUnattended",
+  "triggers.pushUnattendedMerge": "pushUnattendedMerge",
   "triggers.merge": "merge",
   "triggers.hotfix": "hotfix",
   "triggers.rollback": "rollback",
@@ -125,6 +136,7 @@ export const SCHLUESSEL = Object.freeze({
   "issueReview.reviewers[].command": "command",
   "issueReview.reviewers[].lesegrenze": "readLimit",
   "issueReview.reviewers[].family": "family",
+  "issueReview.reviewers[].env": "env",
   "issueReview.pairs": "pairs",
   reviewStufen: "reviewStages",
   "reviewStufen.fachlich": "requirement",
@@ -198,6 +210,10 @@ export const SCHLUESSEL = Object.freeze({
   "taktgeber.abstandMinuten": "intervalMinutes",
   "taktgeber.rechner": "machine",
   "taktgeber.dialogMinuten": "dialogMinutes",
+  // Der Veroeffentlichungslauf (Issue #2697, Plan #2642 E3): Endzeit und Kostendeckel je Lauf.
+  veroeffentlichungsLauf: "publishRun",
+  "veroeffentlichungsLauf.endzeit": "deadline",
+  "veroeffentlichungsLauf.kostenUsd": "costUsd",
   // Der Fernbetrieb (Issue #2524, Plan #2521 E20): ohne den Block kein Fernbetrieb.
   fernbetrieb: "hosting",
   "fernbetrieb.art": "mode",
@@ -247,12 +263,37 @@ export const SCHLUESSEL = Object.freeze({
   "app.priorities": "priorities",
 });
 
+// Je englischem Pfad der Tabelle der deutsche (E9), fuer die englischen Pfade des Katalogs.
+const DEUTSCH_VON = new Map(Object.keys(SCHLUESSEL).map((pfad) => {
+  const teile = pfad.split(".");
+  const englisch = teile.map((_, i) => SCHLUESSEL[teile.slice(0, i + 1).join(".")]);
+  return [englisch.join("."), pfad];
+}));
+
+/** Der deutsche Pfad der Tabelle zu einem englischen Pfad; `null`, wenn er nicht darin steht (Issue #2605). */
+export function deutscherPfad(englisch) {
+  return DEUTSCH_VON.get(englisch) ?? null;
+}
+
+// Schon vor dem Katalog entfallen und in keiner Tabelle mehr (Issue #1726, Plan #1710 A11):
+// gestrichen auch ohne Streichen, wie vor dem Katalog; der Installer nimmt sie aus der
+// persoenlichen Datei.
+export const FRUEHER_ENTFALLEN = Object.freeze(["toolbox.ideaStored"]);
+
+// Die Pfade des Katalogs der Art `fest` und `entfallen` unter ihrem deutschen Namen (E2).
+const KEINE_EINSTELLUNG = Object.freeze(Object.entries(EINSTELLUNGEN)
+  .filter(([, { art }]) => art === "fest" || art === "entfallen")
+  .map(([pfad]) => DEUTSCH_VON.get(pfad))
+  .filter((pfad) => pfad !== undefined));
+
 /**
- * Pfade entfallener Einstellungen (Issue #1726, Plan #1710 A11). `normalisiereConfig` streicht
- * sie beim Lesen: Eine Datei, die sie noch traegt, wird ohne Fehler gelesen, der Eintrag wirkt
- * nicht. Aus bestehenden Dateien nimmt sie erst das Update.
+ * Pfade, die keine Einstellung mehr sind, unter ihrem deutschen Namen: `toolbox.ideaStored`
+ * (Issue #1726) und jeder Pfad des Katalogs der Art `fest` und `entfallen` (Issue #2599, Plan
+ * #2593 E2). `normalisiereConfig` streicht sie beim Lesen: Eine Datei, die sie noch traegt,
+ * wird ohne Fehler gelesen, der Eintrag wirkt nicht, und der Leser faellt auf seine Vorgabe.
+ * Aus bestehenden Dateien nimmt sie das Update.
  */
-export const ENTFALLEN = Object.freeze(["toolbox.ideaStored"]);
+export const ENTFALLEN = Object.freeze([...FRUEHER_ENTFALLEN, ...KEINE_EINSTELLUNG]);
 
 const gleich = (...werte) => Object.fromEntries(werte.map((w) => [w, w]));
 const AUFWAND_STUFEN = gleich("low", "medium", "high", "xhigh", "max");
@@ -371,15 +412,19 @@ function bildeObjekt(wert, pfad, anzeige, kinder, lauf) {
 /**
  * Bildet eine eingelesene Config auf die deutschen Schluessel und Werte ab (E9). Stehen beide
  * Namen derselben Einstellung darin, gilt der englische (A13), und `hinweise` nennt die
- * Doppelung. Entfallene Pfade (ENTFALLEN) fehlen im Ergebnis. Unbekannte Schluessel und frei
- * gewaehlte Werte bleiben unveraendert; die Eingabe wird nicht veraendert. Die Projektsprache spielt dafuer keine Rolle mehr; ein zweites
- * Argument (`{ sprache }`, Issue #1435) wird angenommen und nicht gebraucht.
+ * Doppelung. Pfade, die keine Einstellung mehr sind (ENTFALLEN), fehlen im Ergebnis; mit
+ * `{ streichen: false }` bleiben die des Katalogs, fuer Vergleich, Update und die Oberflaeche,
+ * die die Datei zurueckschreibt (Plan #2593 E2, E3, E5) — das Ergebnis ist dann dasselbe wie
+ * vor dem Katalog.
+ * Unbekannte Schluessel und frei gewaehlte Werte bleiben unveraendert; die Eingabe wird nicht
+ * veraendert. Die Projektsprache spielt dafuer keine Rolle mehr; `{ sprache }` (Issue #1435)
+ * wird angenommen und nicht gebraucht.
  */
-export function normalisiereConfig(roh) {
+export function normalisiereConfig(roh, { streichen = true } = {}) {
   const hinweise = [];
   if (!istObjekt(roh)) return { config: roh, hinweise };
   const config = bilde(roh, "", "", { ziel: "de", hinweise, umbenannt: [] });
-  for (const pfad of ENTFALLEN) streiche(config, pfad.split("."));
+  for (const pfad of streichen ? ENTFALLEN : FRUEHER_ENTFALLEN) streiche(config, pfad.split("."));
   return { config, hinweise };
 }
 

@@ -172,7 +172,7 @@ repaired only in #1524 to #1526. Neither the plan review nor the package reviews
 it.
 
 ## P14 — A contract with the other repo is matched or asked `[maschinell]`
-<!-- de: bd8bfa43f2ed -->
+<!-- de: 9c5b9ddf0868 -->
 
 If the config names a partner repo in `contractRepos`, the subsection `### Contracts` stands
 at the end of `## Architectural decisions`. It holds one entry per definition the other repo
@@ -199,12 +199,15 @@ reads or writes — a name, a marker, a format —; if the plan defines none, th
 - An open contract — `differs`, `missing` or `not checkable` without a line `Decided:` —
   stands in a question under `## Open questions` that lists all open V numbers; the first
   line there is then not `- Keine.`. This makes the chain stop after the review of the
-  plan, before `/issues` cuts packages. `Decided:` with `plan adjusted`, `other repo follows` or
-  `deviation accepted` is written only by someone who has the human's answer — never by the
-  session that fixes the violation.
+  plan, before `/issues` cuts packages.
+- `Decided: plan adjusted` the session may write itself: it adjusts only its own side,
+  never changes the other repo and reports the decision with a line `Reported:`
+  (rule `R-only-stop-class-halts`); `issue check-form` accepts the contract with it.
+  `Decided:` with `other repo follows` or `deviation accepted` is written only by someone
+  who has the human's answer.
 
-`issue check-form` checks the form. Whether the location is right and whether a human
-decided is judgement (P10). Without `contractRepos`, P14 checks nothing.
+`issue check-form` checks the form. Whether the location is right and whether the decision
+holds is judgement (P10). Without `contractRepos`, P14 checks nothing.
 
 *Why gate:* A definition both repos have to understand looks like an internal choice of
 name in the plan. In kanban-kit, plan #1423 chose a name for the run ID while the kit had

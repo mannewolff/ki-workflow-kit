@@ -16,7 +16,7 @@ des Menschen.
 **Schritte 1 bis 6 wie auf dem lokalen Weg**, auch wenn `pushCheck` den Build-Dienst
 nennt: Schritt 5 ist der volle lokale Lauf der Stufe `push` mit `--retry` im
 Worktree, die Ersatzprüfung für den ausgefallenen Build-Dienst. Ein roter Lauf hält an wie
-dort. Ein Wackler hält vor dem Commit an und wird erfragt wie dort. Die Sicherheitsprüfung
+dort. Ein Wackler wird ohne Frage gemeldet wie dort. Die Sicherheitsprüfung
 läuft wie in Schritt 5; `kritisch` hält an, `ausfall` wird erfragt wie dort.
 
 **Statt Schritt 7**, aus dem Worktree, in dieser Reihenfolge:
@@ -35,7 +35,7 @@ läuft wie in Schritt 5; `kritisch` hält an, `ausfall` wird erfragt wie dort.
 3. Pushen — mit demselben Kommando wie in Schritt 7, kein `--force`:
 
    ```bash
-   git -C <pfad> push origin HEAD:<mainBranch>
+   node .claude/kit/worktree.mjs push --in <pfad> --to main
    ```
 
 4. **Sofort** den Schutz wiederherstellen, auch nach abgewiesenem Push — gleich, wie der

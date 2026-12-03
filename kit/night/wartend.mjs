@@ -32,24 +32,27 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname, resolve, basename, relative, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnlegen, einheitErgaenzen, ersteZeile, gitClean,
-  gitReste, gitResteAusnahmen, gitRestePathspec, gleichzeitigFelder, hefteStoppGrund, hoechstePrueflaeufe, hefteStoppGrundAnLauf, lastCommitHash, laufArt,
-  merkeHartenStopp, resteText, schrittBeginnen, schrittEnden, schrittOeffnen, schreibeErgebnisstand, vermerkeOhneArbeit, vorgangAbschliessen } from "./grundlagen.mjs";
-import { LAUF_KONTEXT, RECHNER, anhaltenLaeuft, anhaltenVermerken, exitText, hatSitzungsereignis,
-  laufVermerken, standSetzen } from "./laufstand.mjs";
-import { abschlussDesLaufs, kartenpruefungAktiv, kartenpruefungStarten, umsetzungLockNehmen, kitStandAbgeben, kitStandInBaum, prozessLaeuft, worktreeAnlegen, worktreeEntfernen,
-  worktreesAufraeumen } from "./kitstand.mjs";
+  gitReste, gitResteAusnahmen, gitRestePathspec, gleichzeitigFelder, hefteStoppGrund, hoechstePrueflaeufe, hefteStoppGrundAnLauf, lastCommitHash,
+  merkeHartenStopp, resteText, schrittBeginnen, schrittEnden, schrittOeffnen, schreibeErgebnisstand, vermerkeOhneArbeit, vorgangAbschliessen, KIT_MODELLE } from "./grundlagen.mjs";
+import { LAUF_KONTEXT, RECHNER, REGEL_ANMELDUNG, anhaltenLaeuft, anhaltenVermerken, ausfallEndzeitSetzen, ausfallMelden,
+  exitText, hatSitzungsereignis, laufVermerken, standSetzen } from "./laufstand.mjs";
+import { abschlussDesLaufs, kartenpruefungAktiv, kartenpruefungStarten, umsetzungLockNehmen, kitStandAbgeben, kitStandInBaum, prozessLaeuft, worktreeEntfernen,
+  trackerImWorktreeUmleiten, worktreesAufraeumen } from "./kitstand.mjs";
+import { paketKopieAnlegen } from "../board/arbeitskopie.mjs";
 import { abhaengigkeitsBefund, abhaengigkeitsBlock, parseDeps, gateKarte, kreisLogZeile, leseKarte,
   satisfiedIds } from "./abhaengigkeiten.mjs";
-import { anmeldungGescheitert, frischeStufenFelder, KETTE_BUDGET_DEFAULTS, ladeKetteBudget, leseErgebnisText, leseKennzahlen, lesePruefung,
+import { anmeldungGescheitert, ausfallFrist, frischeStufenFelder, KETTE_BUDGET_DEFAULTS, ladeKetteBudget, leseErgebnisText, leseKennzahlen, lesePruefung,
   neueKommentare, paketWahl, runSession, salvagePrompt, stufenEinstellung, SALVAGE_TIMEOUT_MS, umsetzungKostenbudget,
   verifyChecksForSalvage, vorpruefungFristMs } from "./session.mjs";
 import { bewertePruefung, verwerfeZusammenfassung, kommentareVon, paketUmfangMessen, umfangLesen, zielUmsetzungMin } from "./bericht.mjs";
 import { sichernNachPaket } from "./sicherung.mjs";
+import { eintraegeLesen as meldungEintraegeLesen, eintragen as meldungEintragen } from "./meldungen.mjs";
 import { anlassText, integrationFahren, integrationZeile, kartenpruefungStattText, mitReserve, nachholenEntfaelltText, nachholenNoetig, planGesperrtText, planVon, vorbereitungProText,
   vorbereitungStattText } from "./integration.mjs";
 
@@ -110,7 +113,7 @@ function kitLabel(sache, rueckfall) {
 const proTeil = await import("../board/pro.mjs").catch(() => null);
 const PARALLEL = proTeil ? await proTeil.proLaden("parallel") : null;
 const { kandidatenWaehlen, paketAnlegen, paketAuswerten, protokolleZurueck, restzeit, uebernehmen,
-  wartenderVermerk } = PARALLEL ?? {};
+  wartenderVermerk, wartendFesthalten, wartendeLesen, wartendLoesen, wartendVerwerfen } = PARALLEL ?? {};
 
 /**
  * Ohne den Pro-Teil `parallel` gilt die Zahl gleichzeitiger Pakete wie 1 (Issue #2015, #1995
@@ -118,6 +121,14 @@ const { kandidatenWaehlen, paketAnlegen, paketAuswerten, protokolleZurueck, rest
  * Einstellung nennt — `--concurrent`, wenn das Argument sie gesetzt hat, sonst
  * `night.concurrentPackages`. `null`, wenn nichts uebergangen wird.
  */
+/**
+ * Setzt der Lauf getrennt um — jedes Paket in einer eigenen Arbeitskopie (Issue #2553)? In Pro mit
+ * geladenem Teil `parallel` immer, auch mit einem Platz; in Community nie.
+ */
+export function getrenntVerfuegbar() {
+  return abh.getrennt();
+}
+
 export function gleichzeitigOhnePro(args, { ausArgument = false, verfuegbar = PARALLEL !== null } = {}) {
   if (verfuegbar || (args.concurrentPackages ?? 1) <= 1) return null;
   args.concurrentPackages = 1;
@@ -164,7 +175,13 @@ export { traegtLabel };
 
 const VORGABEN = Object.freeze({ board, boardRoh, leseKarte, gitClean, gitReste, lesePruefung,
   prozessLebt: prozessLaeuft, jetzt: () => new Date(), integration: integrationFahren, integrationNachholen: nachholenNoetig,
-  abschluss: abschlussDesLaufs, kartenpruefung: kartenpruefungStarten, kartenpruefungAktiv, runde: laufeRunde });
+  abschluss: abschlussDesLaufs, kartenpruefung: kartenpruefungStarten, kartenpruefungAktiv, runde: laufeRunde,
+  getrennt: () => PARALLEL !== null, meldungEintragen, meldungEintraege: meldungEintraegeLesen,
+  // Das Sichern der Reste im Stash (Issue #2888): einsetzbar wie `gitReste`, damit eine Auswertung im
+  // selben Prozess nie den Baum des Aufrufers in den Stash legt.
+  resteInStash: (top) => resteInStash(top),
+  // Der Abbau einer Arbeitskopie (Issue #2936): einsetzbar, damit ein Test die Frist ohne Wartezeit zeigt.
+  worktreeEntfernen: (pfad, repoRoot) => worktreeEntfernen(pfad, repoRoot) });
 const abh = { ...VORGABEN };
 
 /**
@@ -214,6 +231,9 @@ export function wartendAnbinden(haken) {
 // dessen Reste im Stash liegen — dasselbe Muster wie STOPP_GRUND, fuer den Ausgang
 // `abgebrochen`, der den Lauf nicht anhaelt.
 let SALVAGE_GRUND = "";
+// Der Kommentar einer Rettung, die committet oder gezogen und doch Reste hinterlassen hat (Issue
+// #2888, Plan #2858, E21): Er geht mit dem Ort der Sicherung in einem Kommentar an die Karte.
+let SALVAGE_KOMMENTAR = null;
 // Die Rettung dieser Runde ist gelungen (Issue #2322): Dann gilt ihre gruene Vorpruefung, nicht
 // der Nachweis der regulaeren Runde, und der Laufstand nennt sie.
 let SALVAGE_GELUNGEN = false;
@@ -705,7 +725,8 @@ export function geschuetztAmBoardVermerken(karte, gate) {
  * ist. Genau ein Versuch pro Issue.
  *
  * Vier Ausgaenge, und sie sind nicht dasselbe: `erfolg` (der Lauf geht weiter),
- * `gescheitert` (harter Stopp, die Begruendung steht bereits im Protokoll), `ohneCommit`
+ * `gescheitert` (Commit oder Zug mit Resten; Grund und Kommentar sind gemerkt, der Aufrufer
+ * sichert die Reste im Stash — seit Issue #2888 kein harter Stopp mehr), `ohneCommit`
  * (Issue #1089: kein Commit, kein Zug — der Aufrufer sichert die Reste im Stash) und
  * `nichtMoeglich` (rote Checks — danach gilt die regulaere Fehlschlag-Meldung des
  * Aufrufers). Wer die letzten beiden zusammenfasst, schreibt entweder eine
@@ -718,7 +739,7 @@ export function geschuetztAmBoardVermerken(karte, gate) {
  *
  * Der Ausgang `gescheitert` traegt seit Issue #672 drei unterscheidbare Endzustaende,
  * weil sie nach dem Lauf drei verschiedene Griffe verlangen (seit Issue #1089 traegt der erste
- * den eigenen Rueckgabewert `ohneCommit`; die beiden anderen bleiben harter Stopp):
+ * den eigenen Rueckgabewert `ohneCommit`; seit Issue #2888 enden alle drei im Stash):
  *   - kein neuer Commit, Karte nicht bewegt -> die Session hat nichts hinterlassen
  *   - neuer Commit, Karte nicht bewegt      -> die Arbeit ist da, der Board-Zug fehlt
  *   - Karte in In review, Baum unsauber     -> die Karte behauptet mehr, als committet ist
@@ -811,11 +832,11 @@ async function versucheSalvage(top, args, sessionWahl, res, pruefung, vorgang) {
     return "ohneCommit";
   }
   log(`  ${satz}`);
-  abh.board("issue", "comment", String(top.id), "--text", kommentar);
-  // Der Stopp wird HIER gemerkt und nicht beim Aufrufer (Issue #558): Der Text steht an
-  // dieser Stelle, und eine Kopie in behandleDirtyRunde waere eine zweite, die
-  // auseinanderlaeuft. Der Rueckgabewert bleibt derselbe String wie bisher.
-  merkeHartenStopp("harterStopp", grund);
+  // Kein harter Stopp mehr (Issue #2888, Plan #2858, E21): Grund und Kommentar werden HIER
+  // gemerkt, der Aufrufer sichert die Reste im Stash und legt die Karte ins Backlog. Den Lauf
+  // beendet nur noch ein misslungener Stash. Der Commit bleibt lokal liegen; der Kommentar nennt ihn.
+  SALVAGE_GRUND = grund;
+  SALVAGE_KOMMENTAR = kommentar;
   return "gescheitert";
 }
 
@@ -852,6 +873,8 @@ const grundUnbekannt = () => t("grundUnbekannt");
 // Die Bremse von `checks.mjs` hat die Sitzung beendet (Issue #1390, Plan #1386, E8) — vor der
 // Zeitgrenze und nicht an ihr.
 const grundFestgefahren = () => t("grundFestgefahren");
+// Die Stille-Wache hat die Sitzung beendet (Issue #2886, Plan #2858, E5): ein Ausfall, keine Zeitgrenze.
+const grundHaengend = () => t("grundHaengend");
 const grundCheckRot = (kommando, quelle) => t("grundCheckRot", { kommando, quelle });
 
 // --- Die wartende Sitzung (Plan #773, Issue #775) ---
@@ -1144,6 +1167,8 @@ export function festgefahrenVermerk(info, laufzeitMin, grenzeMin, sauber = false
  */
 export function rundenGrund(res, pruefung) {
   if (res?.festgefahren) return grundFestgefahren();
+  // Vor dem Zeitlimit (Issue #2886): Die Stille-Wache beendet auf demselben Weg.
+  if (res?.haengend) return grundHaengend();
   if (res?.error?.code === "ETIMEDOUT" || res?.signal === "SIGTERM") return grundZeitlimit();
   const kennzahlen = leseKennzahlen(res?.stdout);
   if (kennzahlen?.isError === true) return grundIsError();
@@ -1186,6 +1211,7 @@ export function rundenGrund(res, pruefung) {
 function rueckstellungsGrund(res, pruefung) {
   // Die Bremse zuerst (Issue #1390, Review-Fund 2): Sie endet wie am Zeitlimit.
   if (res?.festgefahren) return grundFestgefahren();
+  if (res?.haengend) return grundHaengend();
   if (wartendeSession(leseErgebnisText(res?.stdout))) return grundWartend();
   if (rundenGrund(res, pruefung) === grundZeitlimit()) return grundZeitlimit();
   return null;
@@ -1228,8 +1254,8 @@ function haltMitUnsauberemBaum(top, minutes, vorher) {
 /**
  * Die Runde hat nichts abgeschlossen und den Baum veraendert (Issue #404). Bis Issue
  * #1089 der vierte harte Stopp; seitdem gehen die Reste in den Stash, und der Lauf geht
- * weiter (E14). Harter Stopp bleibt der Halt mit unsauberem Baum und eine Rettung, die
- * committet oder gezogen hat.
+ * weiter (E14). Harter Stopp bleibt der Halt mit unsauberem Baum; eine Rettung, die
+ * committet oder gezogen hat, geht seit Issue #2888 (Plan #2858, E21) ebenso in den Stash.
  *
  * Zuerst bekommt der Salvage seinen einen Versuch. Erst wenn der nicht moeglich war
  * — rote Checks —, gilt die regulaere Fehlschlag-Meldung. Ein GESCHEITERTER Salvage
@@ -1380,7 +1406,7 @@ function geschuetztAuffangen(top, res, minutes) {
   const abgewiesen = (pruef.json?.treffer ?? []).filter((t) => t.zeile === GESCHUETZT_ABGEWIESEN);
   if (abgewiesen.length === 0 || !pruef.json?.kommentar) return null;
 
-  const { ok, name, meldung } = resteInStash(top);
+  const { ok, name, meldung } = abh.resteInStash(top);
   if (!ok) {
     log(t("auffangNichtMoeglich", { id, meldung }));
     return null;
@@ -1395,7 +1421,7 @@ function geschuetztAuffangen(top, res, minutes) {
 
 /**
  * Die Rettung ist gescheitert (`gescheitert`) oder blieb ohne Commit (`ohneCommit`, Issue
- * #1089): erst die Vermerke der regulaeren Runde, dann harter Stopp oder Stash.
+ * #1089): erst die Vermerke der regulaeren Runde, dann der Stash (seit Issue #2888 in beiden Faellen).
  */
 function salvageGescheitert(top, salvage, res, pruefung) {
   const schlusstext = leseErgebnisText(res?.stdout);
@@ -1405,8 +1431,7 @@ function salvageGescheitert(top, salvage, res, pruefung) {
     // ueber das, was nach dem Lauf im Arbeitsverzeichnis liegt, und war nie falsch — zwei
     // Vorgaenge sind zu berichten: warum die regulaere Runde nichts hinterliess, und
     // was der Salvage vorfand.
-    if (salvage === "gescheitert") merkeHartenStopp("harterStopp", `${grundWartend()}; ${ZUSTAND.STOPP_GRUND}`);
-    else SALVAGE_GRUND = `${grundWartend()}; ${SALVAGE_GRUND}`;
+    SALVAGE_GRUND = `${grundWartend()}; ${SALVAGE_GRUND}`;
     abh.board("issue", "comment", String(top.id), "--text", wartendVermerk(schlusstext, abh.gitReste()));
   } else if (rundenGrund(res, pruefung) === grundZeitlimit()) {
     // Derselbe eigene Griff wie fuer die wartende Sitzung darueber, und aus demselben
@@ -1423,9 +1448,9 @@ function salvageGescheitert(top, salvage, res, pruefung) {
     abh.board("issue", "comment", String(top.id), "--text",
       zeitlimitVermerk(grenzeMinuten(res), res?.fortschritt, abh.gitReste()));
   }
-  if (salvage === "gescheitert") return "hardStop";
-  return resteSichern(top, `${SALVAGE_GRUND} ${resteText(abh.gitReste())}`,
-    nachtlauf("salvageOhneCommitKommentar"));
+  // Mit Commit oder Zug wie ohne (Issue #2888, E21): die Reste in den Stash, die Karte ins Backlog.
+  const grund = salvage === "gescheitert" ? SALVAGE_GRUND : `${SALVAGE_GRUND} ${resteText(abh.gitReste())}`;
+  return resteSichern(top, grund, SALVAGE_KOMMENTAR ?? nachtlauf("salvageOhneCommitKommentar"));
 }
 
 /**
@@ -1475,7 +1500,7 @@ function resteInStash(top) {
  * Stopp: Weiterbauen auf einem unsauberen Baum ist genau das, was der Stash verhindern soll.
  */
 function resteSichern(top, grund, kommentar, vermerk = null) {
-  const { ok, name, meldung } = resteInStash(top);
+  const { ok, name, meldung } = abh.resteInStash(top);
   if (!ok) {
     const satz = t("stashGescheitert", { id: top.id, meldung });
     log(`  ${satz}`);
@@ -1484,6 +1509,9 @@ function resteSichern(top, grund, kommentar, vermerk = null) {
     return "hardStop";
   }
   log(t("stashGesichert", { id: top.id, name }));
+  // Die herausgenommene Arbeit steht in der Sammelmeldung (Issue #2888, E21; Fachplan #2855, Kriterium 6).
+  laufMeldung({ regel: "kaputter-stand", gegenstand: t("kaputterStandGegenstand", { id: top.id }),
+    text: t("kaputterStandMeldung", { id: top.id, name }) });
   const text = t("stashKommentar", { kommentar, name });
   // Der Vermerk zuerst (Issue #2295, E5): Er traegt Anker und Teil fuer den PO, der Ort der
   // Sicherung gehoert ans Ende der Einzelheiten.
@@ -1593,6 +1621,8 @@ function ausgangsFelder(ausgang) {
   if (ausgang === "abgebrochen") return { ausgang, grund: ABBRUCH_GRUND, grundArt: "sonst" };
   // Die Bremse hat die Sitzung beendet (Issue #1390, E8) — ein eigener Ausgang.
   if (ausgang === "festgefahren") return { ausgang, grund: grundFestgefahren(), grundArt: "sonst" };
+  // Die Stille-Wache hat die Sitzung beendet (Issue #2886) — ein eigener Ausgang.
+  if (ausgang === "haengend") return { ausgang, grund: grundHaengend(), grundArt: "sonst" };
   // `angehalten` braucht keinen eigenen Zweig (Issue #572): Der Default liefert
   // `{ ausgang: "angehalten" }`, und einen Grund traegt der Halt nicht — er steht
   // als Kommentar der Session an der Karte, und eine zweite Fassung waere eine
@@ -1652,7 +1682,7 @@ export async function werteRunde({ top, res: sitzung, minutes, args, salvageAtte
   if (anmeldungGescheitert(res.stdout)) {
     const satz = t("anmeldungAbgelaufen", { minuten: minutes, id: top.id });
     merkeHartenStopp("umgebung", `${satz} ${resteText(abh.gitReste())}`);
-    anhaltenVermerken(satz);
+    anhaltenVermerken(satz, { regel: REGEL_ANMELDUNG });
     return "hardStop";
   }
   // Der Zustand kommt vom Einzelabruf an der Karte, nicht aus der Sammelliste
@@ -1683,7 +1713,7 @@ export async function werteRunde({ top, res: sitzung, minutes, args, salvageAtte
   // Die Kommando-Stufe meldet keine Ereignisse und bleibt beim harten Stopp.
   // Eine gebremste Sitzung zaehlt wie ein Zeitlimit (Issue #1390): Sie kann erst auf SIGKILL
   // enden und ist dann kein gescheiterter Sitzungsstart.
-  const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM" || Boolean(res.festgefahren);
+  const timedOut = res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM" || Boolean(res.festgefahren) || Boolean(res.haengend);
   const kommando = Boolean(sessionWahl?.kommando);
   if (!timedOut && (res.error || res.status !== 0) && (kommando || !hatSitzungsereignis(res.stdout))) {
     const exitInfo = exitText(res);
@@ -1739,12 +1769,13 @@ function werteInReview(top, minutes, pruefung) {
   // hinterlassen. Unkommittete Reste (z. B. Temp-Dateien) wuerden die
   // Diagnose der Folgerunde verfaelschen und koennten sie faelschlich als
   // dirty hart stoppen — darum hier stoppen, wo die Ursache noch klar ist.
+  // Seit Issue #2888 (Plan #2858, E21) kein harter Stopp mehr: Die Reste gehen in den Stash, die
+  // Karte ins Backlog, der Lauf nimmt die naechste. Den Lauf beendet nur ein misslungener Stash.
   const reste = abh.gitReste();
   if (reste.length > 0) {
     const satz = t("resteNachErfolg", { id: top.id });
     log(`  ${satz}`);
-    merkeHartenStopp("harterStopp", `${satz} ${resteText(reste)}`);
-    return "hardStop";
+    return resteSichern(top, `${satz} ${resteText(reste)}`, nachtlauf("resteNachErfolgKommentar", { commit: lastCommitHash() }));
   }
   // Nachweis-Guard (Issue #471): NACH dem Rest-Guard und nur hier, im
   // In-review-Pfad. Stuende er weiter oben, griffe er auch fuer eine Karte in
@@ -1797,7 +1828,8 @@ function stelleRundeZurueck(top, res, minutes, pruefung) {
   const vermerk = rundenVermerk(grund, res);
   abh.board("issue", "comment", String(top.id), "--text", vermerk ?? nachtlauf("deferredGrund"));
   abh.board("issue", "move", String(top.id), "backlog");
-  return "deferred";
+  // Die haengende Sitzung (Issue #2886, Plan #2858, E5) ist ein eigener Ausgang.
+  return grund === grundHaengend() ? "haengend" : "deferred";
 }
 
 /**
@@ -1933,6 +1965,7 @@ async function rundeLaufen(top, args, salvageAttempted, pruefungen, vorgang) {
   // Umsetzungslauf gleich, denn beide gehen durch diese Runde.
   standSetzen(top.id, "laeuft", t("laeuftSeit", { zeit: new Date(started).toISOString() }));
   ABBRUCH_GRUND = "";
+  SALVAGE_KOMMENTAR = null;
   // Vor dem Start verwerfen, direkt danach lesen (Issue #428): So zaehlt fuer eine
   // Session nur, was sie selbst geschrieben hat — und die Salvage-Session, die
   // weiter unten in werteRunde laufen kann, ist aussen vor.
@@ -1954,7 +1987,7 @@ async function rundeLaufen(top, args, salvageAttempted, pruefungen, vorgang) {
   const modellStand = paketWahl({
     body: vorher?.body,
     einstellung: stufenEinstellung(ZUSTAND.config),
-    erlaubteModelle: ZUSTAND.config.night?.modelle,
+    erlaubteModelle: KIT_MODELLE,
     laufModell: args.model,
   });
   // Die Einheit entsteht erst hier, weil sie das Modell traegt — und das steht erst fest,
@@ -2057,6 +2090,7 @@ function rundenStandGrund(ausgang, { einheit, pruefung, res, commit }) {
   if (ausgang === "fehlschlag") return nachweisMangel(pruefung) ?? zustandUnlesbarGrund();
   // Mit Stash nennt ABBRUCH_GRUND ihn (Issue #1390); bei sauberem Baum bleibt der Grund allein.
   if (ausgang === "festgefahren") return ABBRUCH_GRUND || t("standWeiter", { grund: grundFestgefahren() });
+  if (ausgang === "haengend") return t("standWeiter", { grund: grundHaengend() });
   return einheit.grund ?? ZUSTAND.STOPP_GRUND;
 }
 
@@ -2189,6 +2223,8 @@ async function implementierungsSchleife(args, ctx, lauf) {
     aufgabeBegonnen(args, lauf, top.id);
     log(t("session", { nummer: sessionNummer(args, lauf, top.id), max: args.max, id: top.id, titel: top.title }));
     const ausgang = await abh.runde(top, args, lauf.salvageAttempted, lauf.pruefungen);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Pakete laufen einzeln in der Hauptkopie
+    // Die Eintraege der Karte fuer die Sammelmeldung (Issue #2887, E4): aus Zusammenfassung und Bericht.
+    eintraegeDerKarte(top.id, lauf.pruefungen.at(-1), ausgang === "erfolg");
     if (await laufEndetNachRunde(ausgang, args, lauf, top)) break;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: das Sichern gehoert zum Paket, vor dem naechsten
   }
 }
@@ -2328,8 +2364,167 @@ function kostenbudgetErreicht(args) {
   const stand = umsetzungKostenbudget(ZUSTAND.LAUF.verbrauch, args.implementationCostUsd);
   ZUSTAND.LAUF.kostenbudget = stand;
   schreibeErgebnisstand();
-  if (stand.erreicht) log(t("kostenbudgetLog", { summe: stand.summeUsd.toFixed(2), deckel: stand.deckelUsd }));
+  if (stand.erreicht) {
+    log(t("kostenbudgetLog", { summe: stand.summeUsd.toFixed(2), deckel: stand.deckelUsd }));
+    // Die Sammelmeldung nennt Deckel und Kosten (Issue #2887, Plan #2858, E7; Kriterium 4).
+    laufMeldung({
+      regel: "kosten-umsetzung", gegenstand: t("nachtgrenzeGegenstand"), text: t("kostenbudgetMeldung"),
+      grenze: `${stand.deckelUsd} USD`, wert: `${stand.summeUsd.toFixed(2)} USD`,
+    });
+  }
   return stand.erreicht;
+}
+
+// --- Die Sammelmeldung des Laufs (Issue #2887, Plan #2858, E4, E19; Regel `R-collective-report`) ---
+//
+// Drei Quellen: die eigenen Grenzen des Runners (`laufMeldung`), das Feld `meldungen` der
+// Zusammenfassung von checks.mjs und die Zeilen `Gemeldet:` unter `### Entscheidungen` des
+// Abschlussberichts (`eintraegeDerKarte`). Alle gehen in die Ablage des Laufs unter `.claude/lauf/`;
+// `sammelmeldungAmLaufende` schreibt sie am Ende des Laufs, auch am vorzeitigen, in genau eine Karte.
+
+/** Der Lauf der Ablage: die Laufkennung `start`, sonst `null` (Trockenlauf, Vorbereitung ohne Lauf). */
+function meldungsLauf() {
+  const id = ZUSTAND.LAUF?.start ?? null;
+  return id ? { id, root: process.cwd() } : null;
+}
+
+/**
+ * Traegt einen Eintrag in die Ablage des Laufs ein. Ohne Lauf geschieht nichts: Die Ablage ohne
+ * Kennung gehoert den Skills (`notice add`). Ein Fehlschlag haelt nichts an, er geht ins Protokoll.
+ */
+export function laufMeldung(eintrag, fehlerText = "meldungFehlt") {
+  const lauf = meldungsLauf();
+  if (!lauf) return;
+  try {
+    abh.meldungEintragen(lauf, eintrag);
+  } catch (e) {
+    log(t(fehlerText, { schluessel: `${eintrag.regel} | ${eintrag.gegenstand}`, fehler: e.message }));
+  }
+}
+
+// Ein Eintrag unter `### Entscheidungen`: `- E<n>: <Frage>`, darunter oder dahinter `Gemeldet:` bzw.
+// `Reported:` (Regel `R-decision-format`). Die Frage endet vor `Gewählt:`/`Chosen:` derselben Zeile.
+const ENTSCHEIDUNG_ZEILE = /^ {0,3}[-*+] (E\d+):(.*)$/;
+const GEMELDET = /\b(?:Gemeldet|Reported):(.*)$/;
+const FRAGE_ENDE = /\b(?:Gew(?:ä|ae)hlt|Chosen):/;
+const ABSCHNITT_KOPF = /^ {0,3}#{1,3} /;
+
+/** Die Frage eines Eintrags: der Rest seiner Zeile ohne `Gewählt: …` und ohne `Gemeldet: …`. */
+function frageAus(rest) {
+  const ohneGemeldet = rest.replace(GEMELDET, "");
+  const ende = ohneGemeldet.search(FRAGE_ENDE);
+  return (ende === -1 ? ohneGemeldet : ohneGemeldet.slice(0, ende)).trim();
+}
+
+/** Die frueheren Klasse aus `Gemeldet: <Klasse>` einer Zeile, sonst `null`. */
+function klasseAus(zeile) {
+  const klasse = GEMELDET.exec(zeile)?.[1].trim();
+  return klasse || null;
+}
+
+/** Die Eintraege mit `Gemeldet:` aus dem Abschnitt `### Entscheidungen` eines Kommentars, je Nummer. */
+function gemeldetAusKommentar(kommentar, kopf, treffer) {
+  let drin = false;
+  let aktuell = null;
+  for (const zeile of String(kommentar).split(/\r\n|\r|\n/)) {
+    if (ABSCHNITT_KOPF.test(zeile)) {
+      drin = kopf.test(zeile);
+      aktuell = null;
+    } else if (drin) {
+      const eintrag = ENTSCHEIDUNG_ZEILE.exec(zeile);
+      if (eintrag) aktuell = { nummer: eintrag[1], frage: frageAus(eintrag[2]) };
+      const klasse = aktuell && klasseAus(eintrag ? eintrag[2] : zeile);
+      if (klasse) treffer.set(aktuell.nummer, { ...aktuell, klasse });
+    }
+  }
+}
+
+/**
+ * Die Entscheidungen mit `Gemeldet:` (englisch `Reported:`) aus den Abschlussberichten unter
+ * `kommentare`, je `{ nummer, frage, klasse }` — die Frage ohne den Rest ihrer Zeile. Gelesen wird
+ * nur der Abschnitt `### Entscheidungen` eines Kommentars, der mit dem Kopf des Abschlussberichts
+ * beginnt; berichtet ein spaeterer Bericht dieselbe Nummer, gilt er.
+ */
+export function entscheidungenGemeldet(kommentare) {
+  if (!namen) return [];
+  const kopf = namen.ueberschriftZeile("entscheidungen", 3);
+  const treffer = new Map();
+  for (const kommentar of kommentare ?? []) {
+    if (namen.markerWerte(kommentar, "abschlussbericht", { eingerueckt: false }).length === 0) continue;
+    gemeldetAusKommentar(kommentar, kopf, treffer);
+  }
+  return [...treffer.values()];
+}
+
+/**
+ * Die Entscheidungen mit `Gemeldet:` (englisch `Reported:`) unter `## Architektonische
+ * Entscheidungen` eines Plans (Issue #2891, Plan #2858, E4 c), je `{ nummer, frage, klasse }`.
+ * Ein Unterabschnitt wie `### Verträge` beendet den Abschnitt; ein V-Eintrag ist kein E-Eintrag.
+ */
+export function entscheidungenGemeldetImPlan(body) {
+  if (!namen) return [];
+  const treffer = new Map();
+  gemeldetAusKommentar(body ?? "", namen.ueberschriftZeile("architektonischeEntscheidungen", 2), treffer);
+  return [...treffer.values()];
+}
+
+/** Je Entscheidung mit `Gemeldet:` ein Eintrag der Sammelmeldung, Gegenstand `Karte #<id> E<n>`. */
+function entscheidungenMelden(id, entscheidungen) {
+  for (const e of entscheidungen) {
+    laufMeldung({ regel: "entscheidung", gegenstand: t("entscheidungGegenstand", { id, nummer: e.nummer }),
+      text: t("entscheidungMeldung", { frage: e.frage, klasse: e.klasse }) });
+  }
+}
+
+/**
+ * Traegt die gemeldeten Entscheidungen eines Plans in die Sammelmeldung des Laufs ein (Issue
+ * #2891): Die Kette ruft sie an ihrem Ende fuer ihren Plan. Ohne Lauf oder ohne lesbaren Plan
+ * geschieht nichts; ein Lesefehler am Board haelt nichts an. Rueckgabe: die Zahl der Eintraege.
+ */
+export function planEntscheidungenMelden(planId) {
+  if (!planId || !meldungsLauf()) return 0;
+  const res = abh.boardRoh("issue", "get", String(planId));
+  if (res?.status !== 0 || !res.json) return 0;
+  const gemeldet = entscheidungenGemeldetImPlan(res.json.body);
+  entscheidungenMelden(String(planId), gemeldet);
+  return gemeldet.length;
+}
+
+/**
+ * Uebernimmt nach der Sitzung einer Karte ihre Eintraege (E4 b und c): das Feld `meldungen` der
+ * Pruefung — nicht aus einem fremden Nachweis, der einer anderen Karte gehoeren kann — und, wenn
+ * die Karte fertig ist, je Entscheidung mit `Gemeldet:` aus ihrem Abschlussbericht einen Eintrag.
+ * Ein Lesefehler am Board haelt nichts an. Exportiert fuer die Umsetzungsstufe der Kette in der
+ * Hauptkopie (Issue #2891), die ihre Runden ohne die Schleife dieses Teils faehrt.
+ */
+export function eintraegeDerKarte(id, pruefung, fertig) {
+  if (!pruefung?.nachweisFremd) {
+    for (const m of Array.isArray(pruefung?.meldungen) ? pruefung.meldungen : []) laufMeldung(m);
+  }
+  if (!fertig || !meldungsLauf()) return;
+  const res = abh.boardRoh("issue", "get", String(id));
+  if (res?.status !== 0 || !res.json) return;
+  entscheidungenMelden(id, entscheidungenGemeldet(kommentareVon(res.json)));
+}
+
+/**
+ * Schreibt die Sammelmeldung des Laufs (E19): einmal am Ende jedes Laufs, auch am vorzeitigen —
+ * `laufAbschliessen` und der Abbruch im Einstieg rufen sie. Ueber `notice flush` des Board-Werkzeugs,
+ * das `sammelmeldungSchreiben` aus kit/night/meldungen.mjs faehrt: derselbe Tracker und dieselbe
+ * Wurzel wie jeder andere Board-Aufruf des Laufs, und synchron, weil der Abschluss es ist. Ohne neuen
+ * Eintrag fragt das Modul das Board nicht und legt keine Karte an; ein zweiter Aufruf ergaenzt die
+ * Karte des Laufs. Ein Fehlschlag haelt nichts an, die Eintraege bleiben in der Ablage liegen.
+ */
+export function sammelmeldungAmLaufende() {
+  const lauf = meldungsLauf();
+  if (!lauf || abh.meldungEintraege(lauf).length === 0) return null;
+  const res = abh.boardRoh("notice", "flush", "--run", lauf.id);
+  if (res?.status !== 0) {
+    log(t("sammelmeldungFehlt", { fehler: res?.text || `Exit ${res?.status}` }));
+    return null;
+  }
+  if (res.json?.karte && res.json.neu?.length > 0) log(t("sammelmeldungLog", { neu: res.json.neu.length, karte: res.json.karte }));
+  return res.json;
 }
 
 // --- Die gleichzeitige Umsetzung (Issue #1791, Plan #1404, E2, E4, E5, E6, E10, E13, E24) ---
@@ -2348,10 +2543,10 @@ function kostenbudgetErreicht(args) {
 const { belegungKuerzen = null, belegungLesen = null, pruefplatzGrenze = null } =
   (proTeil ? await proTeil.proLaden("check-slots") : null) ?? {};
 
-/** Die Restzeit des Laufs jetzt (E13), aus den Messungen dieses Laufs. */
+/** Die Restzeit des Laufs jetzt (E13), aus den Messungen dieses Laufs und der Grenze des Kerns. */
 function restzeitJetzt(args, nacht) {
   return restzeit({
-    grenzeMin: args.implementationNightMin ?? null,
+    grenzeMin: nacht.grenzeMin ?? null,
     startMs: nacht.startMs,
     jetztMs: abh.jetzt().getTime(),
     paketDauernMs: nacht.paketDauernMs,
@@ -2360,15 +2555,22 @@ function restzeitJetzt(args, nacht) {
   });
 }
 
-/** Die Laufgrenze ist erreicht: kein neues Paket mehr (E13); ohne jedes Paket der Fall des Laufs. */
+/**
+ * Die Laufgrenze ist erreicht (E13): Seit Issue #2886 (Plan #2858, E6) haelt sie den Beginn
+ * weiterer Pakete nicht mehr auf. Sie schreibt einmal je Lauf einen Eintrag `zeit-lauf |
+ * Umsetzungslauf` in die Sammelmeldung, und der Lauf arbeitet weiter; den Umfang begrenzen
+ * `--max`, `--max-tasks` und der Kostendeckel. Ein Fehlschlag beim Eintragen haelt nichts an.
+ */
 function nachtgrenzeErreicht(zeit, lauf, nacht) {
-  nacht.neueStoppen = true;
-  // Fuer den Aufwandsbericht (Issue #1792, E17): Dieser Lauf endete an seiner Grenze.
-  if (ZUSTAND.LAUF) ZUSTAND.LAUF.zeitgrenzeErreicht = true;
+  if (nacht.nachtgrenzeGemeldet) return;
+  nacht.nachtgrenzeGemeldet = true;
   const rest = Math.max(0, Math.floor(zeit.restMs / 60_000));
   const bedarf = Math.ceil(zeit.bedarfMs / 60_000);
   log(t("nachtgrenzeLog", { rest, bedarf }));
-  if (lauf.sessions === 0) lauf.ohneArbeit = { fall: "nachtgrenze", daten: { rest, bedarf } };
+  laufMeldung({
+    regel: "zeit-lauf", gegenstand: t("nachtgrenzeGegenstand"), text: t("nachtgrenzeMeldung"),
+    grenze: `${nacht.grenzeMin} min`, wert: t("nachtgrenzeWert", { rest, bedarf }),
+  }, "nachtgrenzeMeldungFehlt");
 }
 
 /**
@@ -2419,41 +2621,58 @@ function karteBereit(top, { reihe, unterwegs }, lauf, nacht) {
   const imLauf = new Set([...nacht.laufend.keys(), ...nacht.fertig.keys()].map(Number));
   const zurueck = deps.find((n) => [...nacht.zurueckgestellt].some((z) => Number(z) === n));
   const davor = deps.find((n) => reihe.indexOf(n) > reihe.indexOf(Number(id)) && !imLauf.has(n));
-  if (!zurueck && !davor) return { top, karte };
+  const anWartendem = deps.find((n) => [...nacht.fertig.values()].some((e) => e.wartend && Number(e.paket.id) === n));
+  if (!zurueck && !davor && !anWartendem) return { top, karte };
+  if (!zurueck && !davor) {
+    abhaengigWartet(top, anWartendem, nacht);
+    return null;
+  }
   wartendVermerken(top, zurueck ?? davor, zurueck ? "zurueckgestellt" : "umordnen");
   nacht.ausgelassen.add(id);
   return null;
 }
 
 /**
+ * Ein Paket, das an einem wartenden haengt (Issue #2554, Plan #2546, E6; #2506 Kriterium 4): Es
+ * beginnt erst nach dessen Uebernahme und nennt es als Grund, einmal je Lauf. Anders als ein
+ * zurueckgestelltes bleibt es fuer diesen Lauf offen — nach der Uebernahme beginnt es noch.
+ */
+function abhaengigWartet(top, nummer, nacht) {
+  const id = String(top.id);
+  nacht.gruende.set(id, "wartet-auf-uebernahme");
+  const schluessel = `${id}:${nummer}`;
+  if (nacht.wartendVermerkt.has(schluessel)) return;
+  nacht.wartendVermerkt.add(schluessel);
+  wartendVermerken(top, nummer, "wartetAufUebernahme");
+}
+
+/**
  * Startet, was neben den laufenden Paketen beginnen darf (E9, E10): Auswahl ueber
  * `kandidatenWaehlen`, dann je Paket Laufgrenze, Lock und Kit-Stand in der Reihenfolge aus E4.
- * Haelt die Wahl ein Paket zurueck, merkt sich der Lauf den Grund (E22).
+ * Haelt die Wahl ein Paket zurueck, merkt sich der Lauf den Grund (E22). Die Karten liefert
+ * `nacht.kandidaten` (Issue #2553); nennt `nacht.vorStart` vor einem Paket einen Grund, beginnt
+ * keines mehr.
  */
-async function neuePaketeStarten(args, ctx, lauf, nacht) {
-  const ready = abh.board("issue", "list", "--status", "ready");
-  const offen = ready.filter((i) => !nacht.laufend.has(String(i.id)) && !nacht.fertig.has(String(i.id)) && !nacht.ausgelassen.has(String(i.id)));
-  if (offen.length === 0) {
-    lauf.ohneArbeit = fallLeeresReady(lauf);
+async function neuePaketeStarten(args, lauf, nacht) {
+  const offen = (i) => !nacht.laufend.has(String(i.id)) && !nacht.fertig.has(String(i.id)) && !nacht.ausgelassen.has(String(i.id));
+  const { karten, ohneArbeit } = nacht.kandidaten(offen);
+  if (ohneArbeit) {
+    lauf.ohneArbeit = ohneArbeit;
     return;
   }
-  if (!nacht.gewarnt) warnWennLabelNirgendsVorkommt(ctx, offen);
-  nacht.gewarnt = true;
-  const mitLabel = ctx.labelFilter === null ? offen : offen.filter(ctx.hasLabel);
-  if (mitLabel.length === 0) {
-    lauf.ohneArbeit = { fall: "keinLabel", daten: { label: ctx.labelFilter, anzahl: offen.length } };
-    return;
-  }
-  const bereit = bereiteKarten(mitLabel, lauf, nacht);
+  const bereit = bereiteKarten(karten, lauf, nacht);
   if (bereit.length === 0) {
     lauf.ohneArbeit = fallLeeresReady(lauf);
     return;
   }
   // Fertige, noch nicht uebernommene Pakete zaehlen fuer Abhaengigkeit und Pruefbereich mit,
-  // belegen aber keinen Platz: Ihre Session ist vorbei.
-  const imStand = [...nacht.laufend.values(), ...nacht.fertig.values()].map((e) => ({ id: e.paket.id, body: e.body }));
+  // belegen aber keinen Platz: Ihre Session ist vorbei. Ein wartendes zaehlt nur fuer
+  // Abhaengigkeiten (Issue #2554, Plan #2546, E15) und darum auch nicht bei den Plaetzen.
+  const imStand = [...nacht.laufend.values(), ...nacht.fertig.values()]
+    .map((e) => ({ id: e.paket.id, body: e.body, ...(e.wartend ? { wartend: true } : {}) }));
+  const fertigOhneWartende = [...nacht.fertig.values()].filter((e) => !e.wartend).length;
   const wahl = kandidatenWaehlen(bereit.map((b) => ({ id: String(b.top.id), body: b.karte.body })), imStand, ZUSTAND.config,
-    { plaetze: args.concurrentPackages + nacht.fertig.size, root: nacht.repoRoot });
+    { plaetze: nacht.plaetze + fertigOhneWartende, root: nacht.repoRoot });
   for (const w of wahl) {
     if (!w.start) {
       nacht.gruende.set(w.id, w.nacheinanderGrund);
@@ -2465,37 +2684,230 @@ async function neuePaketeStarten(args, ctx, lauf, nacht) {
       continue;
     }
     if (!darfBeginnen(args, lauf, nacht)) return;
+    if (vorStartGrund(w.id, nacht)) return;
     const naechstes = bereit.find((b) => String(b.top.id) === w.id);
     if (await gesperrtNachNachholen(lauf, naechstes.top, nacht.ausgelassen)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein offener Integrationslauf geht dem Start des Pakets voraus
-    paketStarten(naechstes, args, lauf, nacht);
+    await paketStarten(naechstes, args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Installation der Arbeitskopie blockiert den Lauf nicht mehr (Issue #2870), die Pakete beginnen trotzdem nacheinander
   }
 }
 
 /**
- * Darf jetzt noch ein Paket beginnen? `--max`, Laufgrenze (E13) und Umsetzungs-Lock, in der
- * Reihenfolge aus E4; beim ersten Paket danach der feste Kit-Stand in der Hauptkopie und erst
- * dann das Aufraeumen der Arbeitskopien frueherer Laeufe. Die Laufgrenze haelt die Obergrenze
- * des Integrationslaufs als Reserve zurueck (Issue #1984, Plan #1969, E9).
+ * Der Haken `vorStart` des Kerns (Issue #2553): Nennt er vor einem Paket einen Grund, beginnt
+ * keines mehr; die laufenden enden und werden noch uebernommen. Liefert, ob er einen nannte.
+ */
+function vorStartGrund(id, nacht) {
+  const grund = nacht.vorStart ? nacht.vorStart(id) : null;
+  if (!grund) return false;
+  nacht.neueStoppen = true;
+  nacht.vorStartGrund = grund;
+  return true;
+}
+
+/**
+ * Darf jetzt noch ein Paket beginnen? `--max` und Laufgrenze (E13). Die Laufgrenze haelt die
+ * Obergrenze des Integrationslaufs als Reserve zurueck (Issue #1984, Plan #1969, E9). Lock, fester
+ * Kit-Stand und Aufraeumen stehen seit Issue #2554 (Plan #2546, A4) im Nachholschritt; haelt der
+ * Lauf den Lock nicht, beginnt keine Session.
  */
 function darfBeginnen(args, lauf, nacht) {
   if (!sitzungsGrenzeFrei(args, lauf)) return false;
   const zeit = mitReserve(restzeitJetzt(args, nacht));
-  if (!zeit.reicht) {
-    nachtgrenzeErreicht(zeit, lauf, nacht);
-    return false;
-  }
-  lauf.lock ??= lockVorErsterSession();
-  if (!lauf.lock.ok) {
-    lockFehlschlagVermerken(lauf);
+  // Melden statt anhalten (Issue #2886, Plan #2858, E6): Das Paket beginnt trotzdem.
+  if (!zeit.reicht) nachtgrenzeErreicht(zeit, lauf, nacht);
+  if (!lauf.lock?.ok) {
     nacht.neueStoppen = true;
     return false;
   }
-  if (!nacht.vorbereitet) {
-    kitStandInBaum(nacht.repoRoot);
-    worktreesAufraeumen(nacht.repoRoot, "paket");
-    nacht.vorbereitet = true;
-  }
   return true;
+}
+
+// --- Wartende Pakete nachholen (Issue #2554, Plan #2546, A4, E3, E4, E11, E12) ---
+
+/**
+ * Der Nachholschritt zu Beginn des Kerns, vor der ersten Auswahl (A4): Umsetzungs-Lock nehmen,
+ * die Verweise `refs/kit/wartend/*` lesen, je Karte in Ready eine Arbeitskopie auf ihrem Kopf
+ * anlegen und das Paket in `nacht.fertig` fuehren — dort beginnt es nicht noch einmal —, Karten
+ * ausserhalb von Ready mit Kommentar abbauen (E4), dann der feste Kit-Stand in der Hauptkopie (E12)
+ * und erst danach das Aufraeumen der Arbeitskopien frueherer Laeufe. Das Routing-Label zaehlt nicht
+ * (E11): Das GO liegt vor, die Arbeit ist getan.
+ *
+ * Ein Lauf mit leerem Ready und ohne Verweise gibt den Lock sofort wieder frei. Ist der Lock
+ * belegt, holt der Lauf nichts nach und beginnt nichts; bei leerem Ready bleibt es beim Fall
+ * „Ready ist leer“.
+ */
+async function wartendeNachholen(lauf, nacht) {
+  const ready = abh.board("issue", "list", "--status", "ready");
+  if (!lauf.lock) {
+    // Nur den selbst genommenen gibt der Kern bei leerem Ready gleich wieder frei (Issue #2556):
+    // Die Kette reicht ihren herein, ihre Pakete stehen bis zum Zug in Backlog.
+    nacht.eigenerLock = true;
+    const lock = umsetzungLockNehmen(nacht.repoRoot);
+    if (!lock.ok && ready.length === 0) {
+      nacht.neueStoppen = true;
+      lauf.ohneArbeit = fallLeeresReady(lauf);
+      return;
+    }
+    if (!lock.ok) log(t("umsetzungAusgelassen", { grund: lock.grund }));
+    else if (lock.hinweis) log(lock.hinweis);
+    lauf.lock = lock;
+  }
+  if (!lauf.lock.ok) {
+    lockFehlschlagVermerken(lauf);
+    nacht.neueStoppen = true;
+    return;
+  }
+  const { eintraege, abgebaut } = wartendeLesen(nacht.repoRoot, ready);
+  for (const { id, kommentar } of abgebaut) wartendVerworfenMelden(id, kommentar);
+  if (ready.length === 0 && eintraege.length === 0 && nacht.eigenerLock) {
+    lauf.lock.freigeben();
+    lauf.lock = null;
+    return;
+  }
+  for (const eintrag of eintraege) await wartendesAnlegen(eintrag, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Arbeitskopien entstehen nacheinander, wie zuvor
+  kitStandInBaum(nacht.repoRoot);
+  worktreesAufraeumen(nacht.repoRoot, "paket");
+}
+
+/**
+ * Die Arbeitskopie eines Pakets auf `ref`, mit den Abhaengigkeiten aus dem `installCommand` der
+ * Hauptkopie (Issue #2868): Ohne sie misst die Abschlusspruefung dort still zu niedrig oder scheitert.
+ * Scheitert das Kommando, ist die Arbeitskopie wieder abgebaut und der Fehler nennt Kommando und
+ * Exitcode — das Paket endet wie bei einer Arbeitskopie, die nicht angelegt wurde.
+ *
+ * Eingeschraenkt (Issue #2869): Beim Nachholen steht dort noch nicht uebernommener Paketcode, und
+ * der Runner laeuft ausserhalb der Sitzungssandbox — ohne seine Geheimnisse, ohne Installationsskripte.
+ * Und auf `vertrauensstand` (Issue #2906): Das Kommando laeuft auf dem uebernommenen Stand, erst
+ * danach wechselt die Arbeitskopie auf `ref` — so fuehrt es keine Datei des Paketstands aus.
+ * Asynchron mit Frist (Issue #2870): Waehrend der Installation reagieren die Timer laufender
+ * Sitzungen weiter, und ein Kommando, das nicht endet, bricht an der Frist ab.
+ */
+async function paketArbeitskopieAnlegen(repoRoot, id, ref, vertrauensstand = ref) {
+  return paketKopieAnlegen({ repoRoot, issueId: id, stempel: ZUSTAND.LAUF_STEMPEL, praefix: "paket", ref, vertrauensstand });
+}
+
+/** Ein nachgeholtes Paket in seiner Arbeitskopie auf dem festgehaltenen Kopf; ohne sie bleibt es in den Verweisen. */
+export async function wartendesAnlegen(eintrag, lauf, nacht) {
+  const { paket } = eintrag;
+  try {
+    // Installiert wird auf dem gemeinsamen Stand, nicht auf dem Kopf des Pakets (Issue #2906).
+    paket.arbeitskopie = await paketArbeitskopieAnlegen(nacht.repoRoot, paket.id, eintrag.kopf, gemeinsamerStand(nacht.repoRoot));
+  } catch (err) {
+    log(t("arbeitskopieFehlt", { id: paket.id, fehler: ersteZeile(err.message) }));
+    return;
+  }
+  kitStandInBaum(paket.arbeitskopie);
+  // Das Board der Hauptkopie, nicht eine Kopie im Arbeitsbaum (Issue #2777).
+  trackerImWorktreeUmleiten(paket.arbeitskopie, nacht.repoRoot);
+  // Eine gespiegelte Zusammenfassung der Hauptkopie gaelte sonst als Pruefung des Pakets.
+  verwerfeZusammenfassung(paket.arbeitskopie);
+  // Neu pruefen, auch ohne Rebase (E3): Der Pruefstand der abgebauten Arbeitskopie ist fort.
+  eintrag.pruefen = true;
+  nacht.fertig.set(paket.id, eintrag);
+  nacht.ausgelassen.add(paket.id);
+  lauf.wartendeNachgeholt++;
+  log(t("wartendNachgeholtLog", { id: paket.id, commit: paket.commit }));
+}
+
+/** Der Kommentar an eine Karte, deren wartende Arbeit verworfen ist (E4), ueber eine Datei (Transportregel). */
+function wartendVerworfenMelden(id, kommentar) {
+  log(t("wartendVerworfenLog", { id }));
+  const pfad = join(tmpdir(), `night-wartend-${process.pid}-${id}-${Date.now()}.md`);
+  writeFileSync(pfad, kommentar, "utf-8");
+  try {
+    abh.board("issue", "comment", id, "--text-file", pfad);
+  } finally {
+    rmSync(pfad, { force: true });
+  }
+}
+
+// --- Warten an offener Arbeit (Issue #2554, Plan #2546, A5, E1, E2, E9) ---
+
+/** Der Takt, in dem ein Lauf mit Grenze den Wartegrund neu misst (E1); `NIGHT_WARTEN_MS` nur fuer Tests. */
+const wartenTaktMs = () => Number(process.env.NIGHT_WARTEN_MS) || 30_000;
+
+/**
+ * Ein fertiges Paket wartet an offener Arbeit des Menschen (A5, E9): Verweise auf Kopf und Stand,
+ * Laufstand `wartet` mit dem Wartetext, die Karte bleibt in Ready. Der Abschluss laeuft an
+ * `paketAbschliessen` vorbei — kein `abgebrochen`, kein Zurueckstellen, kein Zaehler —, und die
+ * Einheit traegt `zurueckgestellt` mit Grundart `sonst` und `zusammenfuehrung: "wartet"`. Das Paket
+ * bleibt in `nacht.fertig` und wird vor jedem weiteren Uebernahmeversuch neu gemessen (E2).
+ */
+function paketWartend(eintrag, dateien, nacht) {
+  const { paket, top, einheit } = eintrag;
+  try {
+    wartendFesthalten(paket, nacht.repoRoot);
+  } catch (err) {
+    log(t("wartendNichtFestgehalten", { id: paket.id, fehler: ersteZeile(err.message) }));
+  }
+  eintrag.wartend = true;
+  eintrag.wartendDateien = [...dateien];
+  const grund = t("wartetStand", { dateien: dateien.join(", ") });
+  if (eintrag.wartendGrund === grund) return;
+  eintrag.wartendGrund = grund;
+  if (!anhaltenLaeuft()) standSetzen(paket.id, "wartet", grund);
+  einheitErgaenzen(einheit, {
+    ausgang: "zurueckgestellt",
+    grund,
+    grundArt: "sonst",
+    dauerMs: Date.now() - eintrag.started,
+    commit: null,
+    endStatus: abh.board("issue", "get", paket.id).status,
+    pruefung: paket.pruefung,
+    kennzahlen: leseKennzahlen(paket.sitzung?.stdout),
+    ...gleichzeitigFelder({
+      gleichzeitig: eintrag.gleichzeitig,
+      nacheinanderGrund: nacht.gruende.get(paket.id),
+      pruefWartezeitMs: paket.pruefWartezeitMs,
+      konflikt: paket.konflikt,
+      zusammenfuehrung: "wartet",
+    }),
+  });
+  log(t("wartendLog", { id: top.id, grund }));
+}
+
+const wartendeIds = (nacht) => [...nacht.fertig.values()].filter((e) => e.wartend).map((e) => `#${e.paket.id}`);
+
+/** Nimmt den Umsetzungs-Lock vor einem Uebernahmeversuch neu (E1); belegt bleibt `lauf.lock` leer. */
+function lockNeuNehmen(lauf) {
+  const lock = umsetzungLockNehmen(process.cwd());
+  lauf.lock = lock.ok ? lock : null;
+  return lock.ok;
+}
+
+/** Gibt den Umsetzungs-Lock fuer das Warten frei (E1). */
+function lockAbgeben(lauf) {
+  if (lauf.lock?.ok) lauf.lock.freigeben();
+  lauf.lock = null;
+}
+
+/**
+ * Laeuft nichts mehr und warten nur noch Pakete (E1): Ohne Grenze endet der Lauf, und der naechste
+ * holt sie nach. Mit Grenze misst er alle 30 Sekunden neu, solange die Restzeit fuer die letzte
+ * Uebernahmepruefung reicht und niemand ihn anhaelt; waehrend des Wartens ist der Umsetzungs-Lock
+ * frei, vor jedem Uebernahmeversuch nimmt er ihn neu. Liefert `true`, sobald ein Paket
+ * abgeschlossen ist — der Lauf haelt dann den Lock und setzt fort —, sonst `false`.
+ */
+async function aufUebernahmeWarten(args, lauf, nacht) {
+  const ids = wartendeIds(nacht);
+  if (ids.length === 0) return false;
+  if (nacht.grenzeMin === null || nacht.grenzeMin === undefined) {
+    log(t("wartendLaufEndet", { ids: ids.join(", ") }));
+    return false;
+  }
+  log(t("wartendWarten", { ids: ids.join(", "), sekunden: Math.round(wartenTaktMs() / 1000) }));
+  lockAbgeben(lauf);
+  while (!anhaltenLaeuft() && restzeitJetzt(args, nacht).restMs >= (nacht.letztePruefungMs ?? 0)) {
+    await new Promise((weiter) => setTimeout(weiter, wartenTaktMs()));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Takt des Wartens, bis der Mensch festschreibt oder verwirft
+    if (!lockNeuNehmen(lauf)) continue;
+    const erledigt = await uebernahmenAbarbeiten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: jeder Versuch misst den Wartegrund neu
+    await nachPaketenLaufen(nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Haken sieht den Stand nach der Uebernahme
+    if (erledigt > 0) return true;
+    lockAbgeben(lauf);
+  }
+  log(t("wartendWartenEnde", { ids: wartendeIds(nacht).join(", ") }));
+  // Der Rest des Laufs — Code-Review-Karten, Integrationslauf — laeuft wie vorher unter dem Lock.
+  lockNeuNehmen(lauf);
+  return false;
 }
 
 /** Der Commit, auf dem die Hauptkopie gerade steht — Ausgangspunkt jeder neuen Arbeitskopie. */
@@ -2510,7 +2922,7 @@ function gemeinsamerStand(repoRoot) {
  * `rundeLaufen`, Arbeitskopie auf dem gemeinsamen Stand, dort der feste Kit-Stand und keine
  * gespiegelte Zusammenfassung, dann die Session mit `KIT_PACKAGE_WORKTREE` und `KIT_PACKAGE_BASE`.
  */
-function paketStarten({ top, karte }, args, lauf, nacht) {
+async function paketStarten({ top, karte }, args, lauf, nacht) {
   const id = String(top.id);
   const started = Date.now();
   lauf.sessions++;
@@ -2523,7 +2935,7 @@ function paketStarten({ top, karte }, args, lauf, nacht) {
   const modellStand = paketWahl({
     body: vorher?.body,
     einstellung: stufenEinstellung(ZUSTAND.config),
-    erlaubteModelle: ZUSTAND.config.night?.modelle,
+    erlaubteModelle: KIT_MODELLE,
     laufModell: args.model,
   });
   const einheit = einheitAnlegen(id, top.title, modellStand);
@@ -2543,7 +2955,7 @@ function paketStarten({ top, karte }, args, lauf, nacht) {
   let basis, arbeitskopie;
   try {
     basis = gemeinsamerStand(nacht.repoRoot);
-    arbeitskopie = worktreeAnlegen({ repoRoot: nacht.repoRoot, issueId: id, stempel: ZUSTAND.LAUF_STEMPEL, praefix: "paket", ref: basis });
+    arbeitskopie = await paketArbeitskopieAnlegen(nacht.repoRoot, id, basis);
   } catch (err) {
     const grund = t("arbeitskopieFehlt", { id, fehler: ersteZeile(err.message) });
     log(`  ${grund}`, schritt);
@@ -2552,6 +2964,9 @@ function paketStarten({ top, karte }, args, lauf, nacht) {
     return;
   }
   kitStandInBaum(arbeitskopie);
+  // Nach dem Kit-Stand: Die Session liest und schreibt das Board der Hauptkopie, auch beim lokalen
+  // Tracker mit `local.issuesDir: "issues"` (Issue #2777).
+  trackerImWorktreeUmleiten(arbeitskopie, nacht.repoRoot);
   verwerfeZusammenfassung(arbeitskopie);
   log(t("gleichzeitigSession", { id, pfad: arbeitskopie, basis: basis.slice(0, 12) }), schritt);
 
@@ -2563,7 +2978,7 @@ function paketStarten({ top, karte }, args, lauf, nacht) {
   // Mindestens zwei Pakete ueberlappten (Issue #1792, E17): der Lauf zaehlt als "mit".
   if (eintrag.gleichzeitig && ZUSTAND.LAUF) ZUSTAND.LAUF.gleichzeitigGelaufen = true;
   eintrag.promise = runSession(id, args, {
-    stream: true, vordergrundCheck: true, ...sessionWahl, ...umsetzungsVorgang(top), cwd: arbeitskopie, schritt,
+    stream: true, vordergrundCheck: true, ...sessionWahl, ...umsetzungsVorgang(top, nacht.vorgang), cwd: arbeitskopie, schritt,
     extraEnv: { KIT_PACKAGE_WORKTREE: "1", KIT_PACKAGE_BASE: basis },
   }).catch((err) => ({ status: null, error: err, stdout: "", stderr: err?.message ?? String(err) }))
     .then((res) => {
@@ -2581,7 +2996,7 @@ function paketStarten({ top, karte }, args, lauf, nacht) {
  */
 function sessionUmgebungGescheitert(res, kommando) {
   if (res?.umgebungGescheitert) return true;
-  const timedOut = res?.error?.code === "ETIMEDOUT" || res?.signal === "SIGTERM" || Boolean(res?.festgefahren);
+  const timedOut = res?.error?.code === "ETIMEDOUT" || res?.signal === "SIGTERM" || Boolean(res?.festgefahren) || Boolean(res?.haengend);
   return !timedOut && Boolean(res?.error || res?.status !== 0) && (kommando || !hatSitzungsereignis(res?.stdout));
 }
 
@@ -2605,6 +3020,10 @@ function paketOhneErgebnis(eintrag, minuten) {
     vermerk = festgefahrenVermerk(paket.festgefahren, minuten, grenzeMinuten(res), true);
     ausgang = "festgefahren";
     felder = { festgefahren: paket.festgefahren };
+  } else if (paket.haengend) {
+    // Die Stille-Wache (Issue #2886, Plan #2858, E5): eigener Ausgang, die Karte geht ins Backlog.
+    ausgang = "haengend";
+    felder = { haengend: paket.haengend };
   } else if (paket.wartend) {
     vermerk = wartendVermerk(leseErgebnisText(res?.stdout));
     felder = { wartendBeendet: true };
@@ -2612,7 +3031,7 @@ function paketOhneErgebnis(eintrag, minuten) {
     vermerk = zeitlimitVermerk(grenzeMinuten(res), res?.fortschritt);
     felder = { zeitlimitBeendet: true };
   }
-  const grund = paket.abbruchGrund ?? nachweisMangel(paket.pruefung)
+  const grund = (paket.haengend ? grundHaengend() : null) ?? paket.abbruchGrund ?? nachweisMangel(paket.pruefung)
     ?? (paket.commit === null ? t("ohneCommit", { id }) : t("ohneBericht"));
   log(t("paketOhneErgebnisLog", { minuten, id, grund }), schritt);
   abh.board("issue", "comment", id, "--text", vermerk ?? nachtlauf("paketOhneErgebnis", { grund }));
@@ -2624,7 +3043,7 @@ function paketOhneErgebnis(eintrag, minuten) {
 function paketAusgangsFelder(ausgang, grund, zusammenfuehrung) {
   if (ausgang === "deferred") return { ausgang: "zurueckgestellt", grund, grundArt: zusammenfuehrung ? "sonst" : "ohneInReview" };
   if (ausgang === "hardStop") return { ausgang: "harterStopp", grund };
-  if (ausgang === "abgebrochen" || ausgang === "festgefahren") return { ausgang, grund, grundArt: "sonst" };
+  if (ausgang === "abgebrochen" || ausgang === "festgefahren" || ausgang === "haengend") return { ausgang, grund, grundArt: "sonst" };
   return { ausgang };
 }
 
@@ -2635,29 +3054,53 @@ function arbeitskopieAbbauen(eintrag, nacht) {
   eintrag.abgebaut = true;
   protokolleZurueck(pfad, nacht.repoRoot);
   kitStandAbgeben(pfad);
+  let frist = null;
   try {
-    worktreeEntfernen(pfad, nacht.repoRoot);
+    frist = abh.worktreeEntfernen(pfad, nacht.repoRoot);
   } catch (err) {
     log(t("arbeitskopieNichtEntfernt", { pfad, fehler: err.message }));
   }
+  if (frist) abbauFristMelden(frist);
+}
+
+/**
+ * Ein Abbau, der an seiner Frist abbrach (Issue #2936): Logzeile und ein Eintrag der Sammelmeldung
+ * mit Pfad, Schritt und Grenze. Kein Halt (Regel `R-only-security-halts`): Der Lauf nimmt die naechste
+ * Karte, den liegen gebliebenen Ordner raeumt die Reste-Bereinigung des naechsten Laufs.
+ */
+function abbauFristMelden({ schritt, pfad, grenzeMin }) {
+  log(t("arbeitskopieNichtEntfernt", { pfad, fehler: t("abbauFrist", { schritt, grenzeMin }) }));
+  laufMeldung({
+    regel: "abbau-arbeitskopie", gegenstand: pfad, text: t("abbauMeldung", { schritt }),
+    grenze: `${grenzeMin} min`, wert: t("abbauWert", { grenzeMin }),
+  });
 }
 
 /**
  * Schliesst ein Paket ab: Arbeitskopie weg, Einheit mit den Feldern der gleichzeitigen Umsetzung,
  * Laufstand, Zaehler. Danach nimmt der Lauf die Karte nicht noch einmal.
+ *
+ * Exportiert fuer den Test der Dauer (Issue #2936); der Runner ruft sie nur aus diesem Teil.
  */
-function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {}, zusammenfuehrung = null }, lauf, nacht) {
+export function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {}, zusammenfuehrung = null }, lauf, nacht) {
   const { paket, top, einheit } = eintrag;
   // Vor dem Abbau, danach ist die Arbeitskopie fort (Issue #2392). `basis` statt `start`: Nach
   // einem Rebase laegen zwischen `start` und dem Ergebnis auch die Commits anderer Pakete.
   const zeilen = zusammenfuehrung === "uebernommen" ? paketUmfangMessen(paket.arbeitskopie, paket.basis, paket.uebernommen?.kopf) : null;
+  // Die Dauer endet vor dem Abbau (Issue #2936): Er ist Wartezeit des Runners, keine Arbeit am Paket.
+  const dauerMs = abh.jetzt().getTime() - eintrag.started;
   arbeitskopieAbbauen(eintrag, nacht);
   nacht.ausgelassen.add(paket.id);
+  // Der Grund des Wartens gilt nicht mehr (Issue #2554): Der Ausgang setzt seine eigenen Felder.
+  if (eintrag.wartend) {
+    delete einheit.grund;
+    delete einheit.grundArt;
+  }
   // Der Anlauf des Pakets (Issue #2488, E9): gelungen nur mit dem Ausgang `erfolg`.
   vorgangAbschliessen(eintrag.res?.vorgang, { gelungen: ausgang === "erfolg" });
   einheitErgaenzen(einheit, {
     ...paketAusgangsFelder(ausgang, grund, zusammenfuehrung),
-    dauerMs: Date.now() - eintrag.started,
+    dauerMs,
     commit: zusammenfuehrung === "uebernommen" ? paket.commit : null,
     endStatus: abh.board("issue", "get", paket.id).status,
     pruefung: paket.pruefung,
@@ -2678,6 +3121,8 @@ function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {}, zusamm
   paketStandAbschliessen(top, ausgang, standGrund);
   if (ausgang === "erfolg") lauf.umgesetzt.push(paket.id);
   lauf.zaehler[ausgang === "hardStop" ? "abgebrochen" : ausgang]++;
+  // Fuer den Haken `nachPaket` des Kerns (Issue #2553): Die Schleife ruft ihn nach diesem Schritt.
+  if (nacht.nachPaket) nacht.abgeschlossen.push(paket.id);
 }
 
 /** Wertet ein Paket nach seiner Session aus (E24): fertig zur Uebernahme oder abgeschlossen. */
@@ -2685,6 +3130,9 @@ async function paketNachSession(eintrag, args, lauf, nacht) {
   const { paket, schritt } = eintrag;
   nacht.laufend.delete(paket.id);
   paket.sitzung = eintrag.res;
+  // Die Kosten der Session gleich bei ihrem Ende (Issue #2781): Ein fertiges Paket, das danach an
+  // offener Arbeit wartet, erreicht `nachPaket` erst bei seiner Uebernahme oder nie.
+  if (nacht.nachSession) nacht.nachSession(paket.id, leseKennzahlen(eintrag.res?.stdout));
   nacht.paketDauernMs.push(eintrag.ende - eintrag.started);
   const minuten = ((eintrag.ende - eintrag.started) / 60_000).toFixed(1);
   if (sessionUmgebungGescheitert(eintrag.res, eintrag.kommando)) {
@@ -2704,11 +3152,14 @@ async function paketNachSession(eintrag, args, lauf, nacht) {
   if (anmeldung) {
     log(`  ${anmeldung}`, schritt);
     merkeHartenStopp("umgebung", anmeldung);
+    // Ein Eintrag fuer den Lauf, nicht je Karte (Issue #2889, E13): Der Gegenstand ist der Lauf.
+    ausfallMelden(anmeldung, REGEL_ANMELDUNG);
     lauf.hardStop = true;
     nacht.neueStoppen = true;
   }
   await paketAuswerten(paket, paket.arbeitskopie);
   lauf.pruefungen.push(paket.pruefung);
+  eintraegeDerKarte(paket.id, paket.pruefung, paket.erfolg);
   if (paket.erfolg) {
     log(t("paketFertigLog", { id: paket.id, minuten, commit: paket.commit }), schritt);
     nacht.fertig.set(paket.id, eintrag);
@@ -2718,19 +3169,45 @@ async function paketNachSession(eintrag, args, lauf, nacht) {
 }
 
 /**
+ * Baut ein wartendes Paket ab, dessen Karte nicht mehr in Ready liegt (Issue #2789): Das GO ist
+ * zurueckgenommen wie beim Nachholen in `wartendeLesen` (E4) — Verweise weg, Kommentar an die
+ * Karte, Arbeitskopie weg. Die Karte bleibt, wo der Mensch sie hingelegt hat, und der Lauf nimmt
+ * sie nicht noch einmal.
+ */
+function wartendZurueckgenommen(eintrag, nacht) {
+  const { paket } = eintrag;
+  nacht.fertig.delete(paket.id);
+  nacht.ausgelassen.add(paket.id);
+  arbeitskopieAbbauen(eintrag, nacht);
+  vorgangAbschliessen(eintrag.res?.vorgang, { gelungen: false });
+  const kommentar = wartendVerwerfen(paket.id, nacht.repoRoot);
+  if (kommentar) wartendVerworfenMelden(paket.id, kommentar);
+  else log(t("wartendVerworfenLog", { id: paket.id }));
+}
+
+/**
  * Uebernimmt die fertigen Pakete in Board-Reihenfolge (E6): Ein Paket wartet, solange eine
- * Session eines am Board frueheren Pakets laeuft. Liefert die Zahl der abgeschlossenen Pakete.
+ * Session eines am Board frueheren Pakets laeuft. Ein Paket, das an offener Arbeit des Menschen
+ * wartet, wird uebersprungen (Issue #2554, Plan #2546, E7): Spaetere unabhaengige Pakete ueberholen
+ * es. Liegt die Karte eines wartenden Pakets nicht mehr in Ready, wird es abgebaut statt
+ * uebernommen (Issue #2789). Liefert die Zahl der abgeschlossenen Pakete, abgebaute eingeschlossen.
  */
 async function uebernahmenAbarbeiten(args, lauf, nacht) {
   if (nacht.fertig.size === 0) return 0;
   const reihe = abh.board("issue", "list", "--status", "ready").map((i) => String(i.id));
-  const rang = (id) => (reihe.includes(id) ? reihe.indexOf(id) : Number.POSITIVE_INFINITY);
-  const wartend = [...nacht.fertig.values()].sort((a, b) => rang(a.paket.id) - rang(b.paket.id));
   let erledigt = 0;
-  for (const eintrag of wartend) {
+  // Loeschen waehrend des Durchlaufs ist bei einer Map sicher: Der Lauf besucht nur, was noch da ist.
+  for (const eintrag of nacht.fertig.values()) {
+    if (!eintrag.wartend || reihe.includes(eintrag.paket.id)) continue;
+    wartendZurueckgenommen(eintrag, nacht);
+    erledigt++;
+  }
+  const rang = (id) => (reihe.includes(id) ? reihe.indexOf(id) : Number.POSITIVE_INFINITY);
+  const fertig = [...nacht.fertig.values()].sort((a, b) => rang(a.paket.id) - rang(b.paket.id));
+  for (const eintrag of fertig) {
     if ([...nacht.laufend.keys()].some((id) => rang(id) < rang(eintrag.paket.id))) break;
-    nacht.fertig.delete(eintrag.paket.id);
-    await paketUebernehmen(eintrag, args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Uebernahmen in Board-Reihenfolge, jede auf dem Stand der vorigen
+    const ausgang = await paketUebernehmen(eintrag, args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Uebernahmen in Board-Reihenfolge, jede auf dem Stand der vorigen
+    if (ausgang === "wartet") continue;
     erledigt++;
   }
   return erledigt;
@@ -2744,9 +3221,17 @@ async function uebernahmenAbarbeiten(args, lauf, nacht) {
 async function paketUebernehmen(eintrag, args, lauf, nacht) {
   const { paket, schritt } = eintrag;
   const ergebnis = await uebernehmen(paket, nacht.repoRoot, {
-    args, schritt, restzeitReicht: () => restzeitJetzt(args, nacht).reicht,
+    args, schritt, restzeitReicht: () => restzeitJetzt(args, nacht).reicht, pruefen: eintrag.pruefen === true,
   });
+  eintrag.pruefen = false;
   if (paket.uebernahmePruefungMs !== null) nacht.letztePruefungMs = paket.uebernahmePruefungMs;
+  // Wartet es an offener Arbeit des Menschen, bleibt es fertig und wird spaeter neu gemessen (Issue #2554).
+  if (ergebnis.ausgang === "wartet") {
+    paketWartend(eintrag, ergebnis.dateien, nacht);
+    return "wartet";
+  }
+  nacht.fertig.delete(paket.id);
+  if (eintrag.wartend) wartendLoesen(paket.id, nacht.repoRoot);
   nacht.gemeinsamePruefungen.push({
     id: paket.id, ausgang: ergebnis.ausgang, zustand: paket.pruefung?.zustand ?? null,
     dauerMs: paket.uebernahmePruefungMs, vermerk: paket.uebernommen?.vermerk ?? null,
@@ -2756,10 +3241,11 @@ async function paketUebernehmen(eintrag, args, lauf, nacht) {
     paketAbschliessen(eintrag, { ausgang: "erfolg", zusammenfuehrung: "uebernommen" }, lauf, nacht);
     // Nach der Uebernahme auf den Hauptzweig (Issue #2469, Plan #2461 E9).
     await sichernNachPaket(lauf, paket.id);
-    return;
+    return ergebnis.ausgang;
   }
   nacht.zurueckgestellt.add(paket.id);
   paketAbschliessen(eintrag, { ausgang: "deferred", grund: ergebnis.grund, zusammenfuehrung: "zurueckgestellt" }, lauf, nacht);
+  return ergebnis.ausgang;
 }
 
 /**
@@ -2790,39 +3276,64 @@ function belegungAmNachtende() {
 }
 
 /**
- * Die Runden des Umsetzungslaufs mit bis zu `concurrentPackages` Paketen zugleich (E2).
+ * Der gemeinsame Kern jeder getrennten Umsetzung (Issue #2553, Plan #2546, A1, A2): bis zu `plaetze`
+ * Pakete je in einer eigenen Arbeitskopie, Uebernahme per Rebase und `--ff-only`, ein
+ * Loesungsversuch und Zurueckstellen (#1347). Der Lauf ueber Ready ruft ihn in Pro immer, auch mit
+ * einem Platz; die Kette baut ihre Umsetzungsstufe darauf.
  *
  * Je Durchgang: beginnen, was beginnen darf; uebernehmen, was in Board-Reihenfolge an der Reihe
  * ist; auf das Ende der naechsten Session warten. Die Schleife endet, wenn nichts mehr laeuft und
  * nichts mehr beginnen kann. Den Zustand fuehrt sie wie `implementierungsSchleife` in `lauf`;
  * ihr eigener steht in `nacht`. Im `finally` raeumt sie jede verbliebene Arbeitskopie ab.
+ *
+ * - `kandidaten(offen)` liefert `{ karten }` in Board-Reihenfolge — die Karten, die `offen` gelten
+ *   laesst — oder `{ ohneArbeit }` mit dem Fall des Laufs, wenn keine bleibt.
+ * - `grenze` ist die Laufgrenze in Minuten (E13), `null` ohne Grenze.
+ * - `vorStart(id)` nennt vor jedem Paket einen Grund, der das Starten beendet, sonst `null`.
+ * - `nachSession(id, kennzahlen)` laeuft genau einmal je Session, sobald sie endet — vor Auswertung,
+ *   Uebernahme und Warten an offener Arbeit (Issue #2781), mit den Kennzahlen aus ihrem Strom.
+ * - `nachPaket(id)` laeuft nach jedem abgeschlossenen Paket, auch einem zurueckgestellten.
+ * - `vorgang` nennt das Ziel der Anlaeufe; ohne Angabe gilt `umsetzungsVorgang(top)`.
+ * - `startMs` ist der Beginn, von dem an `grenze` zaehlt; ohne Angabe der Start des Laufs. Die
+ *   Kette nennt den Beginn ihrer Stufe umsetzung (Issue #2556).
+ *
+ * Haelt `lauf.lock` beim Aufruf schon den Umsetzungs-Lock, gehoert er dem Aufrufer, und der Kern
+ * gibt ihn bei leerem Ready nicht frei. Rueckgabe `{ vorStartGrund, wartend }`: `wartend` nennt je
+ * Paket, das am Ende noch an offener Arbeit des Menschen wartet, `{ id, dateien }`.
  */
-async function gleichzeitigeSchleife(args, ctx, lauf) {
+export async function getrenntUmsetzen({ args, kandidaten, plaetze, lauf, grenze = null, vorStart = null, nachSession = null, nachPaket = null, vorgang, startMs = null }) {
   const nacht = {
     repoRoot: process.cwd(),
-    startMs: Date.parse(ZUSTAND.LAUF?.start ?? "") || abh.jetzt().getTime(),
+    startMs: startMs ?? (Date.parse(ZUSTAND.LAUF?.start ?? "") || abh.jetzt().getTime()),
     laufend: new Map(), fertig: new Map(),
     ausgelassen: new Set(), zurueckgestellt: new Set(), gruende: new Map(),
     paketDauernMs: [], letztePruefungMs: null,
-    neueStoppen: false, vorbereitet: false, gewarnt: false,
+    neueStoppen: false, wartendVermerkt: new Set(),
     gemeinsamePruefungen: [],
+    kandidaten, plaetze, grenzeMin: grenze, vorStart, vorStartGrund: null, nachSession, nachPaket, abgeschlossen: [], vorgang,
   };
   lauf.gemeinsamePruefungen = nacht.gemeinsamePruefungen;
   // Dieselbe Liste im Ergebnisstand (Issue #1792, E15): Jede Uebernahme steht dort, sobald sie geprueft ist.
   if (ZUSTAND.LAUF) ZUSTAND.LAUF.gemeinsamePruefungen = nacht.gemeinsamePruefungen;
-  Object.assign(LAUF_KONTEXT, { karte: null, kandidaten: () => umsetzungsKandidaten(ctx) });
-  log(t("gleichzeitigStart", { n: args.concurrentPackages }));
+  LAUF_KONTEXT.karte = null;
+  log(t("gleichzeitigStart", { n: plaetze }));
   try {
+    // Vor der ersten Auswahl (Issue #2554, Plan #2546, A4): Eine allein wartende Karte bekommt so keine zweite Session.
+    await wartendeNachholen(lauf, nacht);
     for (let durchgang = 0; durchgang < MAX_ITERATIONS; durchgang++) {
-      if (!nacht.neueStoppen && !anhaltenLaeuft() && sitzungsGrenzeFrei(args, lauf)) await neuePaketeStarten(args, ctx, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
+      if (!nacht.neueStoppen && !anhaltenLaeuft() && sitzungsGrenzeFrei(args, lauf)) await neuePaketeStarten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
       const erledigt = await uebernahmenAbarbeiten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
+      await nachPaketenLaufen(nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Haken sieht den Stand nach der Uebernahme
       if (nacht.laufend.size === 0) {
         // Eine Uebernahme kann ein abhaengiges Paket freigeben — dann noch ein Durchgang.
         if (erledigt > 0 && !nacht.neueStoppen) continue;
+        // Warten nur noch Pakete an offener Arbeit, wartet ein Lauf mit Grenze auf sie (E1).
+        if (await aufUebernahmeWarten(args, lauf, nacht)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: das Warten gehoert zum Durchgang, danach setzt der Lauf fort
         break;
       }
       await Promise.race([...nacht.laufend.values()].map((e) => e.promise));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: wartet, bis eine der laufenden Sessions endet
       await sessionsAuswerten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
+      await nachPaketenLaufen(nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Haken sieht den Stand nach der Auswertung
     }
   } finally {
     // Fuer die Karten aus dem Code-Review danach (Issue #2543): Hielt die Schleife neue Pakete an,
@@ -2831,6 +3342,33 @@ async function gleichzeitigeSchleife(args, ctx, lauf) {
     for (const eintrag of [...nacht.laufend.values(), ...nacht.fertig.values()]) arbeitskopieAbbauen(eintrag, nacht);
     belegungAmNachtende();
   }
+  const wartend = [...nacht.fertig.values()].filter((e) => e.wartend)
+    .map((e) => ({ id: String(e.paket.id), dateien: e.wartendDateien ?? [] }));
+  return { vorStartGrund: nacht.vorStartGrund, wartend };
+}
+
+/** Ruft `nachPaket` fuer jedes seit dem letzten Aufruf abgeschlossene Paket, in dieser Reihenfolge. */
+async function nachPaketenLaufen(nacht) {
+  while (nacht.abgeschlossen.length > 0) await nacht.nachPaket(nacht.abgeschlossen.shift());  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Haken laufen nacheinander auf demselben Stand
+}
+
+/**
+ * Der Lauf ueber Ready auf dem Kern (Plan #1404, E2; Issue #2553): die Ready-Karten des
+ * Routing-Labels, ohne die drei Haken, mit der Laufgrenze und den Plaetzen des Laufs.
+ */
+async function gleichzeitigeSchleife(args, ctx, lauf) {
+  Object.assign(LAUF_KONTEXT, { karte: null, kandidaten: () => umsetzungsKandidaten(ctx) });
+  let gewarnt = false;
+  const kandidaten = (offenFilter) => {
+    const offen = abh.board("issue", "list", "--status", "ready").filter(offenFilter);
+    if (offen.length === 0) return { ohneArbeit: fallLeeresReady(lauf) };
+    if (!gewarnt) warnWennLabelNirgendsVorkommt(ctx, offen);
+    gewarnt = true;
+    const mitLabel = ctx.labelFilter === null ? offen : offen.filter(ctx.hasLabel);
+    if (mitLabel.length === 0) return { ohneArbeit: { fall: "keinLabel", daten: { label: ctx.labelFilter, anzahl: offen.length } } };
+    return { karten: mitLabel };
+  };
+  await getrenntUmsetzen({ args, kandidaten, plaetze: args.concurrentPackages, lauf, grenze: args.implementationNightMin ?? null });
 }
 
 /**
@@ -2864,6 +3402,18 @@ function umsetzungsKandidaten(ctx) {
  * Unterschied zwischen "sauber beendet" und "hart gestoppt" verloren — und das ist
  * das Signal, das nach dem Lauf gelesen wird.
  */
+/**
+ * Setzt, bis wann der Lauf auf einen ausgefallenen Dienst wartet (Issue #2889, Plan #2858, E13),
+ * nach der Laufart aus `args`; eine feste Endzeit zaehlt ab jetzt, dem Start des Laufs.
+ * `NIGHT_AUSFALL_MS` ersetzt nur im Test (wie `NIGHT_STILLE_MS`) die Frist durch eine kurze Spanne
+ * ab dem ersten Fehlschlag: Ein Test, der einen Ausfall nachstellt, wartet sonst bis zur Endzeit.
+ */
+export function ausfallFristSetzen(args, config = ZUSTAND.config) {
+  const frist = ausfallFrist(args, config, Date.now());
+  const testMs = Number(process.env.NIGHT_AUSFALL_MS);
+  ausfallEndzeitSetzen(testMs > 0 ? { endzeitMs: null, ersatzMs: testMs, warten: frist.warten } : frist);
+}
+
 export async function laufeImplementierung(args, ctx) {
   const lauf = {
     sessions: 0,
@@ -2878,7 +3428,8 @@ export async function laufeImplementierung(args, ctx) {
     // keine Rueckstellung: Es steht als eigener Zaehler daneben, damit die Sichtung nach dem Lauf die
     // wartende Entscheidung nicht in der Rueckstellungszahl sucht.
     // `festgefahren` (Issue #1390) ebenso: die Runden, die die Bremse beendet hat.
-    zaehler: { erfolg: 0, deferred: 0, fehlschlag: 0, angehalten: 0, abgebrochen: 0, festgefahren: 0 },
+    // `haengend` (Issue #2886): die Runden, die die Stille-Wache beendet hat.
+    zaehler: { erfolg: 0, deferred: 0, fehlschlag: 0, angehalten: 0, abgebrochen: 0, festgefahren: 0, haengend: 0 },
     // Genau ein Salvage-Versuch pro Issue und Lauf (#167).
     salvageAttempted: new Set(),
     // Der Fall, an dem die Schleife ohne Paket endete (Issue #887) — gemerkt in der
@@ -2894,16 +3445,16 @@ export async function laufeImplementierung(args, ctx) {
     integration: [],
     gesperrtePlaene: new Set(),
     nachgeholt: false,
+    // Die Pakete, die der Lauf aus den Verweisen frueherer Laeufe nachgeholt hat (Issue #2554).
+    wartendeNachgeholt: 0,
   };
   const { zaehler, pruefungen } = lauf;
 
   try {
-    // Der getrennte Zweig (Plan #1404, E2): Mit der Einstellung eins laeuft die Schleife von heute.
-    // Ohne den Pro-Teil `parallel` immer die Schleife von heute (Issue #2015).
-    if (args.concurrentPackages > 1 && PARALLEL) await gleichzeitigeSchleife(args, ctx, lauf);
+    // In Pro immer der gemeinsame Kern, auch mit einem Platz (Issue #2553, Plan #2546, A1, A2);
+    // ohne den Pro-Teil `parallel` die Schleife von heute (Issue #2015).
+    if (getrenntVerfuegbar()) await gleichzeitigeSchleife(args, ctx, lauf);
     else await implementierungsSchleife(args, ctx, lauf);
-    // Die Karten aus Funden des Code-Reviews nach den Paketen aus Ready (Issue #2543, Plan #2533 E7).
-    await reviewKartenAmEnde(args, lauf);
     // Vor der Freigabe des Locks: Kein anderer Lauf veraendert den Stand, den er misst.
     await integrationAmEnde(lauf);
   } finally {
@@ -2921,7 +3472,8 @@ export async function laufeImplementierung(args, ctx) {
   // kein Lauf ohne Arbeit, sondern eine Stoerung: Er traegt seinen `fehlerText`, und ein
   // `noWorkReason` daneben liesse ihn wie einen ruhigen Lauf aussehen. Fehlt der Fall,
   // sagt der Rueckfall ausdruecklich, dass hier eine Lage unbenannt geblieben ist.
-  if (sessions === 0 && !hardStop) {
+  // Ein nachgeholtes Paket ist Arbeit ohne Session (Issue #2554): kein Fall „ohne Arbeit“.
+  if (sessions === 0 && !hardStop && lauf.wartendeNachgeholt === 0) {
     const { fall, daten } = lauf.ohneArbeit ?? { fall: null, daten: {} };
     vermerkeOhneArbeit(fall, daten);
   }
@@ -2937,115 +3489,13 @@ export async function laufeImplementierung(args, ctx) {
     angehalten: zaehler.angehalten,
     abgebrochen: zaehler.abgebrochen,
     festgefahren: zaehler.festgefahren,
+    haengend: zaehler.haengend,
     // Die Pruefungen der Uebernahmen (E15) — nur im gleichzeitigen Zweig, sonst bleibt das
     // Ergebnis wie vorher.
     ...(lauf.gemeinsamePruefungen ? { gemeinsamePruefungen: lauf.gemeinsamePruefungen } : {}),
     // Die Integrationslaeufe (Issue #1984) — nur, wenn einer lief.
     ...(lauf.integration.length > 0 ? { integration: lauf.integration } : {}),
   };
-}
-
-// --- Karten aus Funden des Code-Reviews (Issue #2543, Plan #2533 E7; Fachplan #2329, Kriterium 10) ---
-
-/**
- * Darf dieser Lauf Karten mit `kit:review-finding` ohne Einzelfreigabe umsetzen? Allein der vom
- * Menschen gestartete Lauf ueber Ready: kein Lauf des Taktgebers — er traegt nur `KIT_PACER_RUN`,
- * das `parseArgs` als `pacer` liest, nicht den Schalter `--pacer` —, kein `--repair`, kein
- * `--card-check`, keine Kette und kein Prueflauf.
- */
-export function reviewKartenErlaubt(args) {
-  return laufArt(args) === "implementierung" && !args.pacer;
-}
-
-/** Die offenen Karten mit `kit:repair`: in Backlog, Ready oder In progress. */
-function offeneReparaturen() {
-  return ["backlog", "ready", "in_progress"]
-    .flatMap((spalte) => abh.board("issue", "list", "--status", spalte))
-    .filter((k) => traegtLabel(k.labels, "repair"))
-    .map((k) => String(k.id));
-}
-
-/**
- * Reicht der Rahmen des Laufs fuer noch eine Karte? Dieselben Grenzen wie zwischen zwei Paketen:
- * Sitzungen (`--max`) oder Aufgaben (`--max-tasks`), Kostenbudget, Laufgrenze der gleichzeitigen
- * Umsetzung, harter Stopp und Anhalten.
- */
-function reviewRahmenFrei(args, lauf, id) {
-  return !lauf.hardStop && !lauf.rahmenErschoepft && !anhaltenLaeuft()
-    && !ZUSTAND.LAUF?.kostenbudget?.erreicht && !ZUSTAND.LAUF?.zeitgrenzeErreicht
-    && sitzungsGrenzeFrei(args, lauf) && aufgabeDarfBeginnen(args, lauf, id);
-}
-
-/** Merkt sich den Stand der Karten aus dem Code-Review im Ergebnisstand, den der Laufbericht liest. */
-function reviewKartenVermerken(stand) {
-  if (!ZUSTAND.LAUF) return;
-  ZUSTAND.LAUF.reviewKarten = stand;
-  schreibeErgebnisstand();
-}
-
-/**
- * Setzt am Ende des Laufs ueber Ready die Karten mit `kit:review-finding` aus dem Backlog um (E7):
- * je Karte in Board-Reihenfolge nach Ready ziehen und wie ein Paket umsetzen, solange der Rahmen
- * reicht; die uebrigen bleiben im Backlog und stehen im Laufbericht. Ist eine Karte mit `kit:repair`
- * offen, zieht er keine. Das Routing-Label des Laufs gilt fuer sie nicht — der Runner zieht sie
- * selbst —, die Gates schon: Eine Karte, die eines aufhaelt, bleibt ohne Kommentar im Backlog.
- */
-async function reviewKartenAmEnde(args, lauf) {
-  if (!reviewKartenErlaubt(args) || lauf.hardStop || lauf.lock?.ok === false || anhaltenLaeuft()) return;
-  const karten = abh.board("issue", "list", "--status", "backlog").filter((k) => traegtLabel(k.labels, "reviewFinding"));
-  if (karten.length === 0) return;
-  const ids = (liste) => liste.map((id) => `#${id}`).join(", ");
-  const alle = karten.map((k) => String(k.id));
-  const reparaturen = offeneReparaturen();
-  if (reparaturen.length > 0) {
-    log(t("reviewKartenReparaturOffen", { ids: ids(alle), reparaturen: ids(reparaturen) }));
-    reviewKartenVermerken({ umgesetzt: [], liegen: alle, grund: "reparatur" });
-    return;
-  }
-  log(t("reviewKartenStart", { ids: ids(alle) }));
-  const stand = { umgesetzt: [], liegen: [], grund: null };
-  for (const top of karten) {
-    const id = String(top.id);
-    if (!reviewRahmenFrei(args, lauf, id)) {
-      stand.liegen.push(id);
-      continue;
-    }
-    if (await reviewKarteUmsetzen(args, lauf, { ...top, status: "ready" })) stand.umgesetzt.push(id);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Karten laufen einzeln in der Hauptkopie, jede im Rahmen nach der vorigen
-  }
-  if (stand.liegen.length > 0) {
-    stand.grund = "rahmen";
-    log(t("reviewKartenLiegen", { ids: ids(stand.liegen) }));
-  }
-  reviewKartenVermerken(stand);
-}
-
-/**
- * Eine Karte aus dem Code-Review wie ein Paket der Schleife: Gates, Lock und Kit-Stand vor dem
- * Zug nach Ready, damit eine Karte, die nicht beginnen kann, im Backlog bleibt. Liefert `true`,
- * wenn ihre Sitzung begann; erschoepft die Runde den Rahmen, merkt `lauf` das.
- */
-async function reviewKarteUmsetzen(args, lauf, top) {
-  LAUF_KONTEXT.karte = String(top.id);
-  const gate = pruefeIssueGates(top);
-  if (gate) {
-    log(gate.log);
-    return false;
-  }
-  lauf.lock ??= lockVorErsterSession();
-  if (!lauf.lock.ok) {
-    lockFehlschlagVermerken(lauf);
-    lauf.rahmenErschoepft = true;
-    return false;
-  }
-  kitStandInBaum(process.cwd());
-  if (await gesperrtNachNachholen(lauf, top, new Set())) return false;
-  abh.board("issue", "move", top.id, "ready");
-  lauf.sessions++;
-  aufgabeBegonnen(args, lauf, top.id);
-  log(t("session", { nummer: sessionNummer(args, lauf, top.id), max: args.max, id: top.id, titel: top.title }));
-  const ausgang = await abh.runde(top, args, lauf.salvageAttempted, lauf.pruefungen);
-  if (await laufEndetNachRunde(ausgang, args, lauf, top)) lauf.rahmenErschoepft = true;
-  return true;
 }
 
 // --- Der Integrationslauf (Issue #1984, Plan #1969, E7, E9) ---

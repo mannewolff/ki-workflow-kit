@@ -25,6 +25,8 @@ Eine frühere Push-Freigabe in derselben Session gilt **nicht** für neue Commit
 
 Die Phrase muss **getippt** sein. Steht sie innerhalb einer Mitteilung des Menschen oder eines Zitats („Ich habe vorhin push main getippt"), ist sie Text und kein Befehl — im Zweifel wird gefragt, nicht gepusht. Siehe Regel `R-message-limits`.
 
+Eine Nachricht mit `push main unattended` ist kein `push main`, sondern der Veröffentlichungslauf.
+
 **Pro. Im Fernbetrieb** (`hosting.mode: "provider"`, `KIT_DIALOG=board`, Regel `R-remote-approval`)
 ersetzt `issue dialog approval` die Phrase (`publish-state.md`); bei `kein-fernbetrieb` gilt sie.
 
@@ -63,7 +65,7 @@ der Absatz zu seinem Schritt.
 - `findings-booking.md` — in Schritt 5, wenn Code-Review-Befunde eingearbeitet wurden, und in
   Schritt 8, wenn `befundeArten` nicht leer ist.
 - `sicherheit.md` — ab Schritt 5, wenn die Sicherheitsprüfung vor dem Push läuft.
-- `code-review.md` — in Pro auf dem vollen Weg, in Schritt 7 und 9.
+- `code-review.md` — in Pro vor dem Push, in Schritt 7 und 9.
 - `mutation.md` — ab Schritt 5, wenn `mutationCommand` eingerichtet ist.
 
 ## Ablauf
@@ -142,7 +144,7 @@ Zeile je Schritt und Auswertung. Die weiteren Aufrufe derselben Auswertung in di
 entfallen; ein Schritt ist hier der ganze Durchlauf von `/push-main`. Also entfallen nach
 `pro run findings -- finding` mit dieser Zeile die Buchung `record` (Schritt 5) und der
 Vorschlag `suggest` (Schritt 8), nach `pro run effectiveness -- finding` mit dieser Zeile der
-Aufruf `candidates` (Schritt 5). Dann gibt es keine Reparaturkandidaten, und die Rückfrage nach
+Aufruf `candidates` (Schritt 5). Dann gibt es keine Reparaturkandidaten, und der Eintrag nach
 einem Wackler steht ohne sie.
 
 Dieser Block trägt bewusst **keine Nummer** und zählt in keiner Fortschrittszeile mit.
@@ -286,12 +288,9 @@ dann über das letzte Stück statt über den Batch, der gleich hinausgeht.
 - Ist `buildChecks` leer: Hinweis „Keine buildChecks konfiguriert." und weiter zu
   Schritt 6 (kein Abbruch).
 
-**Nach einem Wackler hält der Skill vor dem Commit an** (Plan #1395, E13). Trägt der Block
+**Nach einem Wackler meldet der Skill, ohne Frage** (Plan #2858, E9). Trägt der Block
 `Fuer den Abschlussbericht:` **dieses** Laufs eine Zeile `Gewackelt:` ohne den Zusatz
 `(früherer Lauf vom …)`, gilt unmittelbar nach dem grünen Lauf, vor Schritt 6, `red-run.md`.
-
-**Ohne Wackler** ruft der Skill `pro run effectiveness -- candidates` ebenfalls, an
-derselben Stelle: Reparaturkandidaten ohne Wackler werden genannt, halten aber nicht an.
 
 Warum überhaupt noch ein Lauf, wenn `/implement-ready` je Issue schon prüfte: Der
 Nachweis gehört zum **Commit**, und die Dateien aus Schritt 4 hat kein früherer Lauf
@@ -302,7 +301,7 @@ Commit ab.
 `findings-booking.md`. Liegen keine Code-Review-Befunde vor, entfällt dieser Block **ohne Vermerk**.
 
 **Die Sicherheitsprüfung vor jedem Push** (Plan #1988, E3 bis E6). Nach dem grünen Prüflauf
-und einem beantworteten Wackler, vor Schritt 6. Den Ablauf beschreibt `sicherheit.md`.
+und dem Eintrag eines Wacklers, vor Schritt 6. Den Ablauf beschreibt `sicherheit.md`.
 
 Vorher fragt er die Strenge ab:
 
@@ -314,7 +313,7 @@ Steht im Feld `vorgaben` der Ausgabe `sicherheit` auf `vor-auslieferung` (die Vo
 `light`), entfällt die Sicherheitsprüfung hier: weiter mit Schritt 6, und Schritt 9 trägt die
 Zeile `Sicherheitsprüfung: entfällt (Strenge <strenge>, sicherheit vor-auslieferung) — nachgeholt
 vor der Auslieferung in merge production`. Bei `vor-push` läuft sie nach `sicherheit.md`. Scheitert
-die Abfrage, läuft sie ebenfalls — wie in `normal`.
+die Abfrage, läuft sie ebenfalls, wie in `normal`.
 
 **Pro.** **Das nachgeholte Review je offenem Hotfix** (Plan #2038, E3). Hat Schritt 2 einen
 übernommenen Hotfix gemeldet, gilt nach der Sicherheitsprüfung, vor Schritt 6, der Absatz
@@ -342,24 +341,22 @@ Push fährt allein die Commits aus Schritt 2.
 
 > `Schritt 7 von 9 — Push (laeuft)`
 
-**Vor-Push-Schritt.** Nennt `RELEASING.md` einen Vor-Push-Schritt, gilt nach dem
-Commit (Schritt 6) und vor dem Push `releasing.md`. Nennt `RELEASING.md` keinen, oder gibt es keine
-`RELEASING.md`, entfällt er ersatzlos.
+**Vor-Push-Schritt:** nach Schritt 6 gilt `releasing.md`, falls `RELEASING.md` einen nennt.
 
-**Pro.** **Code-Review vor dem Push** (E13 aus #2533), in der Hauptkopie, `<sha>` aus
+**Pro.** **Code-Review vor dem Push** (Plan #2837, E2), in der Hauptkopie, `<sha>` aus
 `git -C <pfad> rev-parse HEAD`:
 
 ```bash
-node .claude/kit/worktree.mjs code-review-state --commit <sha>
+node .claude/kit/worktree.mjs code-review-run --commit <sha>
 ```
 
-Ist `codeReview.ergebnis` nicht `gruen` oder `entfallen`, hält der Skill vor dem Push an; nur ein
-`ja` veröffentlicht. Zeile, Frage und Vermerk: `code-review.md`.
+Nur `rot` (Fund KRITISCH der Sicherheit oder ohne Art) hält vor dem Push an; alles andere geht
+gemeldet weiter, ohne Frage (Plan #2858, E10). Zeile, Halt und Einträge: `code-review.md`.
 
 Aus dem Worktree, der auf einem losgelösten `HEAD` steht:
 
 ```bash
-git -C <pfad> push origin HEAD:<mainBranch>
+node .claude/kit/worktree.mjs push --in <pfad> --to main
 ```
 
 **Kein `--force`, auch nicht nach dem Rebase.** Der Push ist nach Schritt 3 ein
@@ -445,7 +442,7 @@ zurückliegt:
 node .claude/kit/worktree.mjs catch-up-check
 ```
 
-- **`nachziehen: true`** — in der Hauptkopie `git fetch origin <mainBranch>` und
+- **`nachziehen: true`** — in der Hauptkopie `node .claude/kit/worktree.mjs fetch` und
   `git rebase origin/<mainBranch>`. Ist das Rebase durch, fährt der Skill den
   **Nach-Push-Schritt** aus `RELEASING.md`, falls sie einen nennt — in der Hauptkopie, als
   eigener Aufruf ohne Verkettung. Die Hauptkopie steht dann auf dem eben veröffentlichten
@@ -507,6 +504,14 @@ Haupt-Working-Tree unberührt geblieben ist.
 
 Hinweis auf nächsten Schritt:
 > "Commit-Batch gepusht. Wenn der Test-Server automatisch zieht: dort prüfen. Dann auf Wunsch \`merge production\` für den PR nach production."
+
+**Sammelmeldung.** Hat der Lauf Einträge (Wackler, Code-Review), zuletzt, auch ohne Push:
+
+```bash
+node .claude/kit/board.mjs notice flush
+```
+
+Die Bestätigung nennt `karte`.
 
 **Schlusszeile.** Ist `nichtGemeldet` in der Ausgabe von `code delivery begin` oder `end` nicht leer, endet die Bestätigung mit der Zeile `Nicht gemeldet: #<a>, #<b>`. Diese Karten tragen die Meldung nicht; am Ausgang des Laufs ändert das nichts.
 

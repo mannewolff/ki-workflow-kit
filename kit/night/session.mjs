@@ -26,9 +26,10 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { nodeBinaer } from "./node-pfad.mjs";
 import { pathToFileURL } from "node:url";
 
-import { ZUSTAND, NACHBAR_CHECKS, NACHBAR_DIR, CHECKS_PATH, DEFAULT_MODEL, log,
+import { ZUSTAND, NACHBAR_CHECKS, NACHBAR_DIR, CHECKS_PATH, DEFAULT_MODEL, KIT_MODELLE, log,
   schrittZweiterVersuch, schrittZweiterVersuchIn, schrittProtokollieren, schrittSchreiben, fail, schreibeErgebnisstand, ladeConfigMitOverrides,
   salvageSauberkeitsKommando, vorgangVerbrauch, vorgangBuchen, vorgangAbschliessen } from "./grundlagen.mjs";
 import { pulsSchreiben, zweiterVersuch, sitzungsStartGescheitert, exitText } from "./laufstand.mjs";
@@ -36,6 +37,7 @@ import { kitStandUmgebung, laufKennungUmgebung } from "./kitstand.mjs";
 // Die Variablen, die der Runner seinen Sessions setzt (Issue #1282). Die Liste steht in einem
 // eigenen Blatt-Modul, weil checks.mjs sie liest und dieser Teil checks.mjs laedt.
 import { ohneLaufVariablen } from "./laufvariablen.mjs";
+import { eintragen as meldungEintragen } from "./meldungen.mjs";
 export { ohneLaufVariablen };
 export { LAUF_VARIABLEN } from "./laufvariablen.mjs";
 
@@ -1191,23 +1193,28 @@ function konfigKommandoSync(kommando, env, abfragen = spawnSync) {
  * Nur was hier scheitert, darf nach oben ausweichen, ohne eine begonnene Umsetzung zu
  * wiederholen. Jeder spaetere Fehlschlag faellt unter die bisherigen Fehlerregeln.
  *
- *   - `modell`: Der Name steht in `night.modelle` (E18). Dieselbe eine Liste wie bei
- *     `empfohlenesModell`; zwei Listen nebeneinander liefen auseinander.
+ *   - `modell`: Der Name ist kein Flag. Steht er nicht in der Modellliste des Kits
+ *     (`KIT_MODELLE`, dieselbe Liste wie bei `empfohlenesModell`), startet die Stufe trotzdem
+ *     und `hinweis` nennt das Modell (Issue #2603, Plan #2593 E8).
  *   - `kommando`: Das erste Wort nach den fuehrenden Zuweisungen ist ueber **dieselbe Shell**
  *     auffindbar, die spaeter startet (`sh`). `command -v` statt einer eigenen PATH-Suche,
  *     damit auch Builtins und Funktionen gelten — eine halbe Nachbildung der Shell scheitert
  *     still am ersten Sonderfall.
  *
- * Rueckgabe `{ ok, grund }`; `grund` ist bei `ok: true` immer `null`.
+ * Rueckgabe `{ ok, grund, hinweis }`; `grund` ist bei `ok: true` immer `null`, `hinweis` nur
+ * bei einem unbekannten Modell gesetzt.
  */
-export function stufeStartbar(eintrag, erlaubteModelle) {
+export function stufeStartbar(eintrag, erlaubteModelle = KIT_MODELLE) {
   const modell = alsText(eintrag?.modell);
   const kommando = alsText(eintrag?.kommando);
 
   if (modell) {
+    // Ein unbekanntes Modell startet und wird genannt (Issue #2603, Plan #2593 E8); ein
+    // Flag ist kein Modellname und ginge sonst als Argument an die Claude-CLI.
+    if (keinModellname(modell)) return { ok: false, grund: t("startModellUngueltig", { modell }), hinweis: null };
     const liste = Array.isArray(erlaubteModelle) ? erlaubteModelle : [];
-    if (!liste.includes(modell)) return { ok: false, grund: t("startModellNichtErlaubt", { modell }) };
-    return { ok: true, grund: null };
+    const hinweis = liste.includes(modell) ? null : t("startModellUnbekannt", { modell });
+    return { ok: true, grund: null, hinweis };
   }
 
   if (!kommando) return { ok: false, grund: t("startOhneEintrag") };
@@ -1395,7 +1402,35 @@ function wecker(fn, ms) {
  */
 export const SESSION_ABHAENGIGKEITEN = Object.freeze({
   spawn, spawnSync, jetzt: Date.now, schlaf: warten, wecker, killen: (pid, signal) => process.kill(pid, signal),
+  fingerabdruck: arbeitskopieFingerabdruck,
 });
+
+/**
+ * Der Fingerabdruck des Stands einer Arbeitskopie (Issue #2886, Plan #2858, E5): `HEAD` und
+ * `git status --porcelain`. Aendert er sich, arbeitet die Sitzung, auch ohne ein Wort auszugeben.
+ * Scheitert git, ist der Abdruck leer — er aendert sich dann nie, und allein die Ausgabe zaehlt.
+ */
+export function arbeitskopieFingerabdruck(cwd) {
+  const git = (args) => {
+    const res = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: 30_000 });
+    return res.error || res.status !== 0 ? "" : res.stdout;
+  };
+  return `${git(["rev-parse", "HEAD"])}\n${git(["status", "--porcelain"])}`;
+}
+
+// Die Vorgabe von `checkLimits.silenceMin` (Plan #2858, E5), dieselbe wie in kit/checks.mjs.
+const STILLE_VORGABE_MIN = 15;
+// Wie oft der Fingerabdruck gebildet wird: einmal je Minute, bei kuerzerer Stille in ihrem Takt.
+const FINGERABDRUCK_TAKT_MS = 60_000;
+
+/**
+ * Die Stille, nach der eine Sitzung als haengend gilt (Issue #2886, Plan #2858, E5):
+ * `checkLimits.silenceMin` in Minuten, Bruchteile erlaubt; ohne gueltige Zahl die Vorgabe.
+ */
+export function sitzungsStilleMs(config) {
+  const min = Number(config?.checkLimits?.silenceMin);
+  return (Number.isFinite(min) && min > 0 ? min : STILLE_VORGABE_MIN) * 60_000;
+}
 
 /**
  * Wartet, bis in der Prozessgruppe einer beendeten Session kein Prozess mehr laeuft
@@ -1488,9 +1523,21 @@ export function baumBeendenAufruf(pid, signal) {
   return { pid: -pid, signal };
 }
 
-export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbose, extraEnv, cwd, kommandoStufe }, abh = {}) {
+/**
+ * Startet eine Session und wartet auf ihr Ende. Zwei Uhren bewachen sie (Issue #2886, Plan #2858,
+ * E5, E6):
+ *
+ *   timeoutMs         die Zeitgrenze. Mit `zeitgrenzeMelden` ruft sie diesen Rueckruf einmal und
+ *                     laesst die Session weiterlaufen; ohne ihn beendet sie die Prozessgruppe wie
+ *                     bisher (Vorflug und andere Aufrufer mit kurzer Frist).
+ *   stilleMs          die erlaubte Stille. Erzeugt die Session so lange weder Ausgabe noch eine
+ *                     Aenderung am Fingerabdruck ihrer Arbeitskopie, beendet sie die Gruppe auf
+ *                     demselben Weg wie die Zeitgrenze; das Ergebnis traegt `haengend: { stilleMs }`
+ *                     und den Fehler `EHAENGEND`. Ohne Wert keine Stille-Wache.
+ */
+export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbose, extraEnv, cwd, kommandoStufe, stilleMs, zeitgrenzeMelden }, abh = {}) {
   // Die Abhaengigkeiten (Issue #1229, Plan #1199, E6): jede fehlende ist die echte.
-  const { spawn: starten, spawnSync: abfragen, jetzt, schlaf, wecker: wecken, killen } = { ...SESSION_ABHAENGIGKEITEN, ...abh };
+  const { spawn: starten, spawnSync: abfragen, jetzt, schlaf, wecker: wecken, killen, fingerabdruck } = { ...SESSION_ABHAENGIGKEITEN, ...abh };
   return new Promise((resolve) => {
     // detached: true gibt dem Kind eine eigene Prozessgruppe, damit das Zeitlimit den
     // ganzen Baum trifft und nicht nur den direkten Kindprozess (Issue #182). Ohne das
@@ -1520,6 +1567,8 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
     // versuche }`, sobald der Beobachter die Marke gesehen hat. Beendet wird wie am
     // Zeitlimit, aber mit eigenem Flag — eine Bremsung ist kein Zeitablauf.
     let festgefahren = null;
+    // Die Stille-Wache (Issue #2886): `{ stilleMs }`, sobald die Session als haengend beendet wird.
+    let haengend = null;
     let settled = false;
     const timers = [];
     // Nur angelegt, wenn der Strom auch angefordert ist (Issue #748). Ohne Strom gibt es
@@ -1558,7 +1607,16 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
         fortschritt: fortschritt ? fortschritt.ergebnis() : null,
         auskunft: auskunft ? auskunft.ergebnis() : null,
         festgefahren,
+        ...(haengend ? { haengend } : {}),
       });
+    };
+
+    // Der Fehler eines Endes, das der Runner herbeigefuehrt hat: Haengen und Zeitlimit haben je
+    // einen eigenen Code, die Bremse keinen (Issue #1389, #2886).
+    const abbruchFehler = () => {
+      if (haengend) return Object.assign(new Error("haengend"), { code: "EHAENGEND" });
+      if (timedOut) return Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+      return null;
     };
 
     // Signal an die ganze Prozessgruppe (negative PID, Issue #1132). Ein bereits beendeter
@@ -1585,7 +1643,7 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
     const selbstAufloesen = () => done({
       status: null,
       signal: "SIGKILL",
-      error: festgefahren ? null : Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }),
+      error: abbruchFehler(),
       stdout,
       stderr,
     });
@@ -1595,9 +1653,15 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
       killTree("SIGKILL");
       timers.push(wecken(selbstAufloesen, killGraceMs));
     };
+    // Laeuft schon eine Beendigung, bleibt es ihre (Issue #1389, #2886).
+    const beendetSchon = () => Boolean(timedOut || festgefahren || haengend);
     const zeitlimitErreicht = () => {
-      // Laeuft die Beendigung der Bremse schon, bleibt es ihre (Issue #1389).
-      if (festgefahren) return;
+      if (beendetSchon()) return;
+      // Melden statt beenden (Issue #2886, Plan #2858, E6): Eine arbeitende Session laeuft weiter.
+      if (zeitgrenzeMelden) {
+        zeitgrenzeMelden();
+        return;
+      }
       timedOut = true;
       killTree("SIGTERM");
       timers.push(wecken(hartNachsetzen, killGraceMs));
@@ -1605,11 +1669,33 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
     timers.push(wecken(zeitlimitErreicht, timeoutMs));
     // Derselbe Weg wie am Zeitlimit — SIGTERM, Nachfrist, SIGKILL —, nur frueher.
     const festgefahrenErreicht = (info) => {
-      if (timedOut || festgefahren) return;
+      if (beendetSchon()) return;
       festgefahren = info;
       killTree("SIGTERM");
       timers.push(wecken(hartNachsetzen, killGraceMs));
     };
+    // Die Stille-Wache (Issue #2886, Plan #2858, E5): Die Zeit der letzten Ausgabe merken die
+    // Zuhoerer unten; einmal je Takt bildet die Wache den Fingerabdruck der Arbeitskopie. Bleiben
+    // beide `stilleMs` lang unveraendert, endet die Session wie am Zeitlimit, Ausgang `haengend`.
+    let letztesLebenszeichen = jetzt();
+    let letzterAbdruck = null;
+    const stilleTaktMs = stilleMs > 0 ? Math.min(FINGERABDRUCK_TAKT_MS, stilleMs) : 0;
+    const stillePruefen = () => {
+      if (beendetSchon() || settled) return;
+      // Der erste Abdruck ist nur der Vergleichsstand: Geurteilt wird erst, wenn es einen gibt.
+      const abdruck = fingerabdruck(cwd ?? process.cwd());
+      const verglichen = letzterAbdruck !== null;
+      if (verglichen && abdruck !== letzterAbdruck) letztesLebenszeichen = jetzt();
+      letzterAbdruck = abdruck;
+      if (verglichen && jetzt() - letztesLebenszeichen >= stilleMs) {
+        haengend = { stilleMs };
+        killTree("SIGTERM");
+        timers.push(wecken(hartNachsetzen, killGraceMs));
+        return;
+      }
+      timers.push(wecken(stillePruefen, stilleTaktMs));
+    };
+    if (stilleTaktMs > 0) timers.push(wecken(stillePruefen, stilleTaktMs));
     // Fuenfter Beobachter (Issue #1389), mit derselben Bedingung wie der dritte: Die
     // Kommando-Stufe faehrt kein `checks.mjs` im Strom, den man lesen koennte.
     const bremse = useStream && !kommandoStufe ? festgefahrenBeobachter(festgefahrenErreicht) : null;
@@ -1617,6 +1703,7 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
     child.stdout?.on("data", (chunk) => {
       const text = chunk.toString();
       stdout += text;
+      letztesLebenszeichen = jetzt();
       if (useStream) {
         // Der Zeitstempel je Zeile stammt aus ihrer ANKUNFT — daraus entsteht die Spanne,
         // und im gesammelten stdout am Ende steht sie nicht mehr. Ein Stempel je Chunk
@@ -1641,6 +1728,7 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
     });
     child.stderr?.on("data", (chunk) => {
       stderr += chunk.toString();
+      letztesLebenszeichen = jetzt();
     });
 
     child.on("error", (err) => done({ status: null, signal: null, error: err, stdout, stderr }));
@@ -1657,15 +1745,14 @@ export function runProcess(cmd, cmdArgs, { issueId, timeoutMs, useStream, verbos
         bremse?.zeile(buf);
         if (verbose) emitVerbose(issueId, buf);
       }
-      const error = timedOut
-        ? Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })
-        : null;
+      const error = abbruchFehler();
       // Erst messen, wenn niemand mehr arbeitet (Issue #668). Nach einem Zeitlimit
       // entfaellt das: Dort hat killTree die Gruppe gerade erledigt, und ein weiteres
       // Warten haenge den Lauf genau an dem Baum auf, den er eben abgeraeumt hat. Nach
       // einer Bremsung ebenso (Issue #1389) — sie nimmt denselben Weg.
-      if (!timedOut && !festgefahren) {
-        const restMs = Math.max(0, timeoutMs - (jetzt() - gestartet));
+      if (!beendetSchon()) {
+        // Ueber die gemeldete Zeitgrenze hinaus (Issue #2886) wartet sie hoechstens die Stille.
+        const restMs = Math.max(0, timeoutMs - (jetzt() - gestartet), zeitgrenzeMelden ? (stilleMs || 0) : 0);
         const leer = await warteAufProzessgruppe(child.pid, restMs, {
           jetzt, schlaf, spawnSync: abfragen,
         });
@@ -1761,6 +1848,14 @@ export function permissionArgs() {
 export const BASH_RESERVE_MS = 10 * 60 * 1000;
 
 /**
+ * Die Vorgabefrist eines Bash-Befehls ohne eigene Frist (Issue #2867): zehn Minuten,
+ * hoechstens die Obergrenze aus `bashZeitlimit`. Ein haengender Befehl kostet damit nicht
+ * mehr fast die ganze Runde; ein langer Pflichtcheck nennt seine Frist ausdruecklich und
+ * passt weiter bis zur Obergrenze.
+ */
+export const BASH_DEFAULT_MS = 10 * 60 * 1000;
+
+/**
  * Das Bash-Zeitlimit der Session aus dem Rundenzeitlimit (Issue #902).
  *
  * Die Reserve ist das Kleinere aus `BASH_RESERVE_MS` und 20 Prozent der Runde — ein fester
@@ -1839,6 +1934,62 @@ function vorgangErfassen(issueId, opts, { res, kennzahlen, modell }) {
   res.vorgang = vorgangBuchen(opts.vorgangEinheit ?? issueId, vorgang);
 }
 
+/** Minuten als Text fuer die Sammelmeldung: ganze ohne Nachkommastelle, sonst eine. */
+function minutenText(ms) {
+  const min = ms / 60_000;
+  return `${Number.isInteger(min) ? min : Number(min.toFixed(1))} min`;
+}
+
+/**
+ * Ein Eintrag in die Sammelmeldung des Laufs (Issue #2886, Plan #2858, E2): ueber `abh.melden`
+ * oder das Meldemodul, im Lauf `ZUSTAND.LAUF.start` und im Verzeichnis des Runners. Ein
+ * Fehlschlag haelt die Session nicht auf, er geht ins Protokoll.
+ */
+function sammelEintrag(abh, eintrag) {
+  try {
+    if (abh.melden) abh.melden(eintrag);
+    else meldungEintragen({ id: ZUSTAND.LAUF?.start ?? null, root: process.cwd() }, eintrag);
+  } catch (e) {
+    log(t("meldungFehlgeschlagen", { schluessel: `${eintrag.regel} | ${eintrag.gegenstand}`, fehler: e.message }));
+  }
+}
+
+/**
+ * Die Wache einer Session (Issue #2886, Plan #2858, E5, E6): Die Zeitgrenze meldet einmal und
+ * beendet nicht; beendet wird nur eine Session, die `checkLimits.silenceMin` lang still ist.
+ * Allein das Testlimit `NIGHT_TIMEOUT_MS` beendet weiter hart — es ist die Notbremse eines
+ * Testlaufs, kein Wert, den ein Projekt setzt. `NIGHT_STILLE_MS` verkuerzt die Stille im Test.
+ *
+ * Rueckgabe: `stilleMs` und `zeitgrenzeMelden` fuer `runProcess`, `nachEnde(res, dauerMs)` fuer
+ * die Eintraege nach dem Ende: die gemessene Dauer einer gemeldeten Zeitgrenze (derselbe
+ * Schluessel, der juengste Wert gilt) und der Eintrag „Haengen“.
+ */
+function sitzungsWache(issueId, timeoutMs, { testlimitGilt, abh }) {
+  const testStille = Number(process.env.NIGHT_STILLE_MS);
+  const stilleMs = testStille > 0 ? testStille : sitzungsStilleMs(ZUSTAND.config);
+  const gegenstand = t("meldungGegenstand", { id: issueId });
+  const zeitEintrag = (dauerMs) => sammelEintrag(abh, {
+    regel: "zeit-sitzung", gegenstand, text: t("meldungZeitSitzung", { id: issueId }),
+    grenze: minutenText(timeoutMs), wert: minutenText(dauerMs),
+  });
+  let zeitGemeldet = false;
+  const zeitgrenzeMelden = testlimitGilt ? undefined : () => {
+    zeitGemeldet = true;
+    zeitEintrag(timeoutMs);
+  };
+  const nachEnde = (res, dauerMs) => {
+    if (zeitGemeldet) zeitEintrag(dauerMs);
+    if (!res.haengend) return;
+    const minuten = minutenText(res.haengend.stilleMs);
+    log(t("haengendLog", { id: issueId, minuten }));
+    sammelEintrag(abh, {
+      regel: "haengen", gegenstand, text: t("meldungHaengen", { id: issueId, minuten }),
+      grenze: minutenText(stilleMs), wert: minuten,
+    });
+  };
+  return { stilleMs, zeitgrenzeMelden, nachEnde };
+}
+
 // Exportiert fuer die Kette und ihre Tests. `abh` sind die Abhaengigkeiten aus
 // `SESSION_ABHAENGIGKEITEN` (Issue #1229, Plan #1199, E6); sie gehen unveraendert an
 // `runProcess`, und `jetzt` misst daneben die Session-Dauer.
@@ -1878,7 +2029,10 @@ export async function runSession(issueId, args, opts = {}, abh = {}) {
   // Die Session-Dauer fuer die Zeiten-Erfassung (Issue #749): gemessen um genau den
   // Prozesslauf, wie Nachdenken (apiDauerMs) und Werkzeugarbeit (werkzeugzeit) es auch sind.
   const gestartet = jetzt();
+  // Zeitgrenze und Stille (Issue #2886, Plan #2858, E5, E6), siehe `sitzungsWache`.
+  const wache = sitzungsWache(issueId, timeoutMs, { testlimitGilt, abh });
   const res = await runProcess(cmd, cmdArgs, {
+    stilleMs: wache.stilleMs, zeitgrenzeMelden: wache.zeitgrenzeMelden,
     // Verarbeitet wird der Strom, sobald er angefordert ist — dieselbe Bedingung wie in
     // `sessionStart` (Issue #748). Bisher stand hier `args.verbose` allein, und damit lag
     // der Strom jedes normalen Laufs unausgewertet als Block in `res.stdout`.
@@ -1917,14 +2071,19 @@ export async function runSession(issueId, args, opts = {}, abh = {}) {
       // #668 weiter hineinpasst — siehe `bashZeitlimit`.
       ...(opts.vordergrundCheck
         ? (() => {
-            const grenze = String(bashZeitlimit(timeoutMs));
-            return { BASH_MAX_TIMEOUT_MS: grenze, BASH_DEFAULT_TIMEOUT_MS: grenze };
+            const grenze = bashZeitlimit(timeoutMs);
+            // Ohne eigene Frist endet ein Befehl nach `BASH_DEFAULT_MS` (Issue #2867).
+            return {
+              BASH_MAX_TIMEOUT_MS: String(grenze),
+              BASH_DEFAULT_TIMEOUT_MS: String(Math.min(BASH_DEFAULT_MS, grenze)),
+            };
           })()
         : {}),
       ...opts.extraEnv,
     },
   }, abh);
   if (!testCmd && res.error?.code === "ENOENT") programmFehlt(res, { kommando, cmd });
+  wache.nachEnde(res, jetzt() - gestartet);
   const sessionOutput = `--- Session-Output Issue #${issueId} ---\n${res.stdout || ""}${res.stderr || ""}\n`;
   if (ZUSTAND.LOG_FILE) appendFileSync(ZUSTAND.LOG_FILE, sessionOutput, "utf-8");
   // Ein gleichzeitig laufendes Paket fuehrt sein eigenes Protokoll (Issue #1791, E24).
@@ -1949,21 +2108,60 @@ export async function runSession(issueId, args, opts = {}, abh = {}) {
   // an der nichts gemessen wurde. Angehaengt wie `werkzeugzeit`, also ohne die uebrigen
   // Felder von `runProcess` zu beruehren.
   res.timeoutMs = timeoutMs;
-  // Ein Sitzungsstart, der an der Umgebung scheiterte, bekommt genau einen Versuch nach der
-  // Pause (Issue #1088, E13). Scheitert auch er, traegt das Ergebnis `umgebungGescheitert`,
-  // und der Aufrufer haelt den Lauf an. Ohne Stempel (Import durch Tests) kein Versuch.
+  // Ein Sitzungsstart, der an der Umgebung scheiterte, wird nach der Pause wiederholt, bis die
+  // Endzeit des Laufs erreicht ist (Issue #1088; Issue #2889, E13). Ohne Stempel (Import durch
+  // Tests) kein Versuch.
   if (ZUSTAND.LAUF_STEMPEL && !opts.zweiterVersuch && sitzungsStartGescheitert(res, kommando)) {
-    zweiterVersuch(t("sitzungsstartGescheitert", { id: issueId, exit: exitText(res) }));
-    if (opts.schritt) schrittZweiterVersuchIn(opts.schritt);
-    else schrittZweiterVersuch();
-    // Der erste Versuch bleibt ein eigener Vorgang und gelang nicht; der zweite bucht seinen.
-    vorgangAbschliessen(res.vorgang, { gelungen: false });
-    const zweiter = await runSession(issueId, args, { ...opts, zweiterVersuch: true }, abh);
-    zweiter.zweiterVersuch = true;
-    zweiter.umgebungGescheitert = sitzungsStartGescheitert(zweiter, kommando);
-    return zweiter;
+    return startWiederholen(res, { issueId, args, opts, abh, kommando });
   }
   return res;
+}
+
+/**
+ * Wiederholt einen an der Umgebung gescheiterten Sitzungsstart (Issue #1088; Issue #2889, Plan
+ * #2858, E13): `zweiterVersuch` sagt je Durchgang, ob nach der Pause noch ein Versuch folgt. Jeder
+ * gescheiterte Versuch bleibt ein eigener Vorgang und gelang nicht; der naechste bucht seinen.
+ * Gelingt keiner bis zur Endzeit, traegt das letzte Ergebnis `umgebungGescheitert`, und der
+ * Aufrufer haelt den Lauf an.
+ */
+async function startWiederholen(res, { issueId, args, opts, abh, kommando }) {
+  const ausfall = {};
+  let letzter = res;
+  while (zweiterVersuch(t("sitzungsstartGescheitert", { id: issueId, exit: exitText(letzter) }), ausfall).weiter) {
+    if (opts.schritt) schrittZweiterVersuchIn(opts.schritt);
+    else schrittZweiterVersuch();
+    vorgangAbschliessen(letzter.vorgang, { gelungen: false });
+    letzter = await runSession(issueId, args, { ...opts, zweiterVersuch: true }, abh); // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Versuch nach dem anderen, jeder nach seiner Pause
+    letzter.zweiterVersuch = true;
+    if (!sitzungsStartGescheitert(letzter, kommando)) return letzter;
+  }
+  letzter.umgebungGescheitert = true;
+  return letzter;
+}
+
+/**
+ * Wie lange ein Lauf auf einen ausgefallenen Dienst wartet, je Laufart (Issue #2889, Plan #2858,
+ * E13) — das Argument fuer `ausfallEndzeitSetzen`: Der Umsetzungslauf bis zu seiner Endzeit
+ * `night.implementationNightMin` ab `startMs`, ohne Wert `--timeout-min` ab dem ersten
+ * Fehlschlag; Prueflauf und Pruefung je Karte `checkRun.checkMin` (intern
+ * `pruefLauf.pruefungMin`) ab dem ersten Fehlschlag, ohne brauchbaren Wert dessen Vorgabe; der
+ * Taktgeber wartet nicht, sein naechster Durchgang versucht es erneut. Rein, ohne Wurf.
+ */
+export function ausfallFrist(args, config, startMs) {
+  const minuten = (wert) => wert * 60_000;
+  if (args.taktgeber) return { endzeitMs: null, ersatzMs: null, warten: false };
+  if (args.pruefen || args.kartenpruefung) {
+    let pruefungMin = PRUEFLAUF_BUDGET_DEFAULTS.pruefungMin;
+    try {
+      pruefungMin = ladePruefLaufBudget(config).pruefungMin;
+    } catch {
+      // Ein unbrauchbarer Block haelt den Prueflauf schon beim Laden an; hier gilt die Vorgabe.
+    }
+    return { endzeitMs: null, ersatzMs: minuten(pruefungMin), warten: true };
+  }
+  const grenze = Number(args.implementationNightMin);
+  if (!args.kette && args.implementationNightMin != null && grenze > 0) return { endzeitMs: startMs + minuten(grenze), ersatzMs: null, warten: true };
+  return { endzeitMs: null, ersatzMs: minuten(args.timeoutMin), warten: true };
 }
 
 /**
@@ -1996,6 +2194,9 @@ function bereichsabgleichFeld(daten) {
  * `wurzel` ist der Baum, dessen Zusammenfassung gilt (Issue #1790): Im gleichzeitigen Betrieb
  * liest der Runner die Pruefung aus der Arbeitskopie des Pakets, nicht aus seinem cwd.
  */
+/** Eine Liste unveraendert, alles andere `null` (ein Feld, das ein aelterer Stand nicht fuehrt). */
+const listeOderNull = (wert) => (Array.isArray(wert) ? wert : null);
+
 export function lesePruefung(issueId, wurzel = process.cwd()) {
   const pfad = zusammenfassungPfad(wurzel);
   if (!existsSync(pfad)) return { id: String(issueId), zustand: "ungeprueft" };
@@ -2028,6 +2229,10 @@ export function lesePruefung(issueId, wurzel = process.cwd()) {
       // und der `zustand` bleibt, was `laufen` sagt. Ein Stand vor Issue #1155 fuehrt das
       // Feld nicht, darum `null` und nicht `[]`.
       hinweise: Array.isArray(daten.hinweise) ? daten.hinweise : null,
+      // Die Eintraege der Sammelmeldung, `[{ regel, gegenstand, text, wert?, grenze? }]` (Issue #2883,
+      // #2887, Plan #2858 E4): Der Runner uebernimmt sie nach der Sitzung in die Ablage des Laufs.
+      // Ein Stand vor Issue #2883 fuehrt das Feld nicht, darum `null`.
+      meldungen: listeOderNull(daten.meldungen),
       // Die Wackler der Karte, `[{ cmd, zeitpunkt, karte }]` (Issue #1399, Plan #1395, E11):
       // je Fall ein Eintrag, auch aus frueheren Abschlusslaeufen derselben Karte. Ohne das
       // Feld (Lauf ohne Kartennummer, Stand vor Issue #1397) `null` und nicht `[]`.
@@ -2343,7 +2548,7 @@ function runChecksCliSync(karte, abfragen, killen) {
   const cliArgs = [CHECKS_PATH, "run", "--finish", String(karte), "--fresh"];
   // Der Puls davor und danach (Issue #1084, E6): Der volle Pruefumfang blockiert den Takt.
   pulsSchreiben();
-  const res = abfragen(process.execPath, cliArgs, {
+  const res = abfragen(nodeBinaer(), cliArgs, {
     cwd: process.cwd(), encoding: "utf-8", env: checkEnv(), maxBuffer: CHECKS_MAX_BUFFER,
     timeout: vorpruefungFristMs(), killSignal: "SIGTERM", detached: true,
   });
@@ -2460,6 +2665,9 @@ export function salvagePrompt(issueId, checksOutput, formatFixCmd) {
 
 // --- Das Modell des Laufs (Issue #994) ---
 
+/** Ein Wert mit fuehrendem Bindestrich oder Leerraum ist kein Modellname, sondern ein Flag. */
+const keinModellname = (name) => name.startsWith("-") || /\s/.test(name);
+
 /**
  * Bestimmt das Modell des Laufs: `--model` vor `night.modell` vor `DEFAULT_MODEL`.
  *
@@ -2468,23 +2676,24 @@ export function salvagePrompt(issueId, checksOutput, formatFixCmd) {
  * fest im Code, und ein Projekt, das ueberall `claude-opus-5-5` eingetragen hatte, fuhr
  * diese Sessions trotzdem mit der Vorgabe.
  *
- * `night.modell` muss in `night.modelle` stehen wie jede Modellangabe der Config. Sonst
- * kommt ein Fehler zurueck statt eines stillen Rueckfalls auf die Vorgabe: Dann liefe
- * wieder ein Modell, das niemand gewaehlt hat. `--model` bleibt ungeprueft wie bisher —
- * der Aufruf von Hand ist eine bewusste Wahl des Menschen.
+ * Ein `night.modell`, das die Modellliste des Kits (`KIT_MODELLE`) nicht kennt, faehrt der
+ * Lauf trotzdem; `hinweis` nennt es fuer eine Zeile beim Start (Issue #2603, Plan #2593 E8):
+ * Ein neueres Modell als das ausgelieferte soll nutzbar bleiben. Nur ein Flag statt eines
+ * Namens ist ein Fehler — es ginge als Argument an die Claude-CLI. `--model` bleibt
+ * ungeprueft wie bisher — der Aufruf von Hand ist eine bewusste Wahl des Menschen.
  *
  * `config` ist die gemischte Config; `night` steht nicht in der Allowlist, ein lokaler
  * Wert ist hier also schon verworfen und gemeldet.
  */
 export function laufModell(args, config) {
-  if (args.modelGesetzt) return { modell: args.model, herkunft: "--model", fehler: null };
+  if (args.modelGesetzt) return { modell: args.model, herkunft: "--model", fehler: null, hinweis: null };
   const wert = config?.night?.modell;
-  if (wert === undefined || wert === null || wert === "") return { modell: DEFAULT_MODEL, herkunft: "Vorgabe", fehler: null };
-  const erlaubt = Array.isArray(config.night.modelle) ? config.night.modelle : [];
-  if (!erlaubt.includes(wert)) {
-    return { modell: null, herkunft: "night.modell", fehler: t("laufModellNichtErlaubt", { wert }) };
+  if (wert === undefined || wert === null || wert === "") return { modell: DEFAULT_MODEL, herkunft: "Vorgabe", fehler: null, hinweis: null };
+  if (typeof wert !== "string" || keinModellname(wert)) {
+    return { modell: null, herkunft: "night.modell", fehler: t("laufModellUngueltig", { wert }), hinweis: null };
   }
-  return { modell: wert, herkunft: "night.modell", fehler: null };
+  const hinweis = KIT_MODELLE.includes(wert) ? null : t("laufModellUnbekannt", { wert });
+  return { modell: wert, herkunft: "night.modell", fehler: null, hinweis };
 }
 
 // --- Kit-Labels unter beiden Namen (Issue #1425, Plan #1420 E3, E7) ---
@@ -2547,12 +2756,17 @@ export const KETTE_BUDGET_DEFAULTS = Object.freeze({
  * an Fixtures pruefbar; die Kette macht aus dem Wurf den Abbruch vor der ersten Session.
  * Eine Zahl muss endlich und groesser 0 sein, `korrekturrunden` dazu ganzzahlig — ein
  * Budget von 0 waere eine Kette, die nie startet, und niemand saehe, warum.
+ *
+ * `vorgaben` reicht einem Test Werte am Leser vorbei, die keine Einstellung mehr sind
+ * (Plan #2593, E13); der Runner ruft ohne und arbeitet mit `KETTE_BUDGET_DEFAULTS`.
  */
-export function ladeKetteBudget(config) {
+export function ladeKetteBudget(config, vorgaben = KETTE_BUDGET_DEFAULTS) {
   const block = config?.night?.kette ?? {};
   // Die Vorgaben der Kennzeichen englisch; ein gesetzter Wert gilt unveraendert (E7).
-  const budget = { ...KETTE_BUDGET_DEFAULTS, label: kitLabel("night", KETTE_BUDGET_DEFAULTS.label),
-    varianteBLabel: kitLabel("durchziehen", KETTE_BUDGET_DEFAULTS.varianteBLabel) };
+  const budget = vorgaben === KETTE_BUDGET_DEFAULTS
+    ? { ...KETTE_BUDGET_DEFAULTS, label: kitLabel("night", KETTE_BUDGET_DEFAULTS.label),
+      varianteBLabel: kitLabel("durchziehen", KETTE_BUDGET_DEFAULTS.varianteBLabel) }
+    : { ...KETTE_BUDGET_DEFAULTS, ...vorgaben };
   if (block.label !== undefined) {
     if (typeof block.label !== "string" || block.label.trim() === "") throw new Error(t("nichtLeererText", { feld: "night.kette.label" }));
     budget.label = block.label.trim();
@@ -2625,11 +2839,12 @@ export const KETTE_UEBERGAENGE_DEFAULTS = Object.freeze({
  * (`abdeckungUmsetzung` fehlend: `null`).
  *
  * Wirft wie `ladeKetteBudget` mit dem Feldnamen; ein unbekannter Schalter ist ebenso ein
- * Fehler, weil ein vertippter Name sonst still die Vorgabe liesse.
+ * Fehler, weil ein vertippter Name sonst still die Vorgabe liesse. `vorgaben` reicht einem
+ * Test die Uebergaenge am Leser vorbei (Plan #2593, E13).
  */
-export function ladeKetteUebergaenge(config) {
+export function ladeKetteUebergaenge(config, vorgaben = KETTE_UEBERGAENGE_DEFAULTS) {
   const block = config?.night?.kette?.uebergaenge;
-  const uebergaenge = { ...KETTE_UEBERGAENGE_DEFAULTS };
+  const uebergaenge = { ...KETTE_UEBERGAENGE_DEFAULTS, ...vorgaben };
   if (block === undefined) return uebergaenge;
   if (block === null || typeof block !== "object" || Array.isArray(block)) throw new Error(t("uebergaengeKeinObjekt"));
   for (const [feld, wert] of Object.entries(block)) {

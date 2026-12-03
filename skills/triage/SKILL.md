@@ -173,11 +173,15 @@ git add design/ideas/<N>/<datei>
 git commit -m "Vorlage zu Idee #N abgelegt (Issue #N)"
 ```
 
+**Pro.** Erscheint nach dem Commit die Zeile mit „Kartenpruefung aus einer Sandbox gestartet“, führt die Sitzung den dort genannten Befehl als eigenen Aufruf allein in der Zeile aus, wartet nicht und fährt fort; scheitert er, nennt sie die Meldung, ein zweites Nachholen gibt es nicht. Eine Sitzung des Runners erhält die Zeile nicht, dort startet der Runner die Prüfung.
+
 Die Reihenfolge ist fest: Dokument anlegen → Ergebnis-Zeile → `--finish` → Commit der Vorlage. Die Abschlussmeldung nennt das Ergebnis und den nächsten Schritt des Zielskills.
 
 ### 10. Bahn 1
 
 Bahn 1 setzt der Skill selbst um, nach Regel `R-lane-1`: die Änderung, ein grüner `node .claude/kit/checks.mjs run` auf dem zu committenden Stand, ein Commit, dessen Nachricht `Issue #N` der Idee nennt. Danach schreibt er `Ergebnis: Commit <sha>` in den geklärten Stand und ruft `--finish` wie in Schritt 9. In der Idee stehen damit der geklärte Stand, die Entscheidung des Menschen und der Verweis auf die Änderung.
+
+**Pro.** Erscheint nach dem Commit die Zeile mit „Kartenpruefung aus einer Sandbox gestartet“, führt die Sitzung den dort genannten Befehl als eigenen Aufruf allein in der Zeile aus, wartet nicht und fährt fort; scheitert er, nennt sie die Meldung, ein zweites Nachholen gibt es nicht. Eine Sitzung des Runners erhält die Zeile nicht, dort startet der Runner die Prüfung.
 
 Die Idee schließt der Mensch. Der Skill nennt dem Menschen den Zug `node .claude/kit/board.mjs issue move <N> done` und führt ihn nicht selbst aus — Done setzt nur der Mensch.
 

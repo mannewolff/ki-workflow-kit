@@ -64,8 +64,9 @@ const NACHTLAUF_DENKTIEFE_MAX = 20;
 
 // Der Reparaturlauf des Kreislaufs der Pruefung je Karte meldet sich wie eine Umsetzung, kein neuer
 // Wert im Vertrag (Issue #2153, Plan #2145, V3).
-// Der Prueflauf meldet als REVIEW (Plan #2481, E3).
-const NACHTLAUF_MODUS = { implementierung: "IMPLEMENTATION", kette: "CHAIN", reparatur: "IMPLEMENTATION", pruefung: "REVIEW" };
+// Der Prueflauf meldet als REVIEW (Plan #2481, E3). Der Veroeffentlichungslauf meldet wie der
+// Reparaturlauf als Umsetzung, ohne neuen Wert im Vertrag (Issue #2702, Plan #2642, E14, V1).
+const NACHTLAUF_MODUS = { implementierung: "IMPLEMENTATION", kette: "CHAIN", reparatur: "IMPLEMENTATION", pruefung: "REVIEW", veroeffentlichung: "IMPLEMENTATION" };
 
 // Die Art des Laufs im Vertrag (mannewolff/kanban-kit#1012). Der Endpunkt faellt ohne das
 // Feld auf `NIGHT` zurueck; ausgeschrieben steht es trotzdem hier, damit ein automatischer Lauf nicht
@@ -373,7 +374,10 @@ export function nachtlaufMeldung(stand, jetzt = new Date(), { pro = false } = {}
   const mode = NACHTLAUF_MODUS[stand?.art];
   if (!mode) throw new BoardError(t("keineSchnittstelle", { art: stand?.art, erwartet: Object.keys(NACHTLAUF_MODUS).join(" | ") }));
   const laeuft = stand.abschluss === null || stand.abschluss === undefined;
-  const gleichzeitig = Number.isInteger(stand.concurrentPackages) && stand.concurrentPackages > 1;
+  const mehrerePlaetze = Number.isInteger(stand.concurrentPackages) && stand.concurrentPackages > 1;
+  // Die drei Angaben je Paket gehen mit, wenn der Lauf getrennt umsetzte — in Pro auch mit einem
+  // Platz (Issue #2555, #2506 Kriterium 6) — oder mehr als einen Platz hatte.
+  const gleichzeitig = stand.getrennt === true || mehrerePlaetze;
   const items = (Array.isArray(stand.einheiten) ? stand.einheiten : [])
     .filter((e) => /^\d+$/.test(String(e?.id)))
     // Vor dem Kappen auf NACHTLAUF_EINHEITEN_MAX, damit eine laufende Einheit den Platz
@@ -397,8 +401,8 @@ export function nachtlaufMeldung(stand, jetzt = new Date(), { pro = false } = {}
         // Nur, wo der Stand Stufen fuehrt (Issue #808) — ein Implementierungs-Paket
         // meldet das Feld gar nicht erst, wie noWorkReason am Lauf-Kopf.
         ...(stages !== null ? { stages } : {}),
-        // Nur aus einem Lauf mit `concurrentPackages > 1` (Issue #1792, Plan #1404, E16, V1):
-        // Mit der Vorgabe bleibt die Meldung byte-gleich.
+        // Nur aus einem getrennten Lauf oder einem mit `concurrentPackages > 1` (Issue #1792,
+        // Plan #1404, E16, V1; Issue #2555): Sonst bleibt die Meldung byte-gleich.
         ...(gleichzeitig ? nachtlaufGleichzeitig(e) : {}),
         // Nur, wo die Einheit Vorgaenge fuehrt (Issue #2484, V1) — kein Rueckfall bei 400 (E15).
         ...(attempts !== null ? { attempts } : {}),
@@ -444,8 +448,8 @@ export function nachtlaufMeldung(stand, jetzt = new Date(), { pro = false } = {}
     ...(releasePreparation !== null ? { releasePreparation } : {}),
     // Fehlt sie, stammt die Meldung von einem Kit vor Issue #2484.
     ...(kitVersion !== null ? { kitVersion } : {}),
-    // Die Zahl der Plaetze unter derselben Bedingung wie die drei Angaben je Paket (E2).
-    ...(gleichzeitig ? { slotCount: stand.concurrentPackages } : {}),
+    // Die Zahl der Plaetze nur bei mehr als einem Platz (E2; Plan #2546, E14).
+    ...(mehrerePlaetze ? { slotCount: stand.concurrentPackages } : {}),
   };
 }
 

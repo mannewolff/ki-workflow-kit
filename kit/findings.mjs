@@ -97,7 +97,7 @@ const { normalisiereConfig = (roh) => ({ config: roh, hinweise: [] }) } =
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.3.0";
+const KIT_VERSION = "6.4.0";
 
 // Blob-Hash und Ort der Pruef-Zusammenfassung kommen aus checks.mjs und werden NICHT
 // nachgebaut (Issue #802, Plan #797 E13): Zwei Implementierungen derselben Frage
@@ -282,7 +282,7 @@ const BUCHEN_STUFEN = ["fachlich", "plan", "issue", "code"];
 
 // Vorgabe des Config-Blocks `befunde.schwelle` (Issue #800): Ab so vielen Vorkommen
 // einer Art oberhalb ihres Nullpunkts meldet `buchen` die Schwelle als erreicht.
-const SCHWELLE_VORGABE = 3;
+export const SCHWELLE_VORGABE = 3;
 
 // Je fehlender Angabe der Schluessel ihrer Meldung in `TEXTE`.
 const ANGABEN = {

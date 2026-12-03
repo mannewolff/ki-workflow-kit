@@ -125,12 +125,23 @@ Two measurement limits belong to the picture: the post-check of the runner runs 
 
 ---
 
+## Finding density of the code analysis
+<!-- de: deca727e2105 -->
+
+<!-- rule: R-finding-density -->
+
+**Pro.** **Finding density of the code analysis.** The rule applies in Pro with the check per card in the build service (`pushCheck.location` `buildService`); in Community and in Pro without a build service nothing changes. With every verdict of the code analysis, green or red, the measuring step "Measure code analysis findings" (in German „Funde der Codeanalyse messen“) runs: it writes the findings of the new code in the fixed form from rule `R-card-code-analysis` (`Finding:`, `Findings incomplete:`) and the line `Changed lines: <n>` (in German `Geänderte Zeilen: <n>`) — counted only in files the code analysis assesses, without tests — and ends green; with GitLab it is a job of its own with this name. Findings of the types `BUG`, `VULNERABILITY` and `CODE_SMELL` count; `SECURITY_HOTSPOT` does not count. A verdict is incomplete with `Findings incomplete:`, with a finding without a type or without the line `Changed lines:`. Each machine keeps its verdicts since the last publication in `.claude/befunddichte.json`; for a card its first verdict about it applies. `worktree.mjs attempt` completes the measurement on the outcome `pushed`, exactly one per publication, and sends it as raw numbers to the configured Toolbox tracker; a failed send stays in the queue and is repeated on the next pass. A measurement does not count and then names its reason: `no-measurement` (the verdict carries no measuring lines), `missing-before` (no verdict before the first fix), `missing-final` (no verdict about the published state), `cards-removed` (cards taken out before publishing), `incomplete` (a verdict is incomplete), `not-attributable` (the findings cannot be attributed to the cards). The measurement is information: it halts nothing and releases nothing.
+
+---
+
 ## Config (.claude/workflow.config.json)
-<!-- de: 0ce9fc527dca -->
+<!-- de: 3b117e3c4de2 -->
 
 <!-- rule: R-config -->
 
 The file is the only project-local place the skills read from. Fields: `codeHost` (github | gitlab | local) and `issueTracker` (github | gitlab | local | toolbox); `buildChecks` with optional `checkAreas` for area-related checks, optional stage `stage`, optional quality measurement `quality` and optional `notAtCompletion` for checks the completion of a single work package does not have to carry; `mutationCommand` (or empty); `strictness` (`light` | `normal` | `strict`, default `normal`) with `strictnessOverrides` and `mutationQuality`, see "Strictness (strictness)"; `mainBranch` and `productionBranch`; `reviewScope` (`diff` or `all`) and exactly one of `reviewCommand` (foreign CLI) or `reviewModel`; `triggers` for GO, push and merge, plus `triggers.hotfix` (default `hotfix production`) and `triggers.rollback` (default `rollback production`); `local.issuesDir`; **Pro:** `hotfixMinutes` (target of the hotfix in minutes, default 20), `runsInstance` (`false` for a project without a live instance, then the rollback-point halt and rollback are dropped; default `true`) and per `buildChecks` entry `deferOnHotfix` (the check runs only after delivery on a hotfix; default `false`); optionally `issueReview` with `reviewers`, `pairs` and `reviewStages`. Personal deviations belong in `.claude/workflow.config.local.json`. An example per stack and the field description stand in the kit documentation, section "The config file". A file that still carries the German field names keeps working; the kit writes only the English ones.
+
+**What a setting is.** A setting exists only where a project decides something. There are two kinds: "Needed at setup" — what the kit cannot guess and every project states itself — and "Default suffices" — the kit ships a fitting default, a project changes it when it has a reason. Not a setting are fixed defaults (time limits and retries, thresholds of the evaluations, labels on the board, typed phrases), values the kit derives from another setting, and values the kit manages itself. A fixed value always applies with its default value and cannot be set; if it stands in the file, the kit drops it on load. Which kind a setting has is decided solely by the catalogue `kit/board/config-arten.mjs`, one entry per setting; a new setting gets its kind there before a reader uses it. The update removes set fixed entries from the file and reports per entry the name, the previous value and the value that applies from now on.
 
 ---
 

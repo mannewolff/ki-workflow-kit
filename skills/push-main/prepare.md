@@ -32,8 +32,8 @@ gehört zu Community: In Pro gibt es keine Vorbereitung, an ihre Stelle tritt di
   Schritt 5 der Nachweislauf der Paketstufe aus dem Abschnitt „Weg über den Build-Dienst"
   (`checks.mjs run --in <pfad> --since HEAD --finish --retry`), danach der Commit (E17). Der volle Lauf im Build-Dienst
   bleibt offen; ihn fährt der nächste `push main` in Schritt 7 über den Prüfzweig. Ein Wackler hält hier nicht an und wird
-  nicht erfragt: `record-preparation` macht aus ihm selbst einen offenen Punkt
-  `Gewackelt: <cmd> — Entscheidung beim push main` (Plan #1395, E14).
+  nicht erfragt: Er wird ein Eintrag der Sammelmeldung wie in `red-run.md`, Schritt 3 des
+  Absatzes zum Wackler (Plan #2858, E9).
   Danach die Sicherheitsprüfung wie in Schritt 5, mit Karten wie dort, aber ohne Frage:
   `kritisch` und `ausfall` halten hier nicht an und werden nicht erfragt, sie gehen als
   `--security` ins Festhalten. Ein solcher Stand wird beim nächsten `push main` nicht übernommen, und

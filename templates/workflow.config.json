@@ -22,12 +22,7 @@
   "productionBranch": "production",
   "pushCheck": "local",
   "reviewScope": "diff",
-  "reviewModel": "claude-opus-5",
-  "triggers": {
-    "go": "GO",
-    "push": "push main",
-    "merge": "merge production"
-  },
+  "reviewModel": "claude-opus-5-5",
   "local": {
     "issuesDir": "issues"
   },
@@ -43,27 +38,16 @@
   },
   "night": {
     "chain": {
-      "label": "kit:night",
-      "variantBLabel": "kit:carry-through",
       "planMin": 20,
       "packagesMin": 15,
       "reviewMin": 15,
       "coverageMin": 10,
       "implementationMin": 120,
       "costUsd": 50,
-      "costUsdB": 150,
-      "correctionRounds": 2
-    },
-    "goalImplementationMin": 10,
-    "stuckAfter": 3,
-    "models": [
-      "claude-opus-5",
-      "claude-sonnet-5"
-    ]
+      "costUsdB": 150
+    }
   },
   "checkRun": {
-    "label": "kit:check",
-    "checkMin": 25,
     "costUsd": 25
   },
   "pacer": {
@@ -115,24 +99,13 @@
   },
   "reviewStages": {
     "requirement": {
-      "reviewer": 2,
-      "roles": [
-        "form-beobachtbarkeit",
-        "abgrenzung"
-      ]
+      "reviewer": 2
     },
     "plan": {
-      "reviewer": 2,
-      "roles": [
-        "architektur-bestand",
-        "schnitt-abhaengigkeiten"
-      ]
+      "reviewer": 2
     },
     "issue": {
-      "reviewer": 1,
-      "roles": [
-        "pruefbarkeit"
-      ]
+      "reviewer": 1
     }
   }
 }

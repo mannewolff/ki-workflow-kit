@@ -79,7 +79,7 @@ const EINZELHEITEN_NAMEN = new Set(Object.values(MARKER.einzelheiten).map((n) =>
 const istTrennzeile = (zeile) => EINZELHEITEN_NAMEN.has(zeile.trim().replace(/^###\s+/, "").replace(/:$/, "").toLowerCase());
 
 /** Die nichtleeren Zeilen des Teils fuer den PO, ohne Kopf: alles vor der Trennzeile. */
-function obereZeilen(meldung) {
+export function obereZeilen(meldung) {
   const zeilen = String(meldung ?? "").split(/\r\n|\r|\n/);
   const ende = zeilen.findIndex(istTrennzeile);
   const oben = zeilen.slice(0, ende === -1 ? zeilen.length : ende).map((z) => z.trim()).filter(Boolean);
@@ -204,4 +204,20 @@ export function haltFormFehler(daten, sprache = prozessSprache()) {
     ...(fragen.length === 0 ? [text(TEXTE, "haltFormKeineFrage")] : []),
     ...fragen.flatMap((f, i) => frageFehler(f, i + 1, sprache)),
   ];
+}
+
+// Der Name des eingestellten Pruefers `reviewCommand`, wie ihn der Code-Review-Lauf fuehrt.
+export const BEFEHL_PRUEFER = "reviewCommand";
+
+/**
+ * Der Pruefer, wie er in einem Text am Board steht (Issue #2853): eine Modellkennung oder ein
+ * Pruefername, nie ein Aufruf. Ein Aufruf aus `reviewCommand` kann einen Zugangsschluessel als
+ * Argument tragen, und den Kommentar liest ein groesserer Kreis als die persoenliche
+ * Konfiguration. Ein Wert mit Leerraum oder `=` ist ein Aufruf (aeltere Eintraege der Ablage
+ * trugen ihn so) und erscheint als `reviewCommand`; ohne Wert `null`.
+ */
+export function prueferFuerBoard(pruefer) {
+  if (typeof pruefer !== "string" || pruefer.trim() === "") return null;
+  const wert = pruefer.trim();
+  return /[\s=]/.test(wert) ? BEFEHL_PRUEFER : wert;
 }
