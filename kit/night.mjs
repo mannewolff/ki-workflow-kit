@@ -42,11 +42,21 @@
  *                      in einem Worktree auf origin/<mainBranch> zusammen, legt mit
  *                      release.commands den Release-Commit oben auf; laeuft schon eine Pruefung,
  *                      vermerkt der Start nur den Nachlauf. In Community wirkungslos
- *   --again            nur mit --card-check: prueft den juengsten Stand auch ohne neuen Commit
+ *   --again            nur mit --card-check: prueft den juengsten Stand auch ohne neuen Commit;
+ *                      bei unveraendertem Stand behaelt der Lauf im Build-Dienst die gruenen
+ *                      Ergebnisse (Issue #3065)
+ *   --full             nur mit --card-check --again: verlangt den vollen Prueflauf ueber die Zeile
+ *                      `Voller Prüflauf: verlangt` im Commit des Durchgangs (Issue #3065)
  *   --from-hook        nur mit --card-check, der Start aus den Git-Hooks: prueft nur, wenn seit dem
- *                      zuletzt geprueften Stand ein Commit eine Karte fertig gemacht hat (Issue #2509)
+ *                      zuletzt geprueften Stand ein Commit eine Karte fertig gemacht hat (Issue #2509);
+ *                      in Pro mit Build-Dienst uebertraegt er dann statt zu pruefen (Issue #3244)
  *   --abort            nur mit --card-check: bricht die laufende Pruefung je Karte im Vordergrund ab,
  *                      samt ihrer Teile und des Laufs im Build-Dienst; nur der Mensch (Issue #2517)
+ *   --card-transfer    nur die Uebertragung ohne Pruefung (Pro mit Build-Dienst, Issue #3242): hinter
+ *                      der Sperre der Pruefung je Karte der zusammengefuehrte Stand ohne Release-Commit
+ *                      auf transfer/<pushCheck.branch>-<rechner>, nur wenn kein Workflow darauf
+ *                      anspringt; nie auf den Pruefzweig. Laeuft schon eine Pruefung oder
+ *                      Uebertragung, endet der Start ohne Push. Mit --detach losgeloest
  *   --pacer            ein Durchgang des Taktgebers (Pro, Issue #2440): waehlt hoechstens eine
  *                      Anforderung und startet fuer sie losgeloest --check oder --chain mit
  *                      --card <N>; nur auf dem Rechner aus pacer.machine und mit pacer.enabled.
@@ -218,7 +228,7 @@ import { homedir } from "node:os";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.4.0";
+const KIT_VERSION = "6.5.0";
 
 // ============================================================
 // Texte an den Menschen (Issue #1484, Plan #1420 E13/E14)
@@ -287,12 +297,23 @@ Flags:
                      commit on top; if a check is already running, the start only
                      notes a follow-up. No effect in Community. Combinable with --detach
   --again            with --card-check only: checks the latest state even without a
-                     new commit
+                     new commit; with an unchanged state the run in the build service
+                     keeps the green results
+  --full             with --card-check --again only: requests the full check run via
+                     the line 'Voller Prüflauf: verlangt' in the commit of the pass
   --from-hook        with --card-check only, the start from the git hooks: checks only
-                     if a commit has finished a card since the last checked state
+                     if a commit has finished a card since the last checked state; in
+                     Pro with build service it transfers instead of checking
   --abort            with --card-check only: cancels the running card check in the
                      foreground, with all its parts and the run in the build service;
                      for humans only, never the runner or the pacer
+  --card-transfer    only the transfer without a check (Pro with build service): behind
+                     the lock of the card check, merges like --card-check, without a
+                     release commit, and pushes the result to
+                     transfer/<pushCheck.branch>-<computer> — only if no workflow runs
+                     on that branch, never to the check branch. If a check or transfer
+                     is already running, the start ends without a push. Combinable
+                     with --detach
   --pacer            one pass of the pacer (Pro): picks at most one requirement and
                      starts --check or --chain with --card <N> for it, detached; only on
                      the computer named in pacer.machine and with pacer.enabled. In
@@ -568,10 +589,28 @@ export const TEXTE = Object.freeze({
   }),
 });
 
+// Jeder Teil, den der Einstieg beim Laden holt, geht durch teilVollstaendig (Issue #3125): Unter
+// Node 26.14.0 liefert import() den Namensraum eines Teils, der gerade selbst asynchron auswertet,
+// zu frueh, und der erste unbelegte Export wirft. Abgefangen wie das Register darunter: Fehlt der
+// Helfer neben einer einzeln kopierten Datei, reicht der Ersatz den Import unveraendert durch.
+let teilVollstaendig;
+try {
+  ({ teilVollstaendig } = await import("./night/teil-laden.mjs"));
+} catch {
+  teilVollstaendig = async (laden, optionen = {}) => {
+    try {
+      return await laden;
+    } catch (fehler) {
+      if (!Object.hasOwn(optionen, "ersatz")) throw fehler;
+      return optionen.ersatz;
+    }
+  };
+}
+
 // Der Texthelfer aus dem Register, mit literalem Pfad und abgefangen: --help antwortet auch
 // als einzeln kopierte Datei (Issue #170). Fehlt das Register, spricht der Einstieg deutsch
 // wie vor Plan #1420 — ohne board/ daneben arbeitet der Runner ohnehin nicht.
-const namen = await import("./board/namen.mjs").catch(() => null);
+const namen = await teilVollstaendig(import("./board/namen.mjs"), { ersatz: null });
 
 function t(schluessel, werte = {}) {
   if (namen) return namen.text(TEXTE, schluessel, werte);
@@ -597,7 +636,7 @@ if (runAsCli) auskunftOhneTeile(process.argv.slice(2));
 export const { loeseModusDefaults, schrittProtokollPfad, ERSATZ_GRUND, ANKER_FEHLT, OHNE_ARBEIT_UNBEKANNT,
   grundOhneArbeit, sicherheitsnetzGrund, einheitAnlegen, laufStempelReservieren, boardFehlertext, boardUmgebung,
   gitResteAusnahmen, gitRestePathspec, salvageSauberkeitsKommando, UMSETZUNG_LOCK,
-  KIT_STAND_MARKIERUNG, vergleicheText } = await import("./night/grundlagen.mjs");
+  KIT_STAND_MARKIERUNG, vergleicheText } = await teilVollstaendig(import("./night/grundlagen.mjs"));
 // Was die uebrigen Abschnitte des Einstiegs aus den Grundlagen brauchen; exportiert war es nie
 // und bleibt es nicht.
 const { ZUSTAND, grundlagenAnbinden, NACHBAR_DIR, NACHBAR_BOARD, NACHBAR_CHECKS, NACHBAR_AUFWAND,
@@ -605,24 +644,24 @@ const { ZUSTAND, grundlagenAnbinden, NACHBAR_DIR, NACHBAR_BOARD, NACHBAR_CHECKS,
   parseArgs, nachtWerteAufloesen, log, fail, merkeHartenStopp, hefteStoppGrundAnLauf,
   resteText, vermerkeOhneArbeit, laufMelden, ersteZeile, schreibeErgebnisstand,
   BOARD_MAX_BUFFER, board, boardRoh, gitReste, gitClean,
-  ladeConfigMitOverrides, laufArt, pacerFeld, KIT_MODELLE } = await import("./night/grundlagen.mjs");
+  ladeConfigMitOverrides, laufConfigQuelle, ladeLaufConfig, laufArt, pacerFeld, KIT_MODELLE } = await teilVollstaendig(import("./night/grundlagen.mjs"));
 // Der Node-Pfad der Kindprozesse, mit Ausweichen auf node aus dem PATH (Issue #2818).
-const { nodeBinaer } = await import("./night/node-pfad.mjs");
+const { nodeBinaer } = await teilVollstaendig(import("./night/node-pfad.mjs"));
 export const { nightStandLaden, STAND_VORGABEN, journalLesen, laufendeKarten, standSetzen, abgeben, staendeNachtragen,
   hatSitzungsereignis, verwaisteLaeufeAbschliessen, waechterStartOptionen, laufIdLebt, VORFLUG_ENGPASS_MUSTER,
-  VORFLUG_ENGPASS_WARTEZEIT_MS } = await import("./night/laufstand.mjs");
+  VORFLUG_ENGPASS_WARTEZEIT_MS } = await teilVollstaendig(import("./night/laufstand.mjs"));
 const { anhaltenLaeuft, nightStandPruefen, pulsSchreiben, laufstandStarten, laufAbbrechen, abbruchHandlerSetzen,
   zweiterVersuch, vermerkAnDieKarte, laufAnhalten, waechterLaufen, waechterStarten,
-  waechterBeenden, RECHNER, kitFassungPruefen } = await import("./night/laufstand.mjs");
+  waechterBeenden, RECHNER, kitFassungPruefen } = await teilVollstaendig(import("./night/laufstand.mjs"));
 export const { umsetzungLockNehmen, UMSETZUNG_WARTEN_MS, aufUmsetzungWarten, RUNNER_SPERREN, nachziehenPruefen,
   worktreeAnlegen, worktreeEntfernen, befundeZurueck, worktreesAufraeumen, kitStandErmitteln, kitStandBereitstellen,
   kitStandEinsetzen, kitStandFreigeben, istStandKind, kitStandZeile, vorbereitungFesthalten,
-  vorbereitungPruefen } = await import("./night/kitstand.mjs");
-const { KIT_STAND_BAEUME, kitStaendeAufraeumen, kitStandMelden, kitStandFeld,
-  kitStandSchritt, losgeloestStarten, kartenpruefungAktiv, taktgeberStarten } = await import("./night/kitstand.mjs");
+  vorbereitungPruefen } = await teilVollstaendig(import("./night/kitstand.mjs"));
+const { KIT_STAND_BAEUME, kitStaendeAufraeumen, kitStandMelden, kitStandFeld, standConfigQuelleSetzen, einstellungenPruefen,
+  kitStandSchritt, losgeloestStarten, kartenpruefungAktiv, taktgeberStarten } = await teilVollstaendig(import("./night/kitstand.mjs"));
 export const { parseDeps, wartetAufPush, kreiseAb, abhaengigkeitsBefund, abhaengigkeitsBlock,
-  abhaengigkeitsZeilen } = await import("./night/abhaengigkeiten.mjs");
-const { satisfiedIds } = await import("./night/abhaengigkeiten.mjs");
+  abhaengigkeitsZeilen } = await teilVollstaendig(import("./night/abhaengigkeiten.mjs"));
+const { satisfiedIds } = await teilVollstaendig(import("./night/abhaengigkeiten.mjs"));
 export const { leseStromereignis, werkzeugZeitBeobachter, UEBERNAHME_MARKE, prueflaufBeobachter, fortschrittBeobachter,
   TOOL_RESULTS_PFAD, auskunftArt, auskunftBeobachter, umsetzungsStart, leseKennzahlen, kennzahlenAddieren, verbrauchLeer,
   verbrauchAddieren, verbrauchOhneEinheit, zeitenBauen, zeitenAddieren, prueflaeufeAddieren, kostenAddieren,
@@ -632,34 +671,36 @@ export const { leseStromereignis, werkzeugZeitBeobachter, UEBERNAHME_MARKE, prue
   runSession, lesePruefung, gueteAuswerten, fehlermerkmal, salvagePrompt, laufModell, KETTE_BUDGET_DEFAULTS,
   ladeKetteBudget, ladeUmsetzungKostenbudget, UMSETZUNG_KOSTEN_VORGABE_USD, KETTE_UEBERGAENGE_DEFAULTS, ladeKetteUebergaenge, ketteBudgetDefaults, PRUEFLAUF_BUDGET_DEFAULTS,
   ladePruefLaufBudget, pruefLaufBudgetDefaults, varianteVon, trackerProbeId, vorflugPrompt, parseVorflugBefund,
-  normalisiereVorflug, neueKommentare, kennzeichenName } = await import("./night/session.mjs");
+  normalisiereVorflug, neueKommentare, kennzeichenName } = await teilVollstaendig(import("./night/session.mjs"));
 const { STUFEN_ORDNUNG, paketstufenChecks, VORFLUG_MODEL,
-  reviewerVorflug } = await import("./night/session.mjs");
+  reviewerVorflug } = await teilVollstaendig(import("./night/session.mjs"));
 export const { PLAN_REVIEW_ZEILE, planReviewWert, hatPlanReviewMarker, FACHPLAN_REVIEW_ZEILE, fachplanReviewWert,
   hatFachplanReviewMarker, prueflaufZeilen, BERICHT_ANKER, BERICHT_SCHLUSS, kommentareVon, einarbeitungVon,
-  berichtBauen, berichtSchreiben, berichteNachtragen, ketteEinheiten } = await import("./night/bericht.mjs");
-const { pruefBericht, zielUmsetzungMin } = await import("./night/bericht.mjs");
+  berichtBauen, berichtSchreiben, berichteNachtragen, ketteEinheiten } = await teilVollstaendig(import("./night/bericht.mjs"));
+const { pruefBericht, zielUmsetzungMin } = await teilVollstaendig(import("./night/bericht.mjs"));
 export const { REVIEW_MARKER_ZEILE, hasReviewMarker, reviewFreigabe, KLAEREN_LABEL, hatKlaerenLabel,
   GESCHUETZT_LABEL, GESCHUETZT_ANKER, GESCHUETZT_ABGEWIESEN, hatGeschuetztLabel, GESCHUETZT_LABEL_GATE_TEXT,
   HALT_FOLGESATZ, pruefeIssueGates, geschuetztGate, wartendeSession, WARTEND_ANKER, wartendVermerk, ZEITLIMIT_ANKER,
   zeitlimitVermerk, rundenGrund, abgewieseneSchreibpfade, istHalt,
-  laufeImplementierung } = await import("./night/wartend.mjs");
+  laufeImplementierung } = await teilVollstaendig(import("./night/wartend.mjs"));
 const { wartendAnbinden, GATE_ABLEHNUNG, hauptWurzel, gleichzeitigOhnePro, getrenntVerfuegbar,
-  warnWennLabelNirgendsVorkommt, sammelmeldungAmLaufende, laufMeldung, ausfallFristSetzen } = await import("./night/wartend.mjs");
-const { lockPid, prozessLaeuft } = await import("./board/arbeitskopie.mjs");
+  warnWennLabelNirgendsVorkommt, sammelmeldungAmLaufende, laufMeldung, ausfallFristSetzen } = await teilVollstaendig(import("./night/wartend.mjs"));
+const { lockPid, prozessLaeuft } = await teilVollstaendig(import("./board/arbeitskopie.mjs"));
 export const { wurzelBelegt, REVIEW_FERTIG_LABEL, hatReviewFertigLabel, UNGEPRUEFT_PRAEFIX, pruefungFehltGrund,
   KETTE_UNGEPRUEFT_ANKER, stoppFragenGrund, offeneFragenGrund, HERKUNFT_FELD, stammtAusErzeugung, fachlicheQuelleVon,
   KETTE_ZUSATZ, ABDECKUNG_ZUSATZ, KETTE_HALT_ANKER, UMSETZUNG_AUSGELASSEN_PRAEFIX, ISSUES_HALT_KOPF, ABDECKUNG_PROMPT,
   abdeckungPrompt, planAusschluss, waehleKettenKandidaten, korrekturPrompt, TESTHINWEIS_ANKER, REVIEW_REST_ANKER,
   pushVermerk, umsetzungHaltGrund, UEBERHOLT_UNBESTAETIGT_GRUND, paketUmgesetzt, ergebnisVorhanden,
-  BESTAETIGUNGSFRIST_MS, beanspruchtGrund, beanspruchen, laufeKette } = await import("./night/kette.mjs");
+  BESTAETIGUNGSFRIST_MS, beanspruchtGrund, beanspruchen, laufeKette } = await teilVollstaendig(import("./night/kette.mjs"));
 const { ketteAnbinden, ketteBudgetSetzen, ketteBudgetStand, laufeReparatur, laufeVorbereitungAllein, reparaturSchleife,
-  vorbereitungLaufen } = await import("./night/kette.mjs");
+  vorbereitungLaufen } = await teilVollstaendig(import("./night/kette.mjs"));
 export const { pruefLaufAusschluss, waehlePruefLaufKandidaten, pruefLaufFassung, pruefLaufStand,
   PRUEFLAUF_BEFUNDE_ANKER, PRUEFLAUF_EINARBEITUNG_ANKER, PRUEFLAUF_PLAN_BEFUNDE_ANKER, pruefLaufErgebnis,
-  PRUEFLAUF_REST_ANKER, pruefLaufRestVermerken, laufePrueflauf } = await import("./night/tag.mjs");
-const { tagAnbinden, pruefLaufBudgetSetzen, pruefLaufBudgetStand } = await import("./night/tag.mjs");
-export const { protokollFrist, protokolleAufraeumen, aufraeumZeilen } = await import("./night/aufraeumen.mjs");
+  PRUEFLAUF_REST_ANKER, pruefLaufRestVermerken, laufePrueflauf } = await teilVollstaendig(import("./night/tag.mjs"));
+const { tagAnbinden, pruefLaufBudgetSetzen, pruefLaufBudgetStand } = await teilVollstaendig(import("./night/tag.mjs"));
+export const { protokollFrist, protokolleAufraeumen, aufraeumZeilen } = await teilVollstaendig(import("./night/aufraeumen.mjs"));
+// Der Abgleich der Hauptversion von Node mit dem Build-Dienst (Issue #3137, Plan #3123, E12).
+const { nodeAbgleich, vorflugBefund: nodeVorflugBefund } = await teilVollstaendig(import("./checks/pruefmaschine.mjs"));
 
 /**
  * Die Fence-Regel wird geteilt, nicht kopiert (Issue #308): board.mjs fuehrt sie als
@@ -684,11 +725,13 @@ export const { protokollFrist, protokolleAufraeumen, aufraeumZeilen } = await im
  * der Runner holt sie von dort und nicht aus dem Einstieg. Der Pfad ist nicht literal,
  * deshalb nennen die Gruppen des Runners den Bereich board-dokumente von Hand (E3).
  */
-const { fenceLauf } = await import(pathToFileURL(join(NACHBAR_DIR, "board", "dokumente.mjs")).href).catch(() => ({
-  fenceLauf: () => {
-    throw new Error(t("dokumenteFehlt"));
+const { fenceLauf } = await teilVollstaendig(import(pathToFileURL(join(NACHBAR_DIR, "board", "dokumente.mjs")).href), {
+  ersatz: {
+    fenceLauf: () => {
+      throw new Error(t("dokumenteFehlt"));
+    },
   },
-}));
+});
 
 // Die Praefix-Erkennung kommt seit Issue #464 aus demselben Modul, statt hier ein
 // zweites Mal als Regex zu stehen. Ihr Fallback WIRFT wie der obige und liefert
@@ -724,7 +767,7 @@ const {
   geschuetztKommentar,
   geschuetztFreigabe,
 } = existsSync(NACHBAR_BOARD)
-  ? await import(pathToFileURL(NACHBAR_BOARD).href)
+  ? await teilVollstaendig(import(pathToFileURL(NACHBAR_BOARD).href))
   : {
       istFachlich: praefixFallback("[Requirement]"),
       istPlan: praefixFallback("[Plan]"),
@@ -752,7 +795,7 @@ const zusammenfassungPfadFallback = (_root) => {
   throw new Error(t("checksFehlt", { pfad: NACHBAR_CHECKS }));
 };
 const { zusammenfassungPfad } = existsSync(NACHBAR_CHECKS)
-  ? await import(pathToFileURL(NACHBAR_CHECKS).href)
+  ? await teilVollstaendig(import(pathToFileURL(NACHBAR_CHECKS).href))
   : { zusammenfassungPfad: zusammenfassungPfadFallback };
 
 // Die Form des Befundblocks kommt aus effort.mjs und wird NICHT nachgebaut (Issue #752):
@@ -768,7 +811,7 @@ const befundTextFallback = () => {
   throw new Error(t("nachbarFehlt", { datei: "effort.mjs", pfad: NACHBAR_AUFWAND }));
 };
 const { befundText } = existsSync(NACHBAR_AUFWAND)
-  ? await import(pathToFileURL(NACHBAR_AUFWAND).href)
+  ? await teilVollstaendig(import(pathToFileURL(NACHBAR_AUFWAND).href))
   : { befundText: befundTextFallback };
 
 // Dieselbe Trennung fuer die Wirksamkeit (Issue #790): Die Textform kommt aus dem Modul,
@@ -779,7 +822,7 @@ const wirksamkeitBefundTextFallback = () => {
   throw new Error(t("nachbarFehlt", { datei: "effectiveness.mjs", pfad: NACHBAR_WIRKSAMKEIT }));
 };
 const { befundText: wirksamkeitBefundText } = existsSync(NACHBAR_WIRKSAMKEIT)
-  ? await import(pathToFileURL(NACHBAR_WIRKSAMKEIT).href)
+  ? await teilVollstaendig(import(pathToFileURL(NACHBAR_WIRKSAMKEIT).href))
   : { befundText: wirksamkeitBefundTextFallback };
 
 // Und dieselbe Trennung ein drittes Mal fuer die Befunde der Modell-Pruefungen (Issue
@@ -790,7 +833,7 @@ const befundeBefundTextFallback = () => {
   throw new Error(t("nachbarFehlt", { datei: "findings.mjs", pfad: NACHBAR_BEFUNDE }));
 };
 const { befundText: befundeBefundText } = existsSync(NACHBAR_BEFUNDE)
-  ? await import(pathToFileURL(NACHBAR_BEFUNDE).href)
+  ? await teilVollstaendig(import(pathToFileURL(NACHBAR_BEFUNDE).href))
   : { befundText: befundeBefundTextFallback };
 
 // Nur fuer Tests; der Runner nutzt die Bindungen direkt, nicht ueber dieses Objekt.
@@ -1305,6 +1348,27 @@ function settingsVorflug(args) {
 }
 
 /**
+ * Der Abgleich der Hauptversion von Node mit dem Build-Dienst (Issue #3137, Plan #3123, E12, E19,
+ * E20; Fachplan #3091, Kriterium 8): Nur mit eingeschaltetem `nodeAbgleich`; ausgeschaltet liest er
+ * keine Datei. Weicht die Hauptversion dieses Rechners von einer Pruefmaschine ab, beginnt der Lauf
+ * keine Karte: genau ein Eintrag der Sammelmeldung mit beiden Versionen, dann `fail(…, "zustand")`,
+ * das die Sammelmeldung schreibt — wie die abgelaufene Anmeldung (Regel `R-halt-groups`, Gruppe 6),
+ * weil Warten nichts aendert. Im Dry-Run nur eine Warnung. Ist die Version nicht zu ermitteln, steht
+ * das im Protokoll, und der Lauf beginnt trotzdem (PO-Antwort 9).
+ */
+function nodeAbgleichVorflug(args) {
+  const befund = nodeVorflugBefund(nodeAbgleich(ZUSTAND.config, { root: process.cwd() }));
+  for (const zeile of befund.zeilen) log(zeile);
+  if (befund.halt === null) return;
+  if (args.dryRun) {
+    log(`  ${t("warnung", { meldung: befund.halt })}`);
+    return;
+  }
+  laufMeldung(befund.meldung);
+  fail(befund.halt, "zustand");
+}
+
+/**
  * Je belegter Stufe eine Pruefung ohne Netz, ob sie startbar ist (Issue #712, Plan #707).
  *
  * Dieselbe `stufeStartbar` wie vor jedem Paket, hier nur einmal vor der ersten Kette —
@@ -1398,9 +1462,15 @@ function budgetsLaden(args) {
 
 export function vorbereiten(args) {
   if (!existsSync(BOARD_PATH)) fail(t("boardFehlt", { pfad: BOARD_PATH }));
-  const configPath = join(process.cwd(), ".claude", "workflow.config.json");
+  // Im Kind des Kit-Stands kommen die gemeinsamen Einstellungen aus dem Stand (Issue #2988, Plan #2669,
+  // A8); CONFIG_PATH bleibt die Datei der Hauptkopie.
+  const { haupt: configPath } = laufConfigQuelle();
   if (!existsSync(configPath)) fail(t("configFehlt"));
-  ZUSTAND.config = ladeConfigMitOverrides(configPath);
+  // Ohne passende Einstellungen haelt der Lauf an, bevor er etwas beginnt (Issue #2989, Plan #2669, A9):
+  // keine Datei im Stand, unlesbar oder eine Einstellung, die dieses Kit nicht kennt — in jedem Projekt.
+  const unpassend = einstellungenPruefen();
+  if (unpassend) fail(unpassend.text, "zustand");
+  ZUSTAND.config = ladeLaufConfig();
   ZUSTAND.CONFIG_PATH = configPath;
   const gleichzeitigAusArgument = args.concurrentPackages !== null;
   nachtWerteAufloesen(args, ZUSTAND.config);
@@ -1493,6 +1563,9 @@ export function vorbereiten(args) {
   // In jeder Betriebsart, nach dem Baum (Issue #618): Eine ungueltige settings-Datei
   // traefe jede Session, ob sie baut oder plant.
   settingsVorflug(args);
+  // Vor jeder Karte, in jeder Betriebsart (Issue #3137): Eine abweichende Hauptversion von Node
+  // haelt den Lauf an, bevor eine Karte beginnt.
+  nodeAbgleichVorflug(args);
   // Unbeaufsichtigt ohne Gate zu implementieren ist riskant; ein Lauf, der nichts baut, hebt die
   // Pflicht ueber `noChecksOk` auf (so machen es die Folgepakete fuer die Kette).
   //
@@ -1675,7 +1748,8 @@ export async function fuehreVorflug(args, kandidaten, dryRunHinweis, beiStopp = 
     // Erst die Kandidaten benachrichtigen (Issue #645): Ohne diesen Kommentar bliebe ein
     // Kennzeichen, dessen Kette nie begann, ohne Spur am Board.
     if (beiStopp) beiStopp(probleme.join(" | "));
-    fail(t("vorflugUnterbesetzt", { probleme: probleme.join(" | "), hinweis: dryRunHinweis }));
+    // Die Klasse des Abbruchs aus dem Vorflug (Issue #2973): Ein fehlendes claude ist `umgebung`.
+    fail(t("vorflugUnterbesetzt", { probleme: probleme.join(" | "), hinweis: dryRunHinweis }), vorflug.sessionStartbar ? undefined : vorflug.klasse);
   }
 }
 
@@ -1849,17 +1923,52 @@ async function laufeKartenpruefung(args) {
     process.stdout.write(`${t("kartenpruefungCommunity", { url: proSeite(namen?.prozessSprache() ?? "de") })}\n`);
     return 0;
   }
-  const configPath = join(process.cwd(), ".claude", "workflow.config.json");
-  if (!existsSync(configPath)) fail(t("configFehlt"));
-  const config = ladeConfigMitOverrides(configPath);
+  // Aus dem Kit-Stand gestartet, liest auch sie dessen gemeinsame Einstellungen (Issue #2988, A8).
+  if (!existsSync(laufConfigQuelle().haupt)) fail(t("configFehlt"));
+  // Ohne passende Einstellungen beginnt sie nicht und steht als nicht geprueft an den eigenen Karten,
+  // wenn das Board mit irgendeiner lesbaren Datei erreichbar ist (Issue #2989, Plan #2669, A9).
+  const unpassend = einstellungenPruefen();
+  if (unpassend) {
+    if (unpassend.config) await teil.einstellungenNichtPassend({ repoRoot: process.cwd(), config: unpassend.config, grund: unpassend.text });
+    fail(unpassend.text, "zustand");
+  }
+  const config = ladeLaufConfig();
   // Die Pruefung je Karte wartet auf einen ausgefallenen Dienst bis `checkRun.checkMin` (Issue #2889, E13).
   ausfallFristSetzen(args, config);
-  await teil.kartenpruefung({ repoRoot: process.cwd(), config, again: args.nochmal, ausHook: args.ausHook });
+  // Aus dem Hook in Pro mit Build-Dienst die Uebertragung statt der Pruefung (Issue #3244, Plan #3219, E2);
+  // von Hand und sonst die Pruefung je Karte wie bisher.
+  const start = await teil.startDerKartenpruefung({ repoRoot: process.cwd(), config, again: args.nochmal, voll: args.voll, ausHook: args.ausHook });
+  // Eine waehrend der Uebertragung angeforderte Pruefung je Karte faehrt dieser Prozess wie bei --card-transfer.
+  if (start.art === "uebertragung" && start.nachlauf) await teil.kartenpruefung({ repoRoot: process.cwd(), config });
   // Nach der Pruefung je Karte ist der Taktgeber an der Reihe (Issue #2442, A8). Ihre Sperre ueber
   // .claude/kartenpruefung.json haelt nur eine zweite Pruefung je Karte auf, den Taktgeber nach
   // Regel R-card-check nicht (Plan #2503, E10).
   taktgeberStarten(process.cwd());
   return 0;
+}
+
+/**
+ * `--card-transfer` (Issue #3242, Plan #3219, E2, E3, E17): die Uebertragung ohne Pruefung aus dem
+ * Pro-Teil `card-check`, mit denselben Einstellungen wie die Pruefung je Karte. Wurde waehrend der
+ * Uebertragung eine Pruefung je Karte angefordert, faehrt dieser Prozess sie danach. Ohne den
+ * Pro-Teil wirkungslos wie `--card-check`. Liefert den Exit-Code.
+ */
+async function laufeUebertragung() {
+  const pro = await import("./board/pro.mjs").catch(() => null);
+  const teil = pro ? await pro.proLaden("card-check") : null;
+  if (!teil) {
+    const { proSeite } = await import("./board/ausgabe.mjs");
+    process.stdout.write(`${t("kartenpruefungCommunity", { url: proSeite(namen?.prozessSprache() ?? "de") })}\n`);
+    return 0;
+  }
+  if (!existsSync(laufConfigQuelle().haupt)) fail(t("configFehlt"));
+  const unpassend = einstellungenPruefen();
+  if (unpassend) fail(unpassend.text, "zustand");
+  const config = ladeLaufConfig();
+  const ergebnis = await teil.uebertragung({ repoRoot: process.cwd(), config });
+  // Eine waehrend der Uebertragung angeforderte Pruefung je Karte faehrt dieser Prozess (ihr Nachlauf).
+  if (ergebnis.nachlauf) await teil.kartenpruefung({ repoRoot: process.cwd(), config });
+  return teil.uebertragungExit(ergebnis);
 }
 
 /**
@@ -1875,9 +1984,8 @@ async function laufeKartenpruefungAbbruch() {
     process.stdout.write(`${t("kartenpruefungCommunity", { url: proSeite(namen?.prozessSprache() ?? "de") })}\n`);
     return 0;
   }
-  const configPath = join(process.cwd(), ".claude", "workflow.config.json");
-  if (!existsSync(configPath)) fail(t("configFehlt"));
-  const ergebnis = await teil.kartenpruefungAbbrechen({ repoRoot: process.cwd(), config: ladeConfigMitOverrides(configPath) });
+  if (!existsSync(laufConfigQuelle().haupt)) fail(t("configFehlt"));
+  const ergebnis = await teil.kartenpruefungAbbrechen({ repoRoot: process.cwd(), config: ladeLaufConfig() });
   return ergebnis.ok ? 0 : 1;
 }
 
@@ -1895,11 +2003,33 @@ async function laufeVeroeffentlichung(args) {
 }
 
 /**
+ * Aus der Sandbox einer Sitzung ohne Runner nennt der Start aus dem Hook den naechsten Schritt
+ * selbst (Issue #3244, Plan #3219, E2): in Pro mit Build-Dienst die Uebertragung, sonst die Pruefung
+ * je Karte. Der Hook gibt die Zeile weiter und verweist auf sie. Ohne den Pro-Teil oder ohne lesbare
+ * Einstellungen bleibt es still; der losgeloeste Start meldet das selbst.
+ */
+async function hookSandboxHinweisAusgeben() {
+  if (process.env.SANDBOX_RUNTIME !== "1" || process.env.KIT_AGENT_MODEL) return;
+  const pro = await import("./board/pro.mjs").catch(() => null);
+  const teil = pro ? await pro.proLaden("card-check") : null;
+  if (typeof teil?.hookSandboxHinweis !== "function") return;
+  let config = null;
+  try {
+    config = ladeLaufConfig();
+  } catch {
+    // Ohne lesbare Einstellungen nennt der Hinweis die Pruefung je Karte wie bisher.
+  }
+  const zeile = teil.hookSandboxHinweis(config);
+  if (zeile) process.stderr.write(`${zeile}\n`);
+}
+
+/**
  * `--detach` (Issue #2139): startet denselben Aufruf losgeloest und liefert den Exit-Code. In Pro
  * setzt `--prepare` keine Markierung „laeuft“ (Issue #2155, Plan #2145, E14): Es gibt dort keine
  * Vorbereitung.
  */
 async function losloesen(args) {
+  if (args.kartenpruefung && args.ausHook) await hookSandboxHinweisAusgeben();
   const vorbereitung = args.vorbereiten && !(await kartenpruefungAktiv(process.cwd()));
   return losgeloestStarten(process.cwd(), process.argv.slice(2), { vorbereitung });
 }
@@ -1964,9 +2094,21 @@ async function sofortProgramm(args) {
   return null;
 }
 
+/**
+ * Pruefung je Karte oder Uebertragung (Issue #3242) aus dem Kit-Stand des lokalen Hauptzweigs:
+ * Gibt es einen, arbeitet ein Kind aus ihm, sonst dieser Prozess. Liefert den Exit-Code.
+ */
+async function laufeKartenpruefungImStand(args) {
+  const kartenKind = await kitStandSchritt(args, process.argv.slice(2));
+  if (kartenKind !== null) return kartenKind;
+  return args.uebertragung ? laufeUebertragung() : laufeKartenpruefung(args);
+}
+
 async function main() {
   // Der Waechter eines Laufs (Issue #1085) ist kein Lauf: keine Handler, kein Lauf-Kopf.
   if (process.argv[2] === "--watcher") {
+    // Aus dem Kit-Stand gestartet, liest auch der Waechter dessen Einstellungen (Issue #2988, A8).
+    standConfigQuelleSetzen();
     await waechterLaufen(process.argv[3]);
     process.exit(0);
   }
@@ -1978,10 +2120,7 @@ async function main() {
   // Die Pruefung je Karte (Issue #2149) braucht weder Board-Vorflug noch Sessions. Im Kit-Repo
   // arbeitet sie mit dem Kit des lokalen Hauptzweigs (Issue #2150, Plan #2145, E16): ein Kind aus
   // dessen Stand, das `Kit-Stand: <commit>` meldet; die Hauptkopie bleibt unberuehrt.
-  if (args.kartenpruefung) {
-    const kartenKind = await kitStandSchritt(args, process.argv.slice(2));
-    process.exit(kartenKind ?? await laufeKartenpruefung(args));
-  }
+  if (args.kartenpruefung || args.uebertragung) process.exit(await laufeKartenpruefungImStand(args));
   // Der feste Kit-Stand (Issue #1102, A2): Hat der Lauf einen, arbeitet ein Kind aus ihm, und
   // dieser Prozess reicht nur noch Signale weiter und endet mit dessen Exit-Code. `--version`
   // und `--help` enden schon in parseArgs, `--dry-run` und `--watcher` brauchen keinen Stand.

@@ -7,10 +7,10 @@ user-invocable: true
 
 # Plan
 
-Kapitel interaktiv: documents, reviews
-Kapitel unbeaufsichtigt: documents, reviews
+Kapitel interaktiv: documents, reviews, big-picture
+Kapitel unbeaufsichtigt: documents, reviews, big-picture
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews, big-picture`.
 
 Schritt 2 des 8-Schritt-Prozesses: Die KI erstellt einen Plan. Der Plan wird zur Diskussion gestellt, nicht zur Implementierung.
 
@@ -92,12 +92,19 @@ Kläre zuerst: Was soll gebaut werden, welche Bereiche des Codes sind betroffen,
 **Interaktiv:** Frage nach, wenn etwas unklar ist. Was der Mensch entscheidet, steht im selben Format unter `## Architektonische Entscheidungen`.
 
 ### 2. Relevante Dateien lesen
-Lies die betroffenen Dateien und vorhandene Muster. Nutze einen Explore-Agenten, wenn der Scope unklar ist. Suche aktiv nach wiederverwendbaren Funktionen und Mustern — vermeide neuen Code, wenn eine passende Implementierung bereits existiert.
+Lies die betroffenen Dateien und vorhandene Muster. Nutze einen Explore-Agenten, wenn der Scope unklar ist. Suche aktiv nach wiederverwendbaren Funktionen und Mustern — vermeide neuen Code, wenn eine passende Implementierung bereits existiert. **Gesamtbild.** Vor dem ersten Vorschlag ruft die Sitzung `node .claude/kit/board.mjs overview`, liest die vorhandenen Dokumente und verfährt nach Regel `R-big-picture`; der Block steht als Unterabschnitt `### Gesamtbild` am Ende von `## Ziel` des Plans.
 
 **Vorgeschichte** (außer `history` ist `false`, Regel `R-history-search`): Steht fest, welche Dateien betroffen sind, ruft der Skill das Kommando mit Begriffen aus Titel und Ziel, je Datei aus `## Betroffene Bereiche` ein `--files` und mit `--without` für die Fachliche Quelle:
 ```bash
 node .claude/kit/board.mjs issue history --terms <begriff> --files <pfad> --without <N>
 ```
+
+**Festgeschriebenes Verhalten** (Regel `R-pinned-behavior`, Gate P15 in `CLAUDE-Plan.md`): Ändert der Plan bewusst, wie die Software sich verhält, sucht der Skill die bestehenden Tests, Texte und Verweise, die das alte Verhalten festschreiben — nicht nur über die geänderten Dateien, sondern auch über die Namen der betroffenen Einstellungen, die Schlüssel fester Meldungen und die Seitenverweise:
+```bash
+node .claude/kit/board.mjs code pinned-behavior --files <pfad> --key <einstellung> --message <schluessel> --anchor <seite#anker>
+```
+
+Jede Option darf mehrfach stehen und entfallen. Das Kommando liefert je Fundstelle Pfad, Art (`Test`, `Text`, `Verweis`) und Bezug; der Skill liest die Treffer und übernimmt die, deren festgeschriebenes Verhalten der Plan wirklich ändert. Die Suchbegriffe aller Aufrufe stehen später in der Zeile `Gesucht nach:`.
 
 **Verträge mit dem anderen Repo** (nur wenn `contractRepos` in der Config ein Partnerrepo nennt, Gate P14 in `CLAUDE-Plan.md`): Legt der Plan etwas fest, das das andere Repo liest oder schreibt — einen Namen, ein Kennzeichen, ein Format —, holt der Skill je Festlegung den gebauten Stand und sucht die Fundstelle im Klon unter `path` mit Grep und Read:
 ```bash
@@ -120,7 +127,7 @@ Der Plan hat ein **verbindliches Format** — wie das Vier-Abschnitt-Format der 
 Die Überschriften sind der Anker, an dem die Plan-Prüfung und `/issues` arbeiten — **sinngemäß umformuliert wirken sie nicht**. Sie werden wörtlich übernommen: nicht umbenannt, nicht zusammengefasst, nicht umsortiert. **Die Reihenfolge ist begründet:** `## Offene Fragen` steht **vor** `## Verifizierung`. Offene Fragen sollen nicht am Ende vergraben werden — als letzter Abschnitt des Dokuments wären sie genau das. Was in die Abschnitte gehört:
 
 - `## Ziel` — was gebaut wird und welche Wirkung es für den Nutzer hat.
-- `## Betroffene Bereiche` — Dateien, Module, Schichten. Außer `history` ist `false`, endet der Abschnitt mit dem Unterabschnitt `### Vorgeschichte`: die Zeilen `Suchbegriffe:` und `Dateien:`, die Fundstellen und Vermerke nach Regel `R-history`, und die `- Widerspruch:`-Zeilen aus `## Vorgeschichte` der Fachlichen Quelle wörtlich übernommen, neben den eigenen.
+- `## Betroffene Bereiche` — Dateien, Module, Schichten. Darunter steht immer der Unterabschnitt `### Festgeschriebenes Verhalten` (vor `### Vorgeschichte`) in genau einer von drei Formen: die Zeile `Gesucht nach: <Begriffe>` und je Stelle aus Schritt 2 eine Zeile `- <Pfad> — <Test|Text|Verweis> — Bezug: <Baustein|Einstellung|Meldung|Anker> — <was gilt>`; `Keine Stelle gefunden.` mit der Zeile `Gesucht nach:`, wenn die Suche nichts ergab; oder `Keine bewusste Verhaltensänderung.`, wenn der Plan kein bestehendes Verhalten ändert. Fehlt er oder trägt er keine dieser Formen, meldet Gate P15 einen Verstoß. Außer `history` ist `false`, endet der Abschnitt mit dem Unterabschnitt `### Vorgeschichte`: die Zeilen `Suchbegriffe:` und `Dateien:`, die Fundstellen und Vermerke nach Regel `R-history`, und die `- Widerspruch:`-Zeilen aus `## Vorgeschichte` der Fachlichen Quelle wörtlich übernommen, neben den eigenen.
 - `## Architektonische Entscheidungen` — die getroffenen Entscheidungen, jede mit Begründung:
 
   > Jede architektonische Entscheidung muss eine Begründung tragen, damit ihre Annahmen und Abwägungen im Review geprüft und angegriffen werden können.

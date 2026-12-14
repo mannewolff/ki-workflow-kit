@@ -16,8 +16,8 @@
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
 
-import { readFileSync, existsSync, accessSync, constants, realpathSync } from "node:fs";
-import { resolve, join, dirname } from "node:path";
+import { readFileSync, existsSync, accessSync, constants, realpathSync, lstatSync } from "node:fs";
+import { resolve, join, dirname, relative, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { normalisiereConfig } from "./config-namen.mjs";
@@ -434,12 +434,15 @@ function boardUmleitungAnwenden(config, sharedPfad) {
  * entscheidet, WELCHE Datei gilt; diese Funktion, WIE ihr Inhalt zu lesen ist —
  * Kompatibilitaets-Abbildung, persoenliche Overrides, Hinweise auf Ignoriertes.
  */
-export function ladeConfigDatei(p) {
+export function ladeConfigDatei(p, { lokalVon = null } = {}) {
   const raw = JSON.parse(readFileSync(p, "utf-8"));
   // Rueckwaertskompatibilitaet: provider -> codeHost/issueTracker
   if (raw.provider && !raw.codeHost) raw.codeHost = raw.provider;
   if (raw.provider && !raw.issueTracker) raw.issueTracker = raw.provider;
-  const { config, ignored, hinweise } = mergeWorkflowConfig(raw, readLocalOverrides(p));
+  // Die persoenlichen Dateien liegen neben `p`, mit `lokalVon` in diesem Verzeichnis (Issue #2988, Plan
+  // #2669, A8): Der Kit-Stand ist ohne Spiegel angelegt, persoenlich gilt dort die Hauptkopie.
+  const persoenlich = join(lokalVon ?? dirname(p), "workflow.config.json");
+  const { config, ignored, hinweise } = mergeWorkflowConfig(raw, readLocalOverrides(persoenlich));
   // Hinweis auf stderr, nicht auf stdout: stdout bleibt maschinenlesbar, die Skills
   // parsen ihn als JSON. Kein Abbruch — die Wirkung bleibt ohnehin aus, und ein
   // harter Fehler waere bei jedem board.mjs-Aufruf laut.
@@ -447,7 +450,7 @@ export function ladeConfigDatei(p) {
   for (const feld of ignored) {
     process.stderr.write(`${t("hinweis", { hinweis: t("feldIgnoriert", { feld }) })}\n`);
   }
-  return boardUmleitungAnwenden(config, p);
+  return boardUmleitungAnwenden(config, persoenlich);
 }
 
 /** Die Wurzeln, unter denen die Config gesucht wird: erst das cwd, dann der Ort des Kits. */
@@ -468,13 +471,54 @@ export function readWorkflowConfig() {
   const candidates = configKandidaten().map((w) => join(w, ".claude", "workflow.config.json"));
   for (const p of candidates) {
     if (!existsSync(p)) continue;
+    // Aus dem Kit-Stand gestartet, liest board.mjs die gemeinsame Datei des Stands (Issue #2988, A8).
+    const stand = standConfigFuer(__dirname, p);
     try {
-      return ladeConfigDatei(p);
+      return stand ? ladeConfigDatei(stand, { lokalVon: dirname(p) }) : ladeConfigDatei(p);
     } catch {
-      fail(t("configUnlesbar", { pfad: p }));
+      fail(t("configUnlesbar", { pfad: stand ?? p }));
     }
   }
   return null;
+}
+
+/**
+ * Ist dieser Prozess ein Kind, das aus dem Kit-Stand laeuft (Issue #1102, A2)? `KIT_STAND` allein
+ * genuegt nicht: Ein Runner, den ein Test in einer unbeaufsichtigten Sitzung startet, erbt die
+ * Variable, liegt aber nicht unter dem Stand. Entscheidend ist, ob `skript` unter `KIT_STAND_PFAD`
+ * liegt. Hier und nicht in kit/night/kitstand.mjs, weil `board.mjs` und `checks.mjs` dieselbe Frage
+ * stellen (Issue #2988, Plan #2669, A8); kitstand.mjs reicht sie weiter.
+ */
+export function istStandKind(skript, env = process.env) {
+  if (!env.KIT_STAND || !env.KIT_STAND_PFAD) return false;
+  try {
+    const rel = relative(realpathSync(env.KIT_STAND_PFAD), realpathSync(skript));
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Die gemeinsame Einstellungsdatei des Kit-Stands, aus der ein Kind des Stands statt `hauptPfad`
+ * liest (Issue #2988, Plan #2669, A8), oder null. Null, wenn `skript` nicht aus dem Stand laeuft,
+ * wenn der Stand keine Datei traegt oder wenn `hauptPfad` in einem verknuepften Worktree liegt:
+ * Die Einstellungen einer Arbeitskopie sind nach Regel R-fixed-kit-revision Pruefgegenstand.
+ */
+export function standConfigFuer(skript, hauptPfad, env = process.env) {
+  if (!istStandKind(skript, env)) return null;
+  const stand = join(env.KIT_STAND_PFAD, ".claude", "workflow.config.json");
+  if (!existsSync(stand) || istVerknuepfterWorktree(dirname(dirname(hauptPfad)))) return null;
+  return stand;
+}
+
+/** Ist `wurzel` ein verknuepfter Worktree? Dort ist `.git` eine Datei, in der Hauptkopie ein Verzeichnis. */
+function istVerknuepfterWorktree(wurzel) {
+  try {
+    return lstatSync(join(wurzel, ".git")).isFile();
+  } catch {
+    return false;
+  }
 }
 
 export function loadConfig() {

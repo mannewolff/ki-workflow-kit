@@ -39,15 +39,21 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { nodeBinaer } from "./node-pfad.mjs";
-import { join, dirname, relative, isAbsolute, resolve } from "node:path";
+import { join, dirname, relative, resolve } from "node:path";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { mitEnglischenNamen } from "../board/config-namen.mjs";
 import { proVerfuegbar } from "../board/pro.mjs";
+// Die Erkennung des Kinds steht seit Issue #2988 in kit/board/grundlagen.mjs: board.mjs und checks.mjs
+// stellen dieselbe Frage (Plan #2669, A8). Hier weiterexportiert unter ihrem Namen.
+import { istStandKind } from "../board/grundlagen.mjs";
 import {
   ZUSTAND, BEFUNDE_PATH, BOARD_MAX_BUFFER, log, fail, ersteZeile, ladeConfigMitOverrides, laufArt, schreibeErgebnisstand,
+  laufConfigQuelle,
 } from "./grundlagen.mjs";
+// Welche Einstellungen das Kit nicht kennt, nach seinem eingebetteten Schema (Issue #2989, Plan #2669, A9).
+import { unbekannteEinstellungen } from "../board/config-schema.mjs";
 
 // Umgezogen nach kit/board/arbeitskopie.mjs (Issue #1858, Plan #1853, E3, E15); hier nur
 // weiterexportiert, damit Runner und Tests sie unter ihrem Namen finden.
@@ -62,9 +68,11 @@ export {
   worktreesAufraeumen, befundeZurueck,
 };
 export { nachziehenPruefen } from "../board/arbeitskopie.mjs";
+export { istStandKind };
 
 // Die Texte an den Menschen liegen unter kit/texte/night-kitstand.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-kitstand.mjs";
+import { TEXTE as KETTE_TEXTE } from "../texte/night-kette.mjs";
 
 // Umgezogen nach kit/checks.mjs (Issue #1857, Plan #1853, E9/E15): Sie liest nur die
 // Zusammenfassung, die checks.mjs schreibt; hier nur weiterexportiert.
@@ -81,6 +89,12 @@ const namen = await import("../board/namen.mjs").catch(() => null);
 function t(schluessel, werte = {}) {
   if (namen) return namen.text(TEXTE, schluessel, werte);
   return TEXTE.de[schluessel].replaceAll(/\{([A-Za-z_]\w*)\}/g, (_, name) => String(werte[name]));
+}
+
+// Die Zeile des Wartens auf einen Menschenschritt steht bei den Texten der Kette (Plan #3331, E6).
+function kt(schluessel, werte = {}) {
+  if (namen) return namen.text(KETTE_TEXTE, schluessel, werte);
+  return KETTE_TEXTE.de[schluessel].replaceAll(/\{([A-Za-z_]\w*)\}/g, (_, name) => String(werte[name]));
 }
 
 // --- Abhaengigkeiten nach aussen (Plan #1199, E6) ---
@@ -234,6 +248,39 @@ export async function aufUmsetzungWarten({ nehmen, jetzt, schlafen, budgetMs, st
     lock = nehmen();
   }
   return lock;
+}
+
+/**
+ * Wartet im Takt `UMSETZUNG_WARTEN_MS` darauf, dass ein offener Menschenschritt erledigt wird
+ * (Plan #3331, E6, E12; Fachplan #2161, Kriterium 6) — nach dem Muster von `aufUmsetzungWarten`.
+ * `offen()` liefert die Nummern der Menschenschritte, die noch in Backlog, Ready oder In progress
+ * liegen; die erste Abfrage legt fest, auf welche gewartet wird. Erledigt ist einer, sobald er
+ * darin fehlt. Grenze ist `budgetMs` (der Rest des Umsetzungsbudgets der Stufe), ein eigenes
+ * Wartebudget gibt es nicht; begonnene Arbeit bricht das Warten nicht ab.
+ *
+ * Beim ersten Warten steht der Laufstand auf `laeuft` mit der Zeile „wartet auf Menschenschritt
+ * #<n>“, nie auf `wartet` — das ist der Zustand eines Halts. In jedem Takt geht `melden()` als
+ * Lebenszeichen an den Leitstand. Ist `budgetMs` nicht positiv, wird weder gewartet noch gemeldet.
+ *
+ * Rueckgabe `{ erledigt, offen }`, nach abgelaufenem Budget zusaetzlich `abgelaufen: true` und
+ * `minuten` (die gewartete Zeit). Uhr, Schlaf, Abfrage, Laufstand und Meldung sind eingespeist.
+ */
+export async function aufMenschenschrittWarten({ offen, jetzt, schlafen, budgetMs, standSetzen, melden }) {
+  const start = jetzt();
+  const anfang = offen();
+  if (anfang.length === 0) return { erledigt: [], offen: [] };
+  let noch = anfang;
+  if (budgetMs > 0) {
+    standSetzen("laeuft", kt("wartetAufMenschenschritt", { ids: anfang.map((nr) => `#${nr}`).join(", ") }));
+  }
+  for (let rest = budgetMs; rest > 0; rest = budgetMs - (jetzt() - start)) {
+    melden();
+    await schlafen(Math.min(UMSETZUNG_WARTEN_MS, rest));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Takt der Abfrage, bis der Mensch den Schritt erledigt
+    noch = offen();
+    const erledigt = anfang.filter((nr) => !noch.includes(nr));
+    if (erledigt.length > 0) return { erledigt, offen: noch };
+  }
+  return { erledigt: [], offen: noch, abgelaufen: true, minuten: Math.round((jetzt() - start) / 60000) };
 }
 
 function lockBelegt(pid) {
@@ -438,6 +485,11 @@ export function unveroeffentlichtePakete(repoRoot) {
  * und keine Basis fuer die Pruefung je Karte: `{ art: "integration", pakete: [], proMeldung: null }`.
  * Sonst in Pro — der Pro-Teil `card-check` wirkt — `{ art: "kartenpruefung" }`: Die Pruefung je
  * Karte ersetzt Vorbereitung und Integrationslauf, der Runner startet sie nach dem Zusammenfuehren.
+ * In Pro mit Build-Dienst startet die volle Pruefung nicht mehr von selbst (Issue #3245, Plan #3219,
+ * E1, E2): `{ art: "uebertragung" }`, und der Runner startet statt ihrer die Uebertragung
+ * (`uebertragungStarten`), nach jedem Paket im Hauptzweig und am Laufende. Die volle Pruefung
+ * startet dann `push main`, im Fernbetrieb der Taktgeber vor der Freigabe (`vollePruefungStarten`,
+ * Issue #3283).
  * In Community `{ art: "integration", pakete, proMeldung }` mit dem lokalen Integrationslauf;
  * `proMeldung` traegt die Pro-Meldung, die der Bericht daneben nennt, wenn unveroeffentlichte
  * Pakete vorliegen. Laesst sich git nicht befragen, bleibt es beim Integrationslauf, und der Grund
@@ -447,7 +499,8 @@ export async function abschlussDesLaufs(repoRoot) {
   let pakete;
   try {
     if (!commitVon(repoRoot, `refs/remotes/origin/${vorbereitungMainBranch(repoRoot)}`)) return { art: "integration", pakete: [], proMeldung: null };
-    if (await kartenpruefungAktiv(repoRoot)) return { art: "kartenpruefung", pakete: [], proMeldung: null };
+    const teil = await kartenpruefungTeilLaden(repoRoot);
+    if (teil) return { art: vollePruefungVonSelbstIn(teil, repoRoot) ? "kartenpruefung" : "uebertragung", pakete: [], proMeldung: null };
     pakete = unveroeffentlichtePakete(repoRoot);
   } catch (e) {
     log(t("abschlussUnbekannt", { fehler: e.message }));
@@ -457,13 +510,28 @@ export async function abschlussDesLaufs(repoRoot) {
   return { art: "integration", pakete, proMeldung: await buildDienstMeldung() };
 }
 
+/** Der Pro-Teil `card-check` fuer die Installation unter `repoRoot`, `null` ohne ihn (Issue #2155). */
+async function kartenpruefungTeilLaden(repoRoot) {
+  const pro = await import("../board/pro.mjs").catch(() => null);
+  return pro ? (await abh.kartenpruefungTeil(pro, repoRoot)) ?? null : null;
+}
+
+/**
+ * Startet die volle Pruefung je Karte unter `repoRoot` noch von selbst (Issue #3245, Plan #3219,
+ * E1)? Die Antwort gibt `vollePruefungVonSelbst` des Pro-Teils `teil` mit der Config von der
+ * Platte: nein in Pro mit Build-Dienst. Traegt der Teil die Funktion nicht, gilt wie bisher ja.
+ */
+function vollePruefungVonSelbstIn(teil, repoRoot) {
+  if (typeof teil.vollePruefungVonSelbst !== "function") return true;
+  return teil.vollePruefungVonSelbst(configVonPlatte(repoRoot) ?? {}, { wurzel: repoRoot }) !== false;
+}
+
 /**
  * Wirkt der Pro-Teil `card-check` fuer die Installation unter `repoRoot` (Issue #2155)? Die eine
  * Grenze zwischen Pro und Community fuer das Ende eines Laufs (Plan #2145, E14).
  */
 export async function kartenpruefungAktiv(repoRoot) {
-  const pro = await import("../board/pro.mjs").catch(() => null);
-  return pro ? Boolean(await abh.kartenpruefungTeil(pro, repoRoot)) : false;
+  return Boolean(await kartenpruefungTeilLaden(repoRoot));
 }
 
 // SYNC: derselbe Name steht als `LAUF_VARIABLE` in kit/night/kartenpruefung.mjs (Pro-Teil, darum
@@ -503,11 +571,11 @@ const NIGHT_PFAD = join(dirname(fileURLToPath(import.meta.url)), "..", "night.mj
  * Laufbericht nach (Issue #2847, Plan #2837 E12). Bis dahin vermerkt der Laufbericht die Pruefung
  * nach gelungenem Start als `laeuft`, und der Bericht nennt sie „laeuft noch“.
  */
-export function kartenpruefungStarten(repoRoot, { lauf = ZUSTAND.LAUF_STEMPEL ?? null } = {}) {
+export function kartenpruefungStarten(repoRoot, { lauf = ZUSTAND.LAUF_STEMPEL ?? null, nochmal = false } = {}) {
   const ersatz = process.env.NIGHT_KARTENPRUEFUNG_CMD;
   const installiert = join(repoRoot, ".claude", "kit", "night.mjs");
   const skript = existsSync(installiert) ? installiert : NIGHT_PFAD;
-  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [nodeBinaer(), [skript, "--card-check", "--detach"]];
+  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [nodeBinaer(), [skript, "--card-check", ...(nochmal ? ["--again"] : []), "--detach"]];
   const { KIT_STAND: _commit, KIT_STAND_PFAD: _pfad, [KARTENPRUEFUNG_LAUF]: _lauf, ...rest } = process.env;
   const env = lauf ? { ...rest, [KARTENPRUEFUNG_LAUF]: lauf } : rest;
   const res = gemeinsam.spawnSync(bin, argv, { cwd: repoRoot, stdio: "ignore", env });
@@ -517,6 +585,61 @@ export function kartenpruefungStarten(repoRoot, { lauf = ZUSTAND.LAUF_STEMPEL ??
   }
   log(t("kartenpruefungNichtGestartet", { fehler: res.error?.message ?? t("exit", { status: res.status }) }));
   return false;
+}
+
+/**
+ * Startet die ausstehende volle Pruefung losgeloest (`--card-check --again --detach`), wie
+ * `/push-main` es bei `grund: "volle-pruefung-steht-aus"` tut (Issue #3283). In Pro mit Build-Dienst
+ * startet sie nicht mehr von selbst (`abschlussDesLaufs` liefert `uebertragung`), und im Fernbetrieb
+ * erbittet der Taktgeber die Freigabe nur fuer einen gruenen Stand; ohne diesen Start stuende er
+ * zwischen Pruefung und Freigabe still. Ohne Laufbericht: Der Taktgeber ist kein Lauf, dem die
+ * Pruefung Dauer und Kosten nachtraegt. Rueckgabe: ob der Start gelang.
+ */
+export function vollePruefungStarten(repoRoot) {
+  return kartenpruefungStarten(repoRoot, { lauf: null, nochmal: true });
+}
+
+/**
+ * Startet die Uebertragung losgeloest (`--card-transfer --detach`, Issue #3245, Plan #3219, E2) in
+ * `repoRoot`, nachdem der Runner ein Paket in den Hauptzweig gebracht hat (`anlass: "paket"` mit
+ * der Kartennummer `id`) oder am Laufende (`anlass: "ende"`). Gestartet wird wie bei
+ * `kartenpruefungStarten` das `night.mjs` der Hauptkopie ohne `KIT_STAND` und `KIT_STAND_PFAD`.
+ * Jeder Start steht als Eintrag in `uebertragung` des Ergebnisstands, aus dem der Bericht des Laufs
+ * liest; ein Fehlschlag steht dort und im Protokoll mit Grund und haelt nichts auf. Rueckgabe: ob
+ * der Start gelang. `NIGHT_UEBERTRAGUNG_CMD` ersetzt den Start durch ein Shell-Kommando wie
+ * `NIGHT_KARTENPRUEFUNG_CMD` — allein fuer die Ablauftests.
+ */
+export function uebertragungStarten(repoRoot, { anlass = "ende", id = null } = {}) {
+  const ersatz = process.env.NIGHT_UEBERTRAGUNG_CMD;
+  const installiert = join(repoRoot, ".claude", "kit", "night.mjs");
+  const skript = existsSync(installiert) ? installiert : NIGHT_PFAD;
+  const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [nodeBinaer(), [skript, "--card-transfer", "--detach"]];
+  const { KIT_STAND: _commit, KIT_STAND_PFAD: _pfad, ...env } = process.env;
+  const res = gemeinsam.spawnSync(bin, argv, { cwd: repoRoot, stdio: "ignore", env });
+  const gestartet = res.status === 0;
+  const grund = gestartet ? null : (res.error?.message ?? t("exit", { status: res.status }));
+  if (!gestartet) log(t("uebertragungNichtGestartet", { fehler: grund }));
+  uebertragungVermerken({ anlass, id: id === null ? null : String(id), gestartet, grund });
+  return gestartet;
+}
+
+/** Haelt einen Start der Uebertragung im Ergebnisstand des laufenden Laufs fest (Issue #3245). */
+function uebertragungVermerken(eintrag) {
+  if (!ZUSTAND.LAUF) return;
+  ZUSTAND.LAUF.uebertragung = [...(ZUSTAND.LAUF.uebertragung ?? []), eintrag];
+  schreibeErgebnisstand();
+}
+
+/**
+ * Die Uebertragung nach dem Paket `id`, das der Runner in den Hauptzweig unter `repoRoot` gebracht
+ * hat (Issue #3245, Plan #3219, E2, Kriterium 6): nur, wenn der Lauf in der Uebertragung endet
+ * (`abschluss`, Vorgabe `abschlussDesLaufs`), sonst nichts. So steht ein Konflikt zwischen den
+ * Rechnern an den Karten, sobald die zweite fertig ist, nicht erst am Ende eines langen Laufs.
+ * Rueckgabe: `null` ohne Uebertragung, sonst ob der Start gelang.
+ */
+export async function uebertragungNachPaket(repoRoot, id, { abschluss = abschlussDesLaufs, starten = uebertragungStarten } = {}) {
+  if ((await abschluss(repoRoot)).art !== "uebertragung") return null;
+  return starten(repoRoot, { anlass: "paket", id });
 }
 
 /** Steht `pacer.enabled` in der Config unter `repoRoot` auf `true`, mit deutschen Namen wie englischen? */
@@ -804,16 +927,20 @@ export function vorbereitungErgaenzen(repoRoot, felder) {
  * `KIT_PACER_RUN`; `skript` ersetzt fuer die Ablauftests den Einstieg, den der Prozess selbst faehrt.
  * Das wahlfreie `gestartet({ pid, log })` erfaehrt nach dem Start den Pfad des Startprotokolls
  * (Issue #2663, Plan #2658, E8); die Rueckgabe bleibt der Exit-Code.
+ *
+ * `log` (relativ zu `repoRoot`, mit `/`) ersetzt den Ort des Startprotokolls (Issue #3358, Plan #3348
+ * E9): Das Audit schreibt es in seinen eigenen Ordner unter `.claude/audit/<kennung>/`, damit es nicht
+ * wie ein Lauf des Runners aussieht. Ohne `log` bleibt der bisherige Ort `.claude/night-run-<zeit>.log`.
  */
 export function losgeloestStarten(repoRoot, argv, { vorbereitung = false, melden = (zeile) => process.stdout.write(`${zeile}\n`),
-  skript = process.argv[1], env = process.env, gestartet = null } = {}) {
+  skript = process.argv[1], env = process.env, gestartet = null, log: eigenesLog = null } = {}) {
   // Wie der Stempel des Ergebnisstands: Datum und Uhrzeit ohne Doppelpunkte.
   const iso = gemeinsam.jetzt().toISOString();
-  const log = `.claude/night-run-${iso.slice(0, 10)}-${iso.slice(11, 19).replaceAll(":", "")}.log`;
+  const log = eigenesLog ?? `.claude/night-run-${iso.slice(0, 10)}-${iso.slice(11, 19).replaceAll(":", "")}.log`;
   if (vorbereitung) vorbereitungLaeuftSetzen(repoRoot);
   let fd;
   try {
-    mkdirSync(join(repoRoot, ".claude"), { recursive: true });
+    mkdirSync(dirname(join(repoRoot, ...log.split("/"))), { recursive: true });
     fd = openSync(join(repoRoot, ...log.split("/")), "a");
     const kind = abh.spawn(nodeBinaer(), [skript, ...argv.filter((a) => a !== "--detach")], {
       cwd: repoRoot, detached: true, stdio: ["ignore", fd, fd], env,
@@ -1245,24 +1372,99 @@ export function kitStaendeAufraeumen(args) {
   for (const p of worktreesAufraeumen(process.cwd(), praefix, KIT_STAND_LAUF.pfad)) log(t("standEntfernt", { pfad: p }));
 }
 
-/** Die Startzeile des festen Kit-Stands (A7) — nichts ohne Stand. */
+/**
+ * Die Startzeile des festen Kit-Stands (A7) — nichts ohne Stand. Darunter die Quelle der Einstellungen
+ * (Issue #2988, Plan #2669, A8, E2) und, wenn die gemeinsame Datei der Hauptkopie von der des Stands
+ * abweicht, der Hinweis, wann ihre Aenderungen wirken.
+ */
 export function kitStandMelden() {
-  if (ZUSTAND.LAUF?.kitStand) log(kitStandZeile(ZUSTAND.LAUF.kitStand));
+  if (!ZUSTAND.LAUF?.kitStand) return;
+  log(kitStandZeile(ZUSTAND.LAUF.kitStand));
+  if (!ZUSTAND.CONFIG_QUELLE) return;
+  log(t("einstellungenAusStand", { commit: ZUSTAND.LAUF.kitStand.commit.slice(0, 12) }));
+  if (einstellungenWeichenAb(ZUSTAND.CONFIG_PATH, ZUSTAND.CONFIG_QUELLE)) log(t("einstellungenWeichenAb", { pfad: ZUSTAND.CONFIG_PATH }));
+}
+
+/** Weicht die gemeinsame Datei der Hauptkopie inhaltlich von der des Stands ab? Unlesbar zaehlt als abweichend. */
+function einstellungenWeichenAb(haupt, stand) {
+  const lies = (pfad) => {
+    try {
+      return JSON.stringify(JSON.parse(readFileSync(pfad, "utf-8")));
+    } catch {
+      return null;
+    }
+  };
+  const inhalt = lies(haupt);
+  return inhalt === null || inhalt !== lies(stand);
 }
 
 /**
- * Ist dieser Prozess das Kind, das aus dem Stand laeuft (A2)? `KIT_STAND` allein genuegt
- * nicht: Ein Runner, den ein Test in einer unbeaufsichtigten Sitzung startet, erbt die Variable,
- * liegt aber nicht unter dem Stand — er baut seinen eigenen.
+ * Die Einstellungen des Laufs kommen aus dem Stand (Issue #2988, Plan #2669, A8): Im Kind zeigt
+ * `ZUSTAND.CONFIG_QUELLE` auf die gemeinsame Datei des Stands. `ZUSTAND.CONFIG_PATH` bleibt die Datei
+ * der Hauptkopie — aus ihr leitet `hauptWurzel()` die Hauptkopie ab, und neben ihr liegen die
+ * persoenlichen Dateien. Ein neuer Umgebungsname entsteht nicht; nichts, wenn dieser Prozess nicht
+ * aus dem Stand laeuft. Rueckgabe: ob gesetzt wurde.
  */
-export function istStandKind(skript, env = process.env) {
-  if (!env.KIT_STAND || !env.KIT_STAND_PFAD) return false;
+export function standConfigQuelleSetzen(skript = process.argv[1], env = process.env) {
+  if (!istStandKind(skript, env)) return false;
+  ZUSTAND.CONFIG_QUELLE = join(env.KIT_STAND_PFAD, ".claude", "workflow.config.json");
+  return true;
+}
+
+/** Liest eine Einstellungsdatei als JSON: `{ roh }` oder `{ fehler }` mit der ersten Zeile des Fehlers. */
+function jsonLesen(pfad) {
   try {
-    const rel = relative(realpathSync(env.KIT_STAND_PFAD), realpathSync(skript));
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-  } catch {
-    return false;
+    return { roh: JSON.parse(readFileSync(pfad, "utf-8")) };
+  } catch (err) {
+    return { fehler: ersteZeile(err?.message ?? String(err)) };
   }
+}
+
+/** Die Einstellungen einer lesbaren gemeinsamen Datei samt der persoenlichen der Hauptkopie, sonst null. */
+function ladbar(pfad, lokalVon) {
+  try {
+    return ladeConfigMitOverrides(pfad, { lokalVon });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Passen die gemeinsamen Einstellungen zum Kit dieses Laufs (Issue #2989, Plan #2669, A9; Kriterium 4
+ * der fachlichen Quelle #2657)? `null`, wenn ja. Sonst der Halt vor Beginn: `text` nennt Einstellung,
+ * Grund und naechsten Schritt; `config` sind Einstellungen, mit denen das Board noch erreichbar ist
+ * (fuer den Kommentar der Pruefung je Karte), oder null. Keine passenden gibt es, wenn
+ *   - der Kit-Stand keine gemeinsame Datei traegt (dann nennt der Grund auch die Einstellungen der
+ *     Hauptkopie, die dieses Kit nicht kennt),
+ *   - die gemeinsame Datei sich nicht lesen laesst oder
+ *   - sie eine Einstellung nennt, die dieses Kit nicht kennt — in jedem Projekt, mit und ohne Stand.
+ * Die abbrechenden Pruefungen in `vorbereiten` (Modell, Laufstand, Budgets) halten dort selbst an.
+ * `quelle` ist die Antwort von `laufConfigQuelle`, `stand` der Commit des Kit-Stands oder null.
+ */
+export function einstellungenPruefen({ pfad, haupt, lokalVon } = laufConfigQuelle(), stand = standCommit()) {
+  const kurz = stand ? String(stand).slice(0, 12) : null;
+  const halt = (einstellung, grund, schritt, config) => ({ text: t("einstellungenHalt", { einstellung, grund, schritt }), config });
+  const anzeige = (datei) => relative(process.cwd(), datei) || datei;
+  if (pfad !== haupt && !existsSync(pfad)) {
+    const hauptRoh = jsonLesen(haupt).roh;
+    const liste = unbekannteEinstellungen(hauptRoh);
+    const zusatz = liste.length > 0 ? t("grundStandOhneDateiUnbekannt", { liste: liste.join(", ") }) : "";
+    return halt(anzeige(haupt), t("grundStandOhneDatei", { commit: kurz ?? "?" }) + zusatz, t("schrittStandOhneDatei"), ladbar(haupt, lokalVon));
+  }
+  const { roh, fehler } = jsonLesen(pfad);
+  if (fehler !== undefined) {
+    const ersatz = pfad === haupt ? null : ladbar(haupt, lokalVon);
+    return halt(anzeige(pfad), t("grundUnlesbar", { pfad: anzeige(pfad), fehler }), t(kurz ? "schrittUnlesbarStand" : "schrittUnlesbar"), ersatz);
+  }
+  const unbekannt = unbekannteEinstellungen(roh);
+  if (unbekannt.length === 0) return null;
+  const grund = kurz ? t("grundUnbekanntStand", { commit: kurz }) : t("grundUnbekannt");
+  return halt(unbekannt.join(", "), grund, t(kurz ? "schrittUnbekanntStand" : "schrittUnbekannt"), ladbar(pfad, lokalVon));
+}
+
+/** Der Commit des Kit-Stands, aus dem dieser Prozess laeuft, oder null. */
+function standCommit() {
+  return ZUSTAND.CONFIG_QUELLE ? (KIT_STAND_LAUF?.commit ?? process.env.KIT_STAND ?? null) : null;
 }
 
 /**
@@ -1341,6 +1543,7 @@ export async function kitStandSchritt(args, argv) {
   if (args.dryRun) return null;
   if (istStandKind(process.argv[1])) {
     KIT_STAND_LAUF = { commit: process.env.KIT_STAND, pfad: process.env.KIT_STAND_PFAD };
+    standConfigQuelleSetzen();
     standHalterUebernehmen(args);
     return null;
   }
@@ -1348,8 +1551,15 @@ export async function kitStandSchritt(args, argv) {
   const configPfad = join(repoRoot, ".claude", "workflow.config.json");
   let stand;
   let pfad;
+  // Eine unlesbare Datei der Hauptkopie ist ein Halt ohne passende Einstellungen, kein Fehler beim
+  // Bereitstellen des Stands (Issue #2989, Plan #2669, A9).
+  const hauptConfig = existsSync(configPfad) ? ladbar(configPfad, dirname(configPfad)) : null;
+  if (existsSync(configPfad) && hauptConfig === null) {
+    const unpassend = einstellungenPruefen();
+    if (unpassend) fail(unpassend.text, "zustand");
+  }
   try {
-    const mainBranch = (existsSync(configPfad) ? ladeConfigMitOverrides(configPfad)?.mainBranch : null) || "main";
+    const mainBranch = hauptConfig?.mainBranch || "main";
     stand = kitStandErmitteln(repoRoot, mainBranch, laufArt(args));
     if (!stand) return null;
     pfad = kitStandBereitstellen(repoRoot, stand.commit, laufArt(args));

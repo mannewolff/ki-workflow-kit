@@ -23,9 +23,10 @@ import { basename, extname } from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { escapeRegex, pruefeFachlich, pruefePlan, pruefeIssue } from "./geschuetzt.mjs";
-import { zerlegeAbschnitte, abschnittsTitel, normalisiereZeilenenden } from "./dokumente.mjs";
+import { zerlegeAbschnitte, abschnittsTitel, normalisiereZeilenenden, herkunftNummern } from "./dokumente.mjs";
 import { stufeAusTitel } from "./issue-review.mjs";
-import { text, ueberschriftZeile } from "./namen.mjs";
+import { erkennePraefix, erkenneUeberschrift, leseMarker, text, ueberschriftZeile } from "./namen.mjs";
+import { gesamtbild } from "./gesamtbild.mjs";
 import { vorgeschichteAktiv } from "./vorgeschichte.mjs";
 import { stichtagHinweis as stichtagText } from "./szenarien.mjs";
 
@@ -257,19 +258,25 @@ export function versionierteDateien() {
  *
  * Der Schalter `umfang` sagt, ob Gate I10 am Arbeitspaket prueft (Issue #2391, Plan #2386, E12);
  * wann er gilt, entscheidet der Aufrufer in `issue check-form`.
+ *
+ * Liegt in `wurzel` die Grobspezifikation oder das Architekturdokument und traegt das Dokument
+ * keinen Block zum Gesamtbild, kommt `{ art: "gesamtbild", meldung }` dazu (Issue #3004, Plan
+ * #2999 E12) — kein Gate, ohne `baustein` und `test`.
  */
-export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".", { szenarien = false, stichtagHinweis = false, umfang = false } = {}) {
+export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".", { szenarien = false, stichtagHinweis = false, umfang = false, festgeschrieben = false } = {}) {
   const stufe = stufeAusTitel(title);
   const { kopf, abschnitte } = zerlegeAbschnitte(body);
   const alleZeilen = [...kopf, ...abschnitte.flatMap((a) => a.zeilen)];
   let verstoesse;
   if (stufe === "fachlich") verstoesse = pruefeFachlich(abschnitte, alleZeilen, { szenarien });
-  else if (stufe === "plan") verstoesse = pruefePlan(kopf, abschnitte, alleZeilen, { vertragsRepos: config?.vertragsRepos });
+  else if (stufe === "plan") verstoesse = pruefePlan(kopf, abschnitte, alleZeilen, { vertragsRepos: config?.vertragsRepos, festgeschrieben });
   else verstoesse = pruefeIssue(abschnitte, config, title, wurzel, { umfang });
   const ergebnis = { ok: verstoesse.length === 0, stufe, verstoesse };
   const hinweise = stufe === "plan" ? pruefeTestNennung(abschnitte, normalisiereZeilenenden(body), dateien, config) : [];
   const vorgeschichte = vorgeschichteHinweis(body, stufe, config);
   if (vorgeschichte) hinweise.push(vorgeschichte);
+  const gesamtbildFehlt = gesamtbildHinweis(body, title, stufe, wurzel);
+  if (gesamtbildFehlt) hinweise.push(gesamtbildFehlt);
   if (stufe === "fachlich" && stichtagHinweis) hinweise.push({ art: "szenarien-stichtag", meldung: stichtagText() });
   if (hinweise.length > 0) ergebnis.hinweise = hinweise;
   return ergebnis;
@@ -282,4 +289,51 @@ function vorgeschichteHinweis(body, stufe, config) {
   const kopf = ueberschriftZeile("vorgeschichte", ebene);
   if (normalisiereZeilenenden(body).split("\n").some((zeile) => kopf.test(zeile))) return null;
   return { art: "vorgeschichte", meldung: text(TEXTE, stufe === "plan" ? "vorgeschichtePlan" : "vorgeschichteFachlich") };
+}
+
+// Eine Kopfzeile jeder Ebene; schliessende Rauten (`### Gesamtbild ###`) nimmt `kopfTitel` ab.
+const KOPFZEILE = /^ {0,3}#{1,6}(?=\s|$)(.*)$/;
+
+/** Der Titel einer Kopfzeile ohne schliessende Rauten, oder null, wenn die Zeile keine ist. */
+function kopfTitel(zeile) {
+  const kopf = KOPFZEILE.exec(zeile);
+  if (kopf === null) return null;
+  let titel = kopf[1].trimEnd();
+  while (titel.endsWith("#")) titel = titel.slice(0, -1);
+  return titel;
+}
+
+/**
+ * Ob die Karte den Hinweis zum Gesamtbild bekommen kann (Plan #2999 E12): Fachplan und Plan
+ * immer, ein Arbeitspaket nur mit `Plan:`-Zeile, `[Task]` immer, eine Idee erst mit
+ * `## Geklärter Stand`, `[Human]` nie.
+ */
+function gesamtbildPflicht(body, title, stufe) {
+  if (stufe !== "issue") return true;
+  const art = erkennePraefix(title);
+  if (art === "task") return true;
+  if (art === "idee") return body.split("\n").some((zeile) => ueberschriftZeile("geklaerterStand", 2).test(zeile));
+  if (art !== null) return false;
+  return herkunftNummern(body, "Plan").length > 0;
+}
+
+/** Ob der Body den Block traegt: eine Ueberschrift `Gesamtbild` jeder Ebene oder eine Zeile `Gesamtbild:`, beide Sprachen (E4, E13). */
+function traegtGesamtbild(body) {
+  return body.split("\n").some((zeile) => {
+    if (leseMarker(zeile)?.sache === "gesamtbild") return true;
+    const titel = kopfTitel(zeile);
+    return titel !== null && erkenneUeberschrift(titel) === "gesamtbild";
+  });
+}
+
+/**
+ * Der Hinweis auf einen fehlenden Block zum Gesamtbild, oder null (Issue #3004, Plan #2999 E12):
+ * nur, wenn in `wurzel` mindestens eines der beiden Dokumente liegt — sie sind freiwillig.
+ */
+function gesamtbildHinweis(body, title, stufe, wurzel) {
+  const inhalt = normalisiereZeilenenden(body);
+  if (!gesamtbildPflicht(inhalt, title, stufe) || traegtGesamtbild(inhalt)) return null;
+  const { grobspezifikation, architektur } = gesamtbild(wurzel);
+  if (!grobspezifikation.vorhanden && !architektur.vorhanden) return null;
+  return { art: "gesamtbild", meldung: text(TEXTE, "gesamtbildFehlt") };
 }

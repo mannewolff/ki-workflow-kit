@@ -27,6 +27,7 @@ import { SPRACHEN, erkenneLabel, labelName, erkenneMarker, leseMarker, markerNam
 import { meldungBauen } from "./meldung.mjs";
 import { szenarienVerstossIn } from "./szenarien.mjs";
 import { pruefeVertraege } from "./vertraege.mjs";
+import { pruefeFestgeschrieben } from "./festgeschrieben.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-geschuetzt.mjs (Issue #1526).
 import { TEXTE } from "../texte/board-geschuetzt.mjs";
@@ -458,11 +459,28 @@ function pruefeP6(name, zeilen) {
 }
 
 /**
+ * Der Stichtag von P15 (Issue #2985, Plan #2669 A4): Pläne, die an diesem Tag oder später
+ * angelegt wurden, tragen `### Festgeschriebenes Verhalten`; ältere am Board bleiben, wie sie sind.
+ */
+export const P15_STICHTAG = "2026-12-03";
+
+/**
+ * Ob P15 gilt: beim Prüfen einer Datei immer, an einer Karte ab dem Stichtag. Liefert der Tracker
+ * kein Anlagedatum (`created`), gilt die Karte als Altbestand — wie eine Nummer unter dem
+ * Stichtag bei F12.
+ */
+export function p15Pflicht({ datei = false, angelegt } = {}) {
+  if (datei) return true;
+  return typeof angelegt === "string" && /^\d{4}-\d{2}-\d{2}/.test(angelegt) && angelegt.slice(0, 10) >= P15_STICHTAG;
+}
+
+/**
  * Die Gates des Plans. P14 (Issue #1612, Plan #1611 E4, E14) prueft nur, wenn `vertragsRepos`
  * ein Partnerrepo nennt: Verträge mit dem anderen Repo stehen in fester Form und sind abgeglichen
- * oder unter `## Offene Fragen` gefragt.
+ * oder unter `## Offene Fragen` gefragt. P15 (Issue #2985, Plan #2669 A4) prueft nur mit
+ * `festgeschrieben: true`; ob es gilt, entscheidet der Aufrufer mit `p15Pflicht`.
  */
-export function pruefePlan(kopf, abschnitte, alleZeilen, { vertragsRepos } = {}) {
+export function pruefePlan(kopf, abschnitte, alleZeilen, { vertragsRepos, festgeschrieben = false } = {}) {
   const erwartet = CHECK_FORM_ABSCHNITTE.plan;
   const verstoesse = pruefeReihenfolge(abschnitte, erwartet).map((meldung) => ({ gate: "P1", meldung }));
   for (const a of abschnitte) {
@@ -477,7 +495,8 @@ export function pruefePlan(kopf, abschnitte, alleZeilen, { vertragsRepos } = {})
     const meldung = pruefeP6(a.titel, a.zeilen);
     if (meldung) verstoesse.push({ gate: "P6", meldung });
   }
-  return [...verstoesse, ...markerVerstoesse(alleZeilen, "P12", "planReview"), ...pruefeVertraege(abschnitte, { vertragsRepos })];
+  return [...verstoesse, ...markerVerstoesse(alleZeilen, "P12", "planReview"), ...pruefeVertraege(abschnitte, { vertragsRepos }),
+    ...(festgeschrieben === true ? pruefeFestgeschrieben(abschnitte) : [])];
 }
 
 /** I1 ueber die Reihenfolge hinaus: Abhaengigkeiten zuletzt. */

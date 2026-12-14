@@ -20,7 +20,8 @@ node .claude/kit/worktree.mjs code-review-run --commit <sha>
 ```
 
 Das Kommando liest den Stand seit `origin/<mainBranch>`, wählt den Prüfer, setzt Frist und
-Kostendeckel des Anlaufs und legt die Fundkarten an; das Ergebnis steht danach an den gelesenen
+Kostendeckel des Anlaufs, misst die Funde KRITISCH und WICHTIG und legt nur für die bestätigten Fundkarten an
+(Regel `R-finding-measurement`); das Ergebnis steht danach an den gelesenen
 Karten im Kommentar `## Code-Review vor dem Veröffentlichen`. Das alles tut das Kit, der Skill
 schreibt nichts davon selbst.
 Seine Ausgabe trägt das Feld `codeReview`. Ist es `null`, ist die Prüfung je Karte nicht
@@ -58,12 +59,43 @@ nach `ergebnis`:
 Bei `rot` endet `push main` ohne Push, nennt die Funde aus `zeile` und hält den Anlauf fest wie
 nach einem Nein (E11).
 
+**Gemessene Funde** (Regel `R-finding-measurement`). Auch bei `push main` von Hand misst
+`code-review-run` jeden Fund KRITISCH und WICHTIG aus Code-Review und Auftragstreue an Tatsachen,
+bevor daraus eine Karte wird; das Kit misst, der Skill nicht. Trägt `codeReview` das Feld
+`messungZeilen`, nennt der Skill jede Zeile unverändert: zuerst die Zahlenzeile — Funde,
+bestanden, durchgefallen, ungeklärt, bestätigt offen, daneben die Zahl der ungemessenen Sicherheitsfunde —,
+darunter je durchgefallenem und je ungeklärtem Fund eine Zeile mit Kennung und Grund und je
+offener Karte ihre Nummer. Ein durchgefallener oder ungeklärter Fund wird keine Karte; über ihn
+entscheidet der Mensch. Ein bestätigter Fund wird eine Karte im Backlog und wartet auf das GO:
+Selbst behoben wird nichts, es gibt keine Frage dazu, und veröffentlicht wird wie bisher. Ein
+Sicherheitsfund wird nicht gemessen und hält an wie bisher (Zweig `rot` oben). Im Teil für den
+PO steht dazu ein Satz in Alltagssprache: wie viele Hinweise der Prüfung sich bestätigt haben und
+als Aufgabe im Backlog warten und wie viele er selbst beurteilen soll; die Zeilen selbst stehen
+unter `Einzelheiten für den Support`.
+
+**Vermerkte Funde** (Regel `R-card-code-review`). `code-review-run` gibt dem Auftrag die offenen
+Karten der Pläne der gelesenen Karten mit (`--open-cards`). Baut eine davon einen Fund WICHTIG
+ausdrücklich laut ihrer Aufgabe, entsteht keine Fundkarte, sondern ein Kommentar
+`## Vermerkter Fund` an ihr, und die Zusammenfassung `zeile` nennt den Fund mit „vermerkt, baut #N“.
+Ein Fund KRITISCH wird nie vermerkt. Ist die bauende Karte im gelesenen Stand fertig, prüft das
+Code-Review ihre offenen Vermerke ausdrücklich nach; je Vermerk nennt das Ergebnis einen Ausgang:
+
+- `besteht` — der Fund wird eine Fundkarte mit Verweis auf die bauende Karte;
+- `behoben` — ein Kommentar „erledigt“ mit dem Commit des Anlaufs schließt den Vermerk;
+- `offen` — keine Antwort, kein Code-Review oder Ausfall; der nächste Anlauf nimmt ihn wieder auf;
+- `verworfen` — die bauende Karte ist archiviert oder ohne Commit in Done, und aus dem Vermerk wird
+  die Fundkarte.
+
+Das alles tut das Kit; der Skill legt keine Karte an, schreibt keinen Vermerk und nennt die
+Ausgänge aus `zeile` unverändert im Bericht. Kein Ausgang hält an.
+
 Funde WICHTIG und HINWEIS halten nicht an. Eine gemeinsame Frage mit der Sicherheitsprüfung gibt es
 nicht mehr: Die Sicherheitsprüfung fragt vorher, das Code-Review danach, und nur bei `rot`.
 
 **Bericht** (E10). Der Bericht nennt die Zeile zum Code-Review: Ergebnis, Funde je Stufe, Prüfer,
 Autor-Modelle der gelesenen Karten, Dauer und Kosten des Laufs dieses Anlaufs, frühere Versuche als
-Zahl und, wenn kein Code-Review lief, den Grund. Dazu nennt er jeden Eintrag aus `gemeldet` und den
+Zahl und, wenn kein Code-Review lief, den Grund. Darunter stehen die Zeilen aus `messungZeilen`. Je vermerktem Fund nennt er „vermerkt, baut #N“
+bzw. den Ausgang der Nachprüfung. Dazu nennt er jeden Eintrag aus `gemeldet` und den
 Eintrag zum Ausfall als „in die Sammelmeldung“. Hat der Mensch auf `rot` mit `ja` geantwortet, steht
 dort „ohne grünes Code-Review veröffentlicht“ mit dem `ergebnis`. Ohne Prüfung je Karte entfällt der
 Absatz.

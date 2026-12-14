@@ -33,6 +33,8 @@ export const TEXTE = Object.freeze({
     nachholenEntfaellt: "Integrationslauf nicht nachgeholt: In Pro deckt die Prüfung je Karte den Stand ab.",
     kartenpruefungStatt: "Prüfung je Karte statt Vorbereitung und Integrationslauf: gestartet (--card-check --detach).",
     kartenpruefungStattNicht: "Prüfung je Karte statt Vorbereitung und Integrationslauf: nicht gestartet, der Grund steht darüber; nachholen mit node .claude/kit/night.mjs --card-check --detach.",
+    uebertragungStatt: "Übertragung statt voller Prüfung, Vorbereitung und Integrationslauf: gestartet (--card-transfer --detach). Die volle Prüfung läuft vor dem Veröffentlichen.",
+    uebertragungStattNicht: "Übertragung statt voller Prüfung, Vorbereitung und Integrationslauf: nicht gestartet, der Grund steht darüber; nachholen mit node .claude/kit/night.mjs --card-transfer --detach.",
     vorbereitungStatt: "Vorbereitung der Veröffentlichung statt des Integrationslaufs: unveröffentlicht {pakete}.",
     vorbereitungPro: "Vorbereitung der Veröffentlichung: nicht gefahren, der Lauf endet mit dem lokalen Integrationslauf — {meldung}",
     keinNachholen: "Integrationslauf zweimal in Folge ohne Urteil — der Runner holt ihn nicht ein drittes Mal nach.",
@@ -49,6 +51,7 @@ export const TEXTE = Object.freeze({
     reparaturMenschMeldung: "Die Prüfung ist nach {runden} Reparaturrunden weiter rot; offene Funde: {pruefungen}; Reparaturkarten, die auf das GO warten: {karten}.",
     reparaturMenschGrenze: "{runden} Reparaturrunden",
     reparaturMenschWert: "weiter rot",
+    menschStandFehler: "Laufstand #{karte} wartet nicht geschrieben ({fehler}) — die Meldung steht, der Lauf geht weiter.",
     // Die Reparaturkarte je Ursache aus der Kartenpruefung (Issue #2152, Plan #2145, E9).
     ursacheTitel: "Kartenprüfung rot: {ursache}",
     poUrsacheWas: "Bei der automatischen Prüfung ist ein Fehler aufgetreten. Das Kit versucht, ihn mit dieser Karte selbst zu beheben.",
@@ -115,6 +118,8 @@ export const TEXTE = Object.freeze({
     nachholenEntfaellt: "Integration run not caught up: in Pro the card check covers the state.",
     kartenpruefungStatt: "Card check instead of preparation and integration run: started (--card-check --detach).",
     kartenpruefungStattNicht: "Card check instead of preparation and integration run: not started, the reason is above; catch up with node .claude/kit/night.mjs --card-check --detach.",
+    uebertragungStatt: "Transfer instead of full check, preparation and integration run: started (--card-transfer --detach). The full check runs before publishing.",
+    uebertragungStattNicht: "Transfer instead of full check, preparation and integration run: not started, the reason is above; catch up with node .claude/kit/night.mjs --card-transfer --detach.",
     vorbereitungStatt: "Release preparation instead of the integration run: unpublished {pakete}.",
     vorbereitungPro: "Release preparation: not run, the run ends with the local integration run — {meldung}",
     keinNachholen: "Integration run twice in a row without a verdict — the runner does not catch it up a third time.",
@@ -130,6 +135,7 @@ export const TEXTE = Object.freeze({
     reparaturMenschMeldung: "The check is still red after {runden} repair rounds; open findings: {pruefungen}; repair cards waiting for the GO: {karten}.",
     reparaturMenschGrenze: "{runden} repair rounds",
     reparaturMenschWert: "still red",
+    menschStandFehler: "Run status #{karte} waiting not written ({fehler}) — the notice stands, the run continues.",
     // The repair card per cause from the card check (Issue #2152, Plan #2145, E9).
     ursacheTitel: "Card check red: {ursache}",
     poUrsacheWas: "The automatic check found an error. The kit is trying to fix it on its own with this card.",

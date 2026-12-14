@@ -7,8 +7,8 @@
  * - Auftrag (A3): ein leerer Commit auf dem Zweig `publish-run/<pushCheck.branch>` am Code-Host, mit
  *   den Zeilen `Publish-Run: <id>`, `Merge-Production: yes|no`, `Requested-On: <rechner>` und
  *   `Requested-At: <zeit>`. Sein Elternteil ist der Stand wie bei der Pruefung je Karte:
- *   `origin/<mainBranch>`, darauf die fremden Pruefzweige, darauf die eigenen unveroeffentlichten
- *   Commits. Der Zweig liegt bewusst ausserhalb des Musters `<pushCheck.branch>-*`: `fremdeZweige`
+ *   `origin/<mainBranch>`, darauf die fremden Pruef- und Uebertragungszweige, darauf die eigenen
+ *   unveroeffentlichten Commits (Issue #3247). Der Zweig liegt bewusst ausserhalb des Musters `<pushCheck.branch>-*`: `fremdeZweige`
  *   sammelt ihn nicht ein, und der Build-Dienst startet fuer ihn nicht. Er liegt am Code-Host, weil
  *   der Rechner des Taktgebers Auftraege eines anderen Rechners sonst nicht uebernehmen kann.
  *   Angelegt wird er mit `--force-with-lease` auf „nicht vorhanden“: Ein zweiter Auftrag neben einem
@@ -70,6 +70,15 @@
  *   wiederholt, solange Frist (10 Minuten) und Kostendeckel des Anlaufs reichen; die Pruefschleife
  *   prueft ohne Code-Review.
  *
+ * - Funde (Issue #3258, Plan #3219 E9, E13): Nach dem ersten Code-Review am Endstand setzt der Lauf die
+ *   Karten der bestaetigten Funde im eigenen Worktree um wie eine Reparaturkarte (`--repair <N>`), ohne
+ *   Zug nach Ready, und kehrt mit ihren Commits als Reparaturcommits in die Phase `pruefen` zurueck. Das
+ *   Code-Review des naechsten Anlaufs ist die zweite Runde: Ihre bestaetigten Funde bleiben im Backlog,
+ *   und der Lauf veroeffentlicht. Die Runde steht unter `funde.runde`. Ungemessene Funde behebt er nie.
+ *   Scheitert eine Behebung (Issue #3259, E14), bleibt die Fundkarte ohne Commit im Backlog; macht ihr
+ *   Commit die Pruefung unbewegt rot, nimmt die Phase `herausnehmen` nur ihn heraus, die Fundkarte geht
+ *   ins Backlog, und die urspruengliche Karte bleibt im Stand. Beides zaehlt als bestaetigt, offen.
+ *
  * - Auslieferung (Issue #2710, A4, E12): mit `Merge-Production: yes` startet nach dem Veroeffentlichen
  *   die Phase `auslieferung` eine Sitzung `/merge-production` mit `KIT_PUBLISH_RUN` und liest ihr
  *   Ergebnis aus `.claude/publish-run-merge.json`. Bei Rot geht der Lauf zurueck in `reparieren` und
@@ -101,7 +110,7 @@ import { fileURLToPath } from "node:url";
 import { gitIm, worktreeAnlegen, worktreeEntfernen, worktreesAufraeumen } from "../board/arbeitskopie.mjs";
 import { ausgabe } from "../board/ausgabe.mjs";
 // SYNC: Die Vorgaben von Endzeit und Kostendeckel stehen in kit/board/config-arten.mjs (Issue #2697, E3).
-import { familieVon, MODELLVORGABE, VEROEFFENTLICHUNGSLAUF_VORGABEN } from "../board/config-arten.mjs";
+import { CODE_REVIEW_FRIST_VORGABE_MIN, codeReviewFristMs, familieVon, MODELLVORGABE, VEROEFFENTLICHUNGSLAUF_VORGABEN } from "../board/config-arten.mjs";
 import { mitEnglischenNamen } from "../board/config-namen.mjs";
 import { eintragFamilie } from "../board/issue-review.mjs";
 import { meldungBauen, prueferFuerBoard } from "../board/meldung.mjs";
@@ -113,6 +122,7 @@ import {
   veroeffentlichungsPulsLebt, veroeffentlichungsPulsStarten,
 } from "./laufstand.mjs";
 import { eintragen, sammelmeldungSchreiben, schluessel as eintragSchluessel } from "./meldungen.mjs";
+import { gemerkteHerausnahmen, herausnahmeEintrag, herausnahmenMerken } from "./herausnahmen.mjs";
 import { baumBeendenAufruf, laufModell, leseKennzahlen, sessionStart, stufenEinstellung } from "./session.mjs";
 
 import { TEXTE } from "../texte/night-veroeffentlichungslauf.mjs";
@@ -309,9 +319,11 @@ const auftragId = (zeit, rechner) => `${zeit.replaceAll(/[-:]/g, "").replace(/\.
 
 /**
  * Baut im eigenen Worktree den Stand wie die Pruefung je Karte (`origin/<mainBranch>`, fremde
- * Pruefzweige, eigene Commits, ihre noch offenen Reparaturen, ohne die Commits herausgenommener
- * Karten in Backlog) und liefert `{ commit }` oder `{ konflikt }` / `{ fehler }`. Ein Konflikt mit einem fremden Pruefzweig ist
- * ein Konflikt des Auftrags: Ohne ihn fehlten dessen Karten (Issue #2820).
+ * Pruefzweige und ueber `fremdeZweige` die fremden Uebertragungszweige, eigene Commits, ihre noch
+ * offenen Reparaturen, ohne die Commits herausgenommener Karten in Backlog) und liefert `{ commit }`
+ * oder `{ konflikt }` / `{ fehler }`. So traegt der Stand die fertigen Karten beider Rechner, auch
+ * ungepruefte (Issue #3247, Plan #3219, E3). Ein Konflikt mit einem fremden Pruef- oder
+ * Uebertragungszweig ist ein Konflikt des Auftrags: Ohne ihn fehlten dessen Karten (Issue #2820).
  */
 async function standBauen({ repoRoot, config, rechner, jetzt, melden, tracker, env }) {
   // Abgefangen: In Community fehlt der Teil; die Voraussetzungen haben das dann schon gemeldet.
@@ -375,13 +387,56 @@ function netzUmgebung(dir) {
 }
 
 /**
- * `--request`: legt den Auftrag an. Rueckgabe `{ ergebnis }` mit `angelegt` (samt `id`, `kopf`,
- * `basis`), `offen` (samt `id` des offenen Auftrags), `voraussetzung` (samt `gruende`), `konflikt`
- * oder `fehler` (samt `grund`).
+ * Braucht der Auftrag, den dieser Rechner gerade anlegt, eine Bestaetigung an der Tafel (Plan #3293,
+ * E3)? Rueckgabe `{ noetig, ab }` mit dem geladenen Baustein `ab` (kit/board/auftragsbestaetigung.mjs),
+ * in Community `{ fehler }`. Die ID des neuen Auftrags steht vor dem Anlegen noch nicht fest; dass er
+ * hier angelegt ist, gilt aber schon, darum steht ein Platzhalter fuer sie in `angelegt`. Es entscheiden
+ * damit allein `pacer.machine` und die lokale Marke des Taktgebers.
  */
-export async function auftragAnlegen({ repoRoot, config, mergeProduction = false, rechner = RECHNER, jetzt = () => new Date(), melden = zeileAus, tracker = null }) {
+async function bestaetigungFuerNeuen(repoRoot, config) {
+  const ab = await import("../board/auftragsbestaetigung.mjs").catch(() => null);
+  if (!ab) return { fehler: t("vPro") };
+  const neu = { id: "neuer-auftrag" };
+  const lokal = { taktgeber: taktgeberMarke(repoRoot), angelegt: [neu.id] };
+  return { noetig: ab.bestaetigungNoetig(mitEnglischenNamen(config ?? {}), lokal, neu), ab };
+}
+
+/**
+ * Legt nach dem Push den Eintrag des Auftrags an der Tafel an (Plan #3293, E1, E5): Lauf-ID, der
+ * Auftrags-Commit, `mergeProduction`, Rechner und Zeit des Auftrags und `expiresAt` aus
+ * `publishRun.deadline` ab der Zeit des Auftrags. `tafel` ist der Adapter der Tafel des Kits, ohne
+ * ihn der aus der Config. Scheitert das Anlegen, setzt sie den Abbruch auf den Auftragszweig.
+ * Rueckgabe `{ eintrag: { id, expiresAt } }` oder `{ grund }`.
+ */
+async function eintragFuerAuftrag({ ab, tafel, repoRoot, config, jetzt, melden, felder }) {
+  const expiresAt = endzeitBerechnen(laufGrenzen(config).endzeit, new Date(felder.requestedAt)).toISOString();
+  try {
+    const adapter = tafel ?? (await import("../board/adapter.mjs")).resolveTracker(config);
+    const { id } = await ab.eintragAnlegen(adapter, { ...felder, expiresAt });
+    return { eintrag: { id, expiresAt } };
+  } catch (err) {
+    const fehler = ersteZeile(String(err?.message ?? err)) || "?";
+    const abbruch = abbruchSetzen({ repoRoot, config, jetzt, melden });
+    return { grund: t(abbruch.ergebnis === "gesetzt" ? "tafelEintragGescheitert" : "tafelEintragOhneAbbruch", { id: felder.runId, fehler }) };
+  }
+}
+
+/**
+ * `--request`: legt den Auftrag an. Rueckgabe `{ ergebnis }` mit `angelegt` (samt `id`, `kopf`,
+ * `basis`, mit Bestaetigung auch `eintrag` `{ id, expiresAt }`), `offen` (samt `id` des offenen
+ * Auftrags), `voraussetzung` (samt `gruende`), `andereTafel` (samt `grund`), `konflikt` oder `fehler`
+ * (samt `grund`). Braucht der Auftrag eine Bestaetigung (Plan #3293, E3), entsteht er nur mit der Tafel
+ * des Kits (`issueTracker: toolbox`, E9), und nach dem Push liegt sein Eintrag an der Tafel; ohne
+ * Bestaetigung geht kein Aufruf an die Tafel. `tafel` ersetzt den Adapter der Tafel (Tests).
+ */
+export async function auftragAnlegen({ repoRoot, config, mergeProduction = false, rechner = RECHNER, jetzt = () => new Date(), melden = zeileAus, tracker = null, tafel = null }) {
   const fehlt = voraussetzungen(config, { wurzel: repoRoot });
   if (fehlt.length > 0) return { ergebnis: "voraussetzung", gruende: fehlt };
+  const bestaetigung = await bestaetigungFuerNeuen(repoRoot, config);
+  if (bestaetigung.fehler) return { ergebnis: "fehler", grund: bestaetigung.fehler };
+  if (bestaetigung.noetig && config?.issueTracker !== "toolbox") {
+    return { ergebnis: "andereTafel", grund: t("andereTafel", { tafel: config?.issueTracker ?? "?" }) };
+  }
   await netzBereit();
   const { befund: netzBefund, env } = netzSperre(repoRoot);
   if (netzBefund) return { ergebnis: "fehler", grund: netzBefund };
@@ -407,7 +462,13 @@ export async function auftragAnlegen({ repoRoot, config, mergeProduction = false
   }
   git(repoRoot, "update-ref", verfolgungsRef(zweig), kopf);
   laufIdMerken(repoRoot, id);
-  return { ergebnis: "angelegt", id, kopf, basis: stand.commit, zweig, mergeProduction };
+  angelegtMerken(repoRoot, id, { auftragCommit: kopf, mergeProduction });
+  if (!bestaetigung.noetig) return { ergebnis: "angelegt", id, kopf, basis: stand.commit, zweig, mergeProduction };
+  const felder = { runId: id, commit: kopf, mergeProduction, requestedOn: kennung, requestedAt: zeit };
+  const { eintrag, grund } = await eintragFuerAuftrag({ ab: bestaetigung.ab, tafel, repoRoot, config, jetzt, melden, felder });
+  if (!eintrag) return { ergebnis: "fehler", grund };
+  melden(t("tafelEintragAngelegt", { id, eintrag: eintrag.id, verfall: eintrag.expiresAt }));
+  return { ergebnis: "angelegt", id, kopf, basis: stand.commit, zweig, mergeProduction, eintrag };
 }
 
 // --- Abbruch (E13) ---
@@ -488,29 +549,57 @@ function laufKontenAus(roh) {
   return Object.fromEntries(Object.entries(ein).filter(([id, konto]) => textMitInhalt(id) && textMitInhalt(konto)));
 }
 
-/** Der Inhalt der Merkdatei als `{ ids, konto, laufKonten }`; ohne Datei oder unlesbar leer. */
+/**
+ * Der Inhalt der Merkdatei als `{ ids, konto, laufKonten, taktgeber, angelegt }`; ohne Datei oder
+ * unlesbar leer. `taktgeber` ist die lokale Marke „dieser Rechner ist Taktgeber“, nur ein echtes
+ * `true` zaehlt; `angelegt` sind die Lauf-IDs der Auftraege, die dieser Rechner selbst angelegt hat
+ * (Issue #3299, Plan #3293, E3).
+ */
 function merkdateiLesen(repoRoot) {
   try {
     const roh = JSON.parse(readFileSync(join(repoRoot, ...LAUF_IDS_DATEI.split("/")), "utf-8"));
-    return { ids: liste(roh?.ids).filter(textMitInhalt), konto: textMitInhalt(roh?.konto) ? roh.konto : null, laufKonten: laufKontenAus(roh?.laufKonten) };
+    return {
+      ids: liste(roh?.ids).filter(textMitInhalt),
+      konto: textMitInhalt(roh?.konto) ? roh.konto : null,
+      laufKonten: laufKontenAus(roh?.laufKonten),
+      taktgeber: roh?.taktgeber === true,
+      angelegt: liste(roh?.angelegt).filter(textMitInhalt),
+      bindungen: bindungenAus(roh?.bindungen),
+    };
   } catch {
-    return { ids: [], konto: null, laufKonten: {} };
+    return { ids: [], konto: null, laufKonten: {}, taktgeber: false, angelegt: [], bindungen: {} };
   }
 }
 
-/** Schreibt die Merkdatei atomar. Ein Schreibfehler wird geschluckt: Die Meldung fehlt dann, falsch wird nichts. */
-function merkdateiSchreiben(repoRoot, { ids, konto, laufKonten = {} }) {
+/**
+ * Schreibt die Merkdatei atomar. Jeder Aufrufer reicht den gelesenen Inhalt weiter, so bleiben
+ * `taktgeber` und `angelegt` bei jedem Schreiben erhalten (Issue #3299). Rueckgabe `{ ok, fehler? }`;
+ * die Merk-Funktionen der Lauf-IDs und Konten uebergehen einen Fehler: Die Meldung fehlt dann, falsch
+ * wird nichts.
+ */
+function merkdateiSchreiben(repoRoot, { ids, konto, laufKonten = {}, taktgeber = false, angelegt = [], bindungen = {} }) {
   try {
     const pfad = join(repoRoot, ...LAUF_IDS_DATEI.split("/"));
     mkdirSync(dirname(pfad), { recursive: true });
     const zwischen = `${pfad}.${process.pid}.tmp`;
     // Ein angesagtes Konto bleibt nur, solange seine Lauf-ID gemerkt ist.
     const behalten = Object.fromEntries(Object.entries(laufKonten).filter(([id]) => ids.includes(id)));
-    const daten = { ids, ...(konto ? { konto } : {}), ...(Object.keys(behalten).length > 0 ? { laufKonten: behalten } : {}) };
+    // Eine Bindung bleibt nur, solange ihre Lauf-ID unter `angelegt` steht (Issue #3327).
+    const gebunden = Object.fromEntries(Object.entries(bindungen).filter(([id]) => angelegt.includes(id)));
+    const daten = {
+      ids,
+      ...(konto ? { konto } : {}),
+      ...(Object.keys(behalten).length > 0 ? { laufKonten: behalten } : {}),
+      ...(taktgeber === true ? { taktgeber: true } : {}),
+      ...(angelegt.length > 0 ? { angelegt } : {}),
+      ...(Object.keys(gebunden).length > 0 ? { bindungen: gebunden } : {}),
+    };
     writeFileSync(zwischen, `${JSON.stringify(daten, null, 2)}\n`, "utf-8");
     renameSync(zwischen, pfad);
-  } catch {
+    return { ok: true };
+  } catch (err) {
     // Ohne Merken bleibt die Meldung dieses Laufs auf diesem Rechner unsichtbar.
+    return { ok: false, fehler: String(err?.message ?? err).split("\n")[0] };
   }
 }
 
@@ -528,6 +617,45 @@ export function laufIdMerken(repoRoot, id) {
   const vorher = merkdateiLesen(repoRoot);
   if (vorher.ids.includes(id)) return;
   merkdateiSchreiben(repoRoot, { ...vorher, ids: [...vorher.ids, id].slice(-LAUF_IDS_HOECHSTENS) });
+}
+
+/**
+ * Merkt `id` als Auftrag, den dieser Rechner selbst angelegt hat (Issue #3299), samt seiner Bindung
+ * `{ auftragCommit, mergeProduction }` (Issue #3327): Die Ausnahme von der Bestaetigung gilt nur fuer
+ * genau diesen Auftrags-Commit mit genau diesem Zusatz. Allein `auftragAnlegen` ruft das; eine ID vom
+ * Code-Host (`app run-status`) steht nur in `ids`.
+ */
+function angelegtMerken(repoRoot, id, { auftragCommit, mergeProduction }) {
+  const vorher = merkdateiLesen(repoRoot);
+  const angelegt = vorher.angelegt.includes(id) ? vorher.angelegt : [...vorher.angelegt, id].slice(-LAUF_IDS_HOECHSTENS);
+  merkdateiSchreiben(repoRoot, { ...vorher, angelegt, bindungen: { ...vorher.bindungen, [id]: { auftragCommit, mergeProduction: mergeProduction === true } } });
+}
+
+/** Die Bindungen der selbst angelegten Auftraege aus der Merkdatei; nur vollstaendige Eintraege. */
+function bindungenAus(roh) {
+  const ein = roh !== null && typeof roh === "object" && !Array.isArray(roh) ? roh : {};
+  return Object.fromEntries(Object.entries(ein).filter(([id, b]) => textMitInhalt(id) && textMitInhalt(b?.auftragCommit) && typeof b?.mergeProduction === "boolean")
+    .map(([id, b]) => [id, { auftragCommit: b.auftragCommit, mergeProduction: b.mergeProduction }]));
+}
+
+/** Die Lauf-IDs der Auftraege, die dieser Rechner selbst angelegt hat, in Merkfolge (Issue #3299). */
+export function angelegteLaufIds(repoRoot) {
+  return merkdateiLesen(repoRoot).angelegt;
+}
+
+/** Ob dieser Rechner die lokale Marke des Taktgebers traegt (Issue #3299, Plan #3293, E3). */
+export function taktgeberMarke(repoRoot) {
+  return merkdateiLesen(repoRoot).taktgeber;
+}
+
+/**
+ * Setzt (`wert === true`) oder loescht die lokale Marke des Taktgebers; die uebrigen Felder bleiben.
+ * Allein `pacer install|uninstall` ruft das, nie `publish-run install|uninstall`, das der Lauf selbst
+ * ruft. Rueckgabe `{ ok, fehler? }`.
+ */
+export function taktgeberMarkeSetzen(repoRoot, wert) {
+  const vorher = merkdateiLesen(repoRoot);
+  return merkdateiSchreiben(repoRoot, { ...vorher, taktgeber: wert === true });
 }
 
 /** Das Konto, mit dem das Kit auf diesem Rechner seine Meldungen schreibt, sonst `null` (Issue #2907). */
@@ -574,51 +702,7 @@ export function kontoMerken(repoRoot, konto) {
 // Eintrag entsprechen, den dieser Rechner beim Herausnehmen selbst festgehalten hat. Ein fremder
 // Kommentar nimmt so nichts heraus und hebt nichts auf.
 
-/** Die gemerkten Herausnahmen, relativ zur Hauptkopie. */
-export const HERAUSNAHMEN_DATEI = ".claude/publish-run-removed.json";
-
-/** So viele Herausnahmen bleiben gemerkt; die aeltesten fallen heraus. */
-const HERAUSNAHMEN_HOECHSTENS = 200;
-
-/** Ein Eintrag `{ laufId, karte, patches }` mit Text-Werten, sonst `null`. */
-function herausnahmeEintrag(roh) {
-  const laufId = typeof roh?.laufId === "string" ? roh.laufId.trim() : "";
-  const karte = roh?.karte === undefined || roh?.karte === null ? "" : String(roh.karte).trim();
-  const patches = liste(roh?.patches).filter((p) => typeof p === "string" && p.trim() !== "").map((p) => p.trim());
-  return laufId && karte ? { laufId, karte, patches } : null;
-}
-
-/** Die gemerkten Herausnahmen `[{ laufId, karte, patches }]` in Merkfolge; ohne Datei oder unlesbar keine. */
-export function gemerkteHerausnahmen(repoRoot) {
-  try {
-    const roh = JSON.parse(readFileSync(join(repoRoot, ...HERAUSNAHMEN_DATEI.split("/")), "utf-8"));
-    return liste(roh?.eintraege).map(herausnahmeEintrag).filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Merkt die Herausnahmen `eintraege` (`[{ karte, patches }]`) des Laufs `laufId`, bevor sie ans Board
- * gehen. Nur fuer Herausnahmen, die dieser Rechner selbst vornimmt. Ein Schreibfehler wird
- * geschluckt: Die Herausnahme zaehlt dann beim naechsten Auftrag nicht, der Commit wird erneut geprueft.
- */
-export function herausnahmenMerken(repoRoot, laufId, eintraege) {
-  const neu = liste(eintraege).map((e) => herausnahmeEintrag({ ...e, laufId })).filter(Boolean);
-  if (neu.length === 0) return;
-  const schluessel = (e) => `${e.laufId}\u0000${e.karte}`;
-  const ersetzt = new Set(neu.map(schluessel));
-  const alle = [...gemerkteHerausnahmen(repoRoot).filter((e) => !ersetzt.has(schluessel(e))), ...neu].slice(-HERAUSNAHMEN_HOECHSTENS);
-  try {
-    const pfad = join(repoRoot, ...HERAUSNAHMEN_DATEI.split("/"));
-    mkdirSync(dirname(pfad), { recursive: true });
-    const zwischen = `${pfad}.${process.pid}.tmp`;
-    writeFileSync(zwischen, `${JSON.stringify({ eintraege: alle }, null, 2)}\n`, "utf-8");
-    renameSync(zwischen, pfad);
-  } catch {
-    // Ohne Merken zaehlt die Herausnahme beim naechsten Auftrag nicht; falsch wird nichts.
-  }
-}
+export { HERAUSNAHMEN_DATEI, gemerkteHerausnahmen, herausnahmenMerken } from "./herausnahmen.mjs";
 
 /**
  * Die Herausnahmen, denen dieser Rechner traut: die gemerkten und die des laufenden Auftrags aus
@@ -631,7 +715,20 @@ export function vertrauteHerausnahmen(repoRoot) {
 }
 
 /** Der Auftrag, wie er im Zustand steht. */
-const auftragImZustand = (a) => ({ id: a.id, zweig: a.zweig, kopf: a.kopf, basis: a.basis, mergeProduction: a.mergeProduction, rechner: a.rechner, zeit: a.zeit });
+const auftragImZustand = (a) => ({
+  id: a.id, zweig: a.zweig, kopf: a.kopf, auftragCommit: a.auftragCommit ?? null, basis: a.basis, mergeProduction: a.mergeProduction, rechner: a.rechner, zeit: a.zeit,
+});
+
+/**
+ * Steht `auftrag` am Zweig noch so, wie `gebunden` ihn festhaelt (Issue #3327)? Verglichen werden der
+ * Auftrags-Commit und der Zusatz `merge production`, nicht der Kopf des Zweigs, der mit
+ * `Publish-Run-Account` weiterwandert. Ohne festgehaltenen Auftrags-Commit passt nichts: Eine Bindung,
+ * die sich nicht pruefen laesst, gilt nicht.
+ */
+function bindungPasst(gebunden, auftrag) {
+  return textMitInhalt(gebunden?.auftragCommit) && gebunden.auftragCommit === auftrag.auftragCommit
+    && typeof gebunden.mergeProduction === "boolean" && gebunden.mergeProduction === (auftrag.mergeProduction === true);
+}
 
 // --- Grenzen: Endzeit und Kostendeckel (Issue #2707, Plan #2642, E3; Fachplan #2635, Kriterium 2) ---
 
@@ -835,10 +932,19 @@ export function laufBeenden({ repoRoot, config, auftrag, melden = zeileAus, phas
  * mit `kein-auftrag`, `beendet` (die ID ist schon beendet; der Rest des Zweigs wird geraeumt),
  * `abgebrochen` (der Lauf endet), `nicht-begonnen` (eine Voraussetzung fehlt, samt `gruende`),
  * `unlesbar`, `lebt` (derselbe Auftrag laeuft noch: sein Puls ist juenger als 3 Minuten), `fortgesetzt`
- * (derselbe Auftrag steht schon im Zustand; der Neustart steht in `neustarts`) oder `uebernommen` (mit
- * der Endzeit im Zustand).
+ * (derselbe Auftrag steht schon im Zustand; der Neustart steht in `neustarts`), `wartet` (der Auftrag
+ * braucht eine Bestaetigung und hat keine gueltige, samt `grund`; Issue #3310) oder `uebernommen` (mit
+ * der Endzeit im Zustand, mit Bestaetigung auch `bestaetigung`). Passt der Eintrag nicht zum Auftrag
+ * oder arbeitet das Projekt mit einer anderen Tafel, endet der Auftrag sofort als `nicht-begonnen`
+ * (samt `gruende` und `grund`: `confirmation-mismatch` bzw. `other-board`; Issue #3312, E4, E9). Ist
+ * die Endzeit des Auftrags erreicht und er nicht gestartet, endet er als `verfallen` (samt `grund`
+ * `expired`; Issue #3313, E5), vor jeder Bewertung der Bestaetigung, auch einer gueltigen.
+ *
+ * Bestaetigt wird einmal, vor dem ersten Start (Plan #3293, E2): nur im Zweig der neuen Uebernahme,
+ * nach `voraussetzungen` und vor dem Schreiben der Phase `uebernommen`; der Zweig `fortgesetzt` fragt
+ * die Tafel nicht. `tafel` ersetzt den Adapter der Tafel (Tests), ohne ihn der aus der Config.
  */
-export function auftragUebernehmen({ repoRoot, config, jetzt = () => new Date(), melden = zeileAus, rechner = RECHNER }) {
+export async function auftragUebernehmen({ repoRoot, config, jetzt = () => new Date(), melden = zeileAus, rechner = RECHNER, tafel = null }) {
   const auftrag = auftragLesen({ repoRoot, config });
   if (!auftrag) {
     melden(t("keinAuftrag", { zweig: auftragZweig(config) ?? AUFTRAG_PRAEFIX }));
@@ -855,11 +961,8 @@ export function auftragUebernehmen({ repoRoot, config, jetzt = () => new Date(),
     return { ergebnis: "beendet", zustand: zustandLesen(repoRoot) };
   }
   const gleicherAuftrag = vorher.auftrag?.id === auftrag.id;
-  // Ein lebender Lauf wird nicht ein zweites Mal gefahren (E9): `--resume` endet sofort.
-  if (gleicherAuftrag && !auftrag.abbruch && veroeffentlichungsPulsLebt(vorher.puls, jetzt().getTime())) {
-    melden(t("laufLebt", { id: auftrag.id, puls: vorher.puls }));
-    return { ergebnis: "lebt", zustand: vorher };
-  }
+  const hindernis = gleicherAuftrag ? gleicheIdPruefen({ repoRoot, config, auftrag, vorher, jetzt, melden }) : null;
+  if (hindernis) return hindernis;
   const basisZustand = gleicherAuftrag ? vorher : { ...leererZustand(), beendet: vorher.beendet };
   const zustand = { ...basisZustand, auftrag: { ...auftragImZustand(auftrag), kopf: auftrag.kopf }, laufRechner: rechnerKennung(rechner) };
   if (auftrag.abbruch) {
@@ -885,12 +988,190 @@ export function auftragUebernehmen({ repoRoot, config, jetzt = () => new Date(),
     melden(t("auftragFortgesetzt", { id: auftrag.id, phase: weiter.phase, runde: weiter.runde }));
     return { ergebnis: "fortgesetzt", zustand: weiter };
   }
+  const pruefung = await bestaetigungPruefen({ repoRoot, config, auftrag, vorher, melden, tafel, jetzt });
+  if (!pruefung.gueltig) return ohneBestaetigung({ repoRoot, config, auftrag, zustand, pruefung, melden });
   const start = jetzt();
-  const neu = { ...zustand, phase: "uebernommen", uebernommenAm: start.toISOString(), endzeit: endzeitBerechnen(laufGrenzen(config).endzeit, start).toISOString() };
+  const neu = {
+    ...zustand, phase: "uebernommen", uebernommenAm: start.toISOString(), endzeit: endzeitBerechnen(laufGrenzen(config).endzeit, start).toISOString(),
+    ...(pruefung.bestaetigung ? { bestaetigung: pruefung.bestaetigung } : {}),
+  };
   zustandSchreiben(repoRoot, neu);
+  if (pruefung.bestaetigung) {
+    melden(t("auftragBestaetigt", { id: auftrag.id, person: pruefung.bestaetigung.person ?? "?", zeit: pruefung.bestaetigung.zeit ?? "?" }));
+    await standSetzen(pruefung, { state: "started", reason: null, text: null }, melden);
+  }
   melden(t("auftragUebernommen", { id: auftrag.id, rechner: auftrag.rechner ?? "?", zeit: auftrag.zeit ?? "?", phase: neu.phase, merge: t(auftrag.mergeProduction ? "ja" : "nein") }));
   melden(t("grenzenGesetzt", { endzeit: neu.endzeit, deckel: laufGrenzen(config).kostenUsd }));
   return { ergebnis: "uebernommen", zustand: neu };
+}
+
+// --- Bestaetigung vor dem ersten Start (Issue #3310, #3312, Plan #3293, E2, E3, E4, E5, E8, E9) ---
+
+/**
+ * Steht der Auftrag mit der ID des Zustands erneut an (`auftragUebernehmen`), haelt ihn zweierlei auf:
+ * Ein lebender Lauf wird nicht ein zweites Mal gefahren (E9), `--resume` endet sofort mit `lebt`. Und
+ * gleiche ID heisst nicht gleicher Auftrag (Issue #3327): Wer den Zweig ueberschreiben kann, kann
+ * dieselbe ID auf einen anderen Stand oder mit anderem Zusatz legen. Das Fortsetzen fragt die Tafel
+ * nicht, darum bindet es an den beim ersten Start festgehaltenen Auftrags-Commit. Rueckgabe das
+ * Ergebnis fuer `auftragUebernehmen`, ohne Hindernis `null`.
+ */
+function gleicheIdPruefen({ repoRoot, config, auftrag, vorher, jetzt, melden }) {
+  if (!auftrag.abbruch && veroeffentlichungsPulsLebt(vorher.puls, jetzt().getTime())) {
+    melden(t("laufLebt", { id: auftrag.id, puls: vorher.puls }));
+    return { ergebnis: "lebt", zustand: vorher };
+  }
+  return bindungPasst(vorher.auftrag, auftrag) ? null : auftragGeaendertBeenden({ repoRoot, config, auftrag, melden });
+}
+
+/**
+ * Der Auftrag am Zweig weicht vom festgehaltenen ab (Issue #3327): Er laeuft nicht, die ID gilt als
+ * beendet, und der Zweig wird geraeumt. Der Zustand behaelt den festgehaltenen Auftrag; was am Zweig
+ * steht, wird nicht uebernommen.
+ */
+function auftragGeaendertBeenden({ repoRoot, config, auftrag, melden }) {
+  const satz = t("auftragAbgelehnt", { id: auftrag.id, satz: t("abgelehnt_order-changed") });
+  melden(satz);
+  laufBeenden({ repoRoot, config, auftrag, melden, phase: "nicht-begonnen", grund: satz });
+  return { ergebnis: "nicht-begonnen", grund: "order-changed", gruende: [{ grund: satz }], zustand: zustandLesen(repoRoot) };
+}
+
+/**
+ * Das Ergebnis von `auftragUebernehmen` ohne gueltige Bestaetigung: Ein unpassender Auftrag oder einer
+ * an einer anderen Tafel (`pruefung.beenden`) laeuft gar nicht und endet als `nicht-begonnen`
+ * (Plan #3293, E4, E9); jeder andere wartet.
+ */
+function ohneBestaetigung({ repoRoot, config, auftrag, zustand, pruefung, melden }) {
+  if (!pruefung.beenden) {
+    melden(t("auftragWartet", { id: auftrag.id, grund: pruefung.grund }));
+    return { ergebnis: "wartet", grund: pruefung.grund, zustand: zustandLesen(repoRoot) };
+  }
+  melden(pruefung.satz);
+  zustandSchreiben(repoRoot, zustand);
+  // Ein verfallener Auftrag endet wie ein nicht begonnener, nur unter eigener Phase (Issue #3313, E5).
+  const phase = pruefung.verfallen ? "verfallen" : "nicht-begonnen";
+  laufBeenden({ repoRoot, config, auftrag, melden, phase, grund: pruefung.satz });
+  return { ergebnis: phase, grund: pruefung.grund, gruende: [{ grund: pruefung.satz }], zustand: zustandLesen(repoRoot) };
+}
+
+/**
+ * Prueft vor der neuen Uebernahme, ob `auftrag` eine Bestaetigung braucht und ob sie gilt. Rueckgabe
+ * `{ gueltig: true }` ohne Pflicht (kein Aufruf an die Tafel), `{ gueltig: true, bestaetigung: { person,
+ * zeit }, ab, adapter, eintrag }` mit gueltiger Bestaetigung, `{ gueltig: false, beenden: true, grund,
+ * satz }`, wenn der Auftrag sofort endet, sonst `{ gueltig: false, grund }`.
+ *
+ * - Andere Tafel (E9): Ist `issueTracker` nicht `toolbox`, endet der Auftrag mit dem Grund
+ *   `other-board`, ohne Aufruf an eine Tafel. `tafel` steht in Tests fuer die Tafel des Kits.
+ * - Kein Eintrag (V3 antwortet `404`, E4, E5): Der Rechner des Taktgebers legt ihn nach V2 selbst an,
+ *   mit den Feldern des Auftrags auf dem Zweig und `expiresAt` aus `Requested-At`; geurteilt wird wie
+ *   ohne Eintrag, der Auftrag wartet.
+ * - Verfall (Issue #3313, E5): Ist `expiresAt` des Eintrags erreicht (ohne Eintrag oder ohne lesbares
+ *   `expiresAt` die Endzeit aus `Requested-At` und `publishRun.deadline`) oder steht der Eintrag schon
+ *   auf `expired`, geht der Stand `expired` mit dem Grund `expired` an den Eintrag, und der Auftrag
+ *   endet (`verfallen: true`). Das gilt vor jeder Bewertung der Bestaetigung; ohne Eintrag entsteht
+ *   keiner mehr.
+ * - Unpassender Eintrag (E4): Der Stand `rejected` mit `confirmation-mismatch` geht an den Eintrag,
+ *   der Auftrag endet.
+ *
+ * Ohne gueltige Bestaetigung geht der Grund mit dem Stand `open` und seinem Satz an den Eintrag, aber
+ * nur einmal je Wechsel des Grunds; der Zustand fuehrt dafuer `wartet` (`{ id, grund, gemeldet }`),
+ * ohne `auftrag` zu setzen, damit der naechste Abholversuch nicht als Fortsetzen gilt. Ein Fehler beim
+ * Lesen oder Anlegen wirft: Der Lauf beginnt dann nicht.
+ */
+async function bestaetigungPruefen({ repoRoot, config, auftrag, vorher, melden, tafel, jetzt = () => new Date() }) {
+  const ab = await import("../board/auftragsbestaetigung.mjs").catch(() => null);
+  if (!ab) return wartenVermerken({ repoRoot, vorher, auftrag, grund: "confirmation-missing" });
+  const merk = merkdateiLesen(repoRoot);
+  const lokal = { taktgeber: merk.taktgeber, angelegt: merk.angelegt };
+  if (!ab.bestaetigungNoetig(mitEnglischenNamen(config ?? {}), lokal, auftrag)) {
+    // Die Ausnahme fuer einen selbst angelegten Auftrag gilt nur fuer den Auftrags-Commit und den Zusatz,
+    // die beim Anlegen festgehalten wurden (Issue #3327); eine Abweichung endet wie ein unpassender Eintrag.
+    if (bindungPasst(merk.bindungen[auftrag.id], auftrag)) return { gueltig: true };
+    return { gueltig: false, beenden: true, grund: "order-changed", satz: t("auftragAbgelehnt", { id: auftrag.id, satz: t("abgelehnt_order-changed") }) };
+  }
+  if (!tafel && config?.issueTracker !== "toolbox") {
+    return { gueltig: false, beenden: true, grund: "other-board", satz: t("andereTafelVorgefunden", { id: auftrag.id, tafel: config?.issueTracker ?? "?" }) };
+  }
+  const adapter = tafel ?? (await import("../board/adapter.mjs")).resolveTracker(config);
+  const gelesen = await ab.eintragLesen(adapter, auftrag.id);
+  const verfall = verfallVon(gelesen, auftrag, config, jetzt);
+  if (verfall) {
+    const satz = t("verfallenSatz", { verfall: verfall.expiresAt ?? "?" });
+    if (gelesen?.id && gelesen.state !== "expired") await standSetzen({ ab, adapter, eintrag: gelesen }, { state: "expired", reason: "expired", text: satz }, melden);
+    return { gueltig: false, beenden: true, verfallen: true, grund: "expired", satz: t("auftragVerfallen", { id: auftrag.id, satz }) };
+  }
+  const zugang = await adapter.zugangArt();
+  const urteil = ab.bestaetigungBewerten(gelesen, auftrag, zugang);
+  if (urteil.gueltig) return { gueltig: true, bestaetigung: { person: urteil.person, zeit: urteil.zeit }, ab, adapter, eintrag: gelesen };
+  if (urteil.grund === "confirmation-mismatch") {
+    const satz = t("abgelehnt_confirmation-mismatch");
+    await standSetzen({ ab, adapter, eintrag: gelesen }, { state: "rejected", reason: urteil.grund, text: satz }, melden);
+    return { gueltig: false, beenden: true, grund: urteil.grund, satz: t("auftragAbgelehnt", { id: auftrag.id, satz }) };
+  }
+  const eintrag = gelesen ?? await eintragNachholen({ ab, adapter, config, auftrag, jetzt, melden });
+  return wartenVermerken({ repoRoot, vorher, auftrag, grund: urteil.grund, ab, adapter, eintrag, melden });
+}
+
+/**
+ * Ist der Auftrag verfallen (Issue #3313, Plan #3293, E5)? Massgeblich ist `expiresAt` des Eintrags,
+ * ohne Eintrag oder ohne lesbares `expiresAt` die Endzeit aus `Requested-At` und
+ * `publishRun.deadline`; ohne lesbare Zeit des Auftrags verfaellt er nicht. Ein Eintrag im Stand
+ * `expired` gilt als verfallen. Rueckgabe `{ expiresAt }` (ISO-Zeit oder `null`) oder `null`.
+ */
+function verfallVon(eintrag, auftrag, config, jetzt) {
+  let grenze = Date.parse(eintrag?.expiresAt ?? "");
+  if (!Number.isFinite(grenze)) {
+    const angefragt = new Date(auftrag.zeit ?? Number.NaN);
+    grenze = Number.isNaN(angefragt.getTime()) ? Number.NaN : endzeitBerechnen(laufGrenzen(config).endzeit, angefragt).getTime();
+  }
+  const expiresAt = Number.isFinite(grenze) ? new Date(grenze).toISOString() : null;
+  if (eintrag?.state === "expired") return { expiresAt };
+  return expiresAt !== null && jetzt().getTime() >= grenze ? { expiresAt } : null;
+}
+
+/**
+ * Legt den fehlenden Eintrag zum Auftrag an der Tafel an (V2; Plan #3293, E4, E5): `runId`, der
+ * Auftrags-Commit, `mergeProduction`, `Requested-On` und `Requested-At` vom Zweig, `expiresAt` aus
+ * `publishRun.deadline` ab `Requested-At` (unlesbar: ab jetzt). Rueckgabe `{ id, expiresAt }`.
+ */
+async function eintragNachholen({ ab, adapter, config, auftrag, jetzt, melden }) {
+  const angefragt = new Date(auftrag.zeit ?? Number.NaN);
+  const beginn = Number.isNaN(angefragt.getTime()) ? jetzt() : angefragt;
+  const expiresAt = endzeitBerechnen(laufGrenzen(config).endzeit, beginn).toISOString();
+  const felder = {
+    runId: auftrag.id, commit: auftrag.auftragCommit, mergeProduction: auftrag.mergeProduction === true,
+    requestedOn: auftrag.rechner, requestedAt: auftrag.zeit, expiresAt,
+  };
+  const { id } = await ab.eintragAnlegen(adapter, felder);
+  melden(t("tafelEintragNachgeholt", { id: auftrag.id, eintrag: id, verfall: expiresAt }));
+  return { id, expiresAt };
+}
+
+/**
+ * Vermerkt den Grund des Wartens im Zustand und meldet ihn an den Eintrag, wenn er sich gegenueber dem
+ * zuletzt gemeldeten geaendert hat.
+ */
+async function wartenVermerken({ repoRoot, vorher, auftrag, grund, ab = null, adapter = null, eintrag = null, melden = zeileAus }) {
+  const bisher = vorher.wartet?.id === auftrag.id ? vorher.wartet : null;
+  let gemeldet = bisher?.grund === grund && bisher.gemeldet === true;
+  if (!gemeldet && eintrag?.id) {
+    const satz = t(`wartet_${grund}`, { adresse: eintrag.approversUrl || t("approversOrt") });
+    gemeldet = await standSetzen({ ab, adapter, eintrag }, { state: "open", reason: grund, text: satz }, melden);
+  }
+  // Eintrag und Verfall nennt `app run-status` beim wartenden Auftrag (Issue #3313).
+  const wartet = { id: auftrag.id, grund, gemeldet, eintrag: eintrag?.id ?? null, expiresAt: eintrag?.expiresAt ?? null };
+  zustandSchreiben(repoRoot, { ...zustandLesen(repoRoot), wartet });
+  return { gueltig: false, grund };
+}
+
+/** Setzt den Stand am Eintrag; ein Fehlschlag wird gemeldet und haelt nicht an. Rueckgabe, ob er gesetzt ist. */
+async function standSetzen({ ab, adapter, eintrag }, stand, melden) {
+  try {
+    await ab.standMelden(adapter, eintrag.id, stand);
+    return true;
+  } catch (err) {
+    melden(t("tafelStandGescheitert", { eintrag: eintrag.id, fehler: ersteZeile(String(err?.message ?? err)) || "?" }));
+    return false;
+  }
 }
 
 // --- Die Pruefschleife (Issue #2704, Plan #2642, A2, E4, E5, E8, E13) ---
@@ -1050,10 +1331,63 @@ async function ohneHerausgenommene(repoRoot, commits, zustand) {
   return commits.filter((c) => !aus.has(c));
 }
 
-/** Startet die Pruefung je Karte, die waehrend des Laufs angefordert wurde, losgeloest (A2). */
-function nachlaufStarten(repoRoot) {
+/**
+ * Die Zusammenfassung fuer `issue repair` aus den Ursachen einer roten Pruefung, die bei der
+ * Wiederholung gruen wurde (Issue #3138, Plan #3123, E14): je rotem Pruefkommando ein Eintrag mit
+ * `gewackelt` und den Testdateien aus seiner Zeile der roten Testdateien. Ursachen aus Einrichtung,
+ * Codeanalyse und Code-Review sind keine Tests und ergeben keinen Eintrag; die Sicherheitspruefung
+ * steht nicht unter `ursachen`.
+ */
+export function wacklerSumme(pruefung) {
+  const laufen = [];
+  for (const u of liste(pruefung?.ursachen)) {
+    if (typeof u?.cmd !== "string" || u.cmd === "" || u.art || u.codeanalyse || u.codeReview) continue;
+    const testdateien = liste(u.testdateien).filter((d) => /^test\/\S+$/.test(String(d)));
+    const da = laufen.find((e) => e.cmd === u.cmd);
+    if (da) da.gewackelt.testdateien = [...new Set([...da.gewackelt.testdateien, ...testdateien])];
+    else laufen.push({ cmd: u.cmd, ergebnis: "gruen", gewackelt: { protokoll: null, testdateien } });
+  }
+  return { laufen, verursacher: [] };
+}
+
+/**
+ * Legt ueber `issue repair` (kit/board/reparatur.mjs, der eine Anlegeweg, E13) die Karten zu einem
+ * Wackler an, mit der Liste des Runners unter der Art `wackler`. `board` ersetzt den Aufruf von
+ * board.mjs. Ein Fehler wird gemeldet und haelt den Lauf nicht auf: Der Stand ist gruen.
+ */
+async function wacklerKartenAnlegen({ repoRoot, pruefung, board, melden }) {
+  const summe = wacklerSumme(pruefung);
+  if (summe.laufen.length === 0) return;
+  try {
+    const { boardAufruf, reparaturKarten, reparaturlisteLesen, reparaturlisteSchreiben } = await import("../board/reparatur.mjs");
+    const eigene = {
+      eintrag: (id, art) => reparaturlisteLesen(repoRoot).find((e) => e.karte === String(id) && e.art === art) ?? null,
+      eintragen: (neu) => reparaturlisteSchreiben([...reparaturlisteLesen(repoRoot).filter((e) => e.karte !== neu.karte), neu], repoRoot),
+    };
+    const erg = await reparaturKarten(summe, { board: board ?? boardAufruf(repoRoot), liste: eigene });
+    for (const k of erg.wackler?.angelegt ?? []) melden(t("wacklerKarte", { ursache: k.ursache, karte: k.id }));
+    for (const k of erg.wackler?.kommentiert ?? []) melden(t("wacklerKommentiert", { ursache: k.ursache, karte: k.id }));
+  } catch (err) {
+    melden(t("wacklerKarteGescheitert", { ursachen: summe.laufen.map((e) => e.cmd).join(", "), fehler: String(err?.message ?? err).split("\n")[0] }));
+  }
+}
+
+/**
+ * Die Argumente fuer `night.mjs` im Nachlauf (A2; Issue #3247, Plan #3219, E2): in Pro mit
+ * Build-Dienst die Uebertragung (`--card-transfer --detach`), sonst die Pruefung je Karte wie bisher.
+ * Die Entscheidung trifft `vollePruefungVonSelbst` des Pro-Teils `kp`.
+ */
+export function nachlaufArgumente(kp, config, { wurzel } = {}) {
+  return kp.vollePruefungVonSelbst(config ?? {}, { wurzel }) ? ["--card-check"] : UEBERTRAGUNG_NACHLAUF;
+}
+
+/** Die Argumente des Nachlaufs, der die Uebertragung startet (Issue #3247, #3280). */
+const UEBERTRAGUNG_NACHLAUF = Object.freeze(["--card-transfer", "--detach"]);
+
+/** Startet den Nachlauf mit `args` aus `nachlaufArgumente` losgeloest (A2). */
+function nachlaufStarten(repoRoot, args) {
   const night = fileURLToPath(new URL("../night.mjs", import.meta.url));
-  const kind = spawn(nodeBinaer(), [night, "--card-check"], { cwd: repoRoot, detached: true, stdio: "ignore" });
+  const kind = spawn(nodeBinaer(), [night, ...args], { cwd: repoRoot, detached: true, stdio: "ignore" });
   kind.on("error", () => {});
   kind.unref();
 }
@@ -1066,14 +1400,15 @@ function schleifenUmgebung(umgebung, { repoRoot, config, melden, kp }) {
     pulsSchlafe: (ms) => new Promise((weiter) => setTimeout(weiter, ms).unref()),
     pulsMs: PULS_MS, sperreTakt: SPERRE_TAKT_MS, stoerungMs: STOERUNG_WARTEN_MS, kontingentMs: VORFLUG_ENGPASS_WARTEZEIT_MS,
     pid: process.pid, lebt: undefined, pruefUmgebung: {},
-    nachlaufStarten: () => nachlaufStarten(repoRoot),
+    nachlaufStarten: (args) => nachlaufStarten(repoRoot, args),
     teileBeenden: () => kp.laufendeTeileBeenden({ repoRoot, config, melden }),
     // Das Board der Phase herausnehmen (Issue #2706): Karten lesen, kommentieren, nach Backlog ziehen.
     tracker: async (cfg) => (await import("../board/adapter.mjs")).resolveTracker(cfg),
     ...umgebung,
   };
   // Beim Pruefen entsteht keine Reparaturkarte: Reparieren ist die Phase `reparieren` des Laufs.
-  u.pruefen ??= (stand, { again }) => kp.standPruefen({ repoRoot, config, stand, melden, again, umgebung: { reparatur: async () => [], ...u.pruefUmgebung } });
+  // Ohne Urteil wiederholt hier der Lauf selbst (Fachplan #2855, Kriterium 8), nicht die Pruefung je Karte (Issue #3067, E9).
+  u.pruefen ??= (stand, { again }) => kp.standPruefen({ repoRoot, config, stand, melden, again, wiederholen: false, umgebung: { reparatur: async () => [], ...u.pruefUmgebung } });
   // Die Phase veroeffentlichen (Issue #2709): `worktree.mjs publish-run` im selben Prozess; `publishUmgebung` ersetzt dort die Folgeaufrufe.
   u.veroeffentlichen ??= async ({ id, teil }) => (await import("../worktree.mjs")).laufVeroeffentlichen({ repoRoot, config, id, teil, umgebung: u.publishUmgebung ?? {} });
   // Das Code-Review am Endstand (Issue #2845): `codeReviewPruefen` aus kit/night/codereview.mjs.
@@ -1129,10 +1464,13 @@ function laufWache({ repoRoot, config, auftrag, melden, u, kp }) {
   const freigeben = (nachEnde) => {
     if (!lage.gesperrt) return;
     lage.gesperrt = false;
-    const { nachlauf } = kp.sperreDesLaufsFreigeben(repoRoot, u.pid);
-    if (!nachEnde || !nachlauf) return;
-    melden(t("nachlaufStartet"));
-    u.nachlaufStarten();
+    const { nachlauf, uebertragungNachlauf } = kp.sperreDesLaufsFreigeben(repoRoot, u.pid);
+    if (!nachEnde || !(nachlauf || uebertragungNachlauf)) return;
+    // In Pro mit Build-Dienst startet die volle Pruefung nicht von selbst, an ihre Stelle tritt die Uebertragung (Issue #3247);
+    // eine neben dem Lauf gesperrte Uebertragung startet in jedem Fall als Uebertragung (Issue #3280).
+    const args = nachlauf ? nachlaufArgumente(kp, config, { wurzel: repoRoot }) : UEBERTRAGUNG_NACHLAUF;
+    melden(t(args[0] === "--card-check" ? "nachlaufStartet" : "nachlaufUebertragungStartet"));
+    u.nachlaufStarten(args);
   };
   const ende = (ausgangRoh, detailRoh) => {
     // Nach dem Veroeffentlichen endet jeder andere Ausgang ohne Pull Request (Issue #2710): veroeffentlicht ist schon.
@@ -1264,6 +1602,8 @@ export async function pruefSchleife({ repoRoot, config, melden = zeileAus, rechn
     const zweite = await mitTakt(u.pruefen(stand, { again: true }));
     const danach = artVon(zweite);
     eintragen({ art: danach === "gruen" ? "wackler" : "echt", pruefung: pruefungVon(erste, "echt"), grund: grundVon(erste), wartezeitS: 0 });
+    // Neben dem Eintrag eine Karte je Kommando und roter Testdatei der ersten Pruefung (Issue #3138, E13, E14).
+    if (danach === "gruen") await wacklerKartenAnlegen({ repoRoot, pruefung: erste, board: u.wacklerBoard, melden });
     return { pruefung: zweite, art: danach };
   };
 
@@ -1307,6 +1647,9 @@ export async function pruefSchleife({ repoRoot, config, melden = zeileAus, rechn
     } finally {
       gebaut.entfernen?.();
     }
+    // Eine Pruefung, die nur Texte liest und ohne Messdaten gruen blieb, wird ein Eintrag der
+    // Sammelmeldung dieses Laufs (Issue #3141, Plan #3123, E4); ein offener Schluessel entsteht nicht neu.
+    for (const eintrag of kp.ohneMessdatenEintraege?.(ergebnis.pruefung) ?? []) laufEintrag(repoRoot, auftrag, eintrag, melden);
     // Ein Abbruch waehrend der Pruefung beendet den Lauf vor dem naechsten Schritt (E13).
     if (abbruchDa()) return ende("abbruch", t("grundAbbruch", { zeit: lage.abbruch }));
     return handeln(ergebnis, gebaut);
@@ -1483,9 +1826,11 @@ async function reparaturkartenFuer({ kp, u, config, repoRoot, zustand, zuReparie
 
 /**
  * Stellt Reparaturen, Zeit und Kosten in der Statusdatei der Pruefung je Karte auf den Stand `vorher`
- * zurueck: Die Runde des Laufs zaehlt nicht in den Rahmen des Tages. Rueckgabe die Kosten der Runde in USD.
+ * zurueck: Die Runde des Laufs zaehlt nicht in den Rahmen des Tages. Rueckgabe die Kosten der Runde in
+ * USD, gezaehlt im Prozess seit `kostenVorher`: Ein Gruen der Nachpruefung setzt den Rahmen der
+ * Statusdatei auf null (Issue #3090).
  */
-function statusZurueck(kp, repoRoot, vorher) {
+function statusZurueck(kp, repoRoot, vorher, kostenVorher) {
   const nach = kp.statusLesen(repoRoot);
   const neu = { ...nach, kreislauf: { ...nach.kreislauf, zeitMs: vorher.kreislauf?.zeitMs ?? 0, laeuft: null } };
   for (const feld of ["reparaturCommits", "kosten"]) {
@@ -1493,7 +1838,7 @@ function statusZurueck(kp, repoRoot, vorher) {
     else neu[feld] = vorher[feld];
   }
   kp.statusSchreiben(repoRoot, neu);
-  return Math.max(0, (Number(nach.kosten?.kostenSumme) || 0) - (Number(vorher.kosten?.kostenSumme) || 0));
+  return Math.round(Math.max(0, kp.kostenStand().summe - kostenVorher) * 1e6) / 1e6;
 }
 
 /**
@@ -1517,6 +1862,7 @@ async function rundeFahren({ kp, u, repoRoot, config, rechner, melden, zustand, 
   });
   const versuchJe = new Map(plan.map((p) => [p.offen.ursache, (Number(p.eintrag.versuche) || 0) + 1]));
   const vorher = kp.statusLesen(repoRoot);
+  const kostenVorher = kp.kostenStand().summe;
   const vorDemVersuch = async (ursache) => {
     // Jeder Versuch beginnt mit vollem Rahmen; zurueckgestellt wird nach der Runde.
     const status = kp.statusLesen(repoRoot);
@@ -1528,7 +1874,7 @@ async function rundeFahren({ kp, u, repoRoot, config, rechner, melden, zustand, 
   try {
     runde = await kp.einVersuch(kontext, plan.map((p) => ({ ursache: p.offen.ursache, karte: p.karte })), { vorher: vorDemVersuch });
   } finally {
-    kosten = statusZurueck(kp, repoRoot, vorher);
+    kosten = statusZurueck(kp, repoRoot, vorher, kostenVorher);
   }
   return { runde, kosten };
 }
@@ -1602,8 +1948,10 @@ async function reparaturRunde({ kp, u, repoRoot, config, rechner, melden, wache,
   const zustand = zustandLesen(repoRoot);
   const offene = liste(zustand.offeneUrsachen);
   if (offene.length === 0 || !zustand.geprueft) return zurPruefung();
-  // Ein Fund KRITISCH wird nicht repariert, sondern herausgenommen (E4, Fachplan #2635, Kriterium 6) —
-  // nur vor dem Veroeffentlichen: Danach wird nichts mehr herausgenommen, auch er wird repariert (E12).
+  // Ein Fund KRITISCH der Sicherheitspruefung wird nicht repariert, sondern herausgenommen (E4, Fachplan
+  // #2635, Kriterium 6) — nur vor dem Veroeffentlichen: Danach wird nichts mehr herausgenommen, auch er
+  // wird repariert (E12). Funde des Code-Reviews kommen nicht hierher: Die bestaetigten der ersten Runde
+  // behebt der Schritt nach dem Code-Review am Endstand (`fundeBeheben`, Issue #3258).
   const nachher = Boolean(zustand.veroeffentlicht);
   const kritisch = nachher ? [] : offene.filter(kritischVon);
   if (kritisch.length > 0) return kritischHeraus(repoRoot, kritisch, melden);
@@ -1899,17 +2247,40 @@ async function rausAmBoard(tracker, eintraege, zustand, melden) {
 }
 
 /**
+ * Die Fundkarten der ersten Runde, deren Commit noch im Stand des Laufs liegt (Issue #3259): `Map`
+ * Karte -> Commit, in der Reihenfolge der Behebung.
+ */
+function fundeImStand(zustand) {
+  const imStand = new Set(liste(zustand.reparaturCommits));
+  return new Map(liste(zustand.funde?.karten).filter((k) => k.stand === "behoben" && k.commit && imStand.has(k.commit)).map((k) => [karteNr(k.karte), k.commit]));
+}
+
+/**
+ * Die Verursacher, wenn Fundcommits im Stand liegen (Issue #3259, Plan #3219 E14): Der Stand vor ihnen
+ * war gruen, das unbewegte Rot kommt also aus ihnen. Nennt `karten` Fundkarten, sind es diese, sonst —
+ * die urspruengliche Karte, eine andere oder keine — alle Fundkarten im Stand. Eine Karte, an der ein
+ * Fund hing, geht nie wegen ihres Funds heraus: Ein Fund des Code-Reviews nimmt keine Karte heraus.
+ */
+function fundVerursacher(funde, karten) {
+  const eigene = liste(karten).map(karteNr).filter((k) => funde.has(k));
+  return eigene.length > 0 ? [...new Set(eigene)] : [...funde.keys()];
+}
+
+/**
  * Die Verursacher-Karten aller Eintraege mit ihrem Grund und die Reparaturkarten der Eintraege:
  * `{ raus }` (Karte -> Grund), oder `{ ohne }` mit dem ersten Eintrag, der keiner Karte zuzuordnen ist.
  */
 function verursacherRaus(repoRoot, zustand, eintraege) {
   const raus = new Map();
   const zuerst = new Map();
+  const funde = fundeImStand(zustand);
   for (const e of eintraege) {
-    const karten = verursacherVon(repoRoot, zustand, e);
+    const fund = funde.size > 0 ? fundVerursacher(funde, verursacherVon(repoRoot, zustand, e)) : null;
+    const karten = fund ?? verursacherVon(repoRoot, zustand, e);
     if (!karten) return { ohne: e };
     zuerst.set(e, karten[0]);
-    for (const k of karten) if (!raus.has(k)) raus.set(k, verursacherGrund(e));
+    const grund = fund ? t("rausFund", { grund: verursacherGrund(e) }) : verursacherGrund(e);
+    for (const k of karten) if (!raus.has(k)) raus.set(k, grund);
   }
   for (const e of eintraege.filter((x) => x.reparaturkarte && !raus.has(karteNr(x.reparaturkarte)))) {
     raus.set(karteNr(e.reparaturkarte), t("rausReparatur", { karte: zuerst.get(e) }));
@@ -1929,10 +2300,24 @@ function rausFesthalten(repoRoot, { zustand, eintraege, neu, weg }) {
     ...eintraege.filter((e) => e.abbruch === "kritisch").map((e) => ({ ursache: e.ursache, versuche: 0, abbruch: "kritisch", herausgenommen: true })),
   ];
   const ohne = new Set(weg);
+  const aktuell = zustandLesen(repoRoot);
   zustandSchreiben(repoRoot, {
-    ...zustandLesen(repoRoot), phase: "pruefen", herausgenommen: [...liste(zustand.herausgenommen), ...neu], nichtReparierbar: [], offeneUrsachen: [],
+    ...aktuell, phase: "pruefen", herausgenommen: [...liste(zustand.herausgenommen), ...neu], nichtReparierbar: [], offeneUrsachen: [],
     reparaturCommits: liste(zustand.reparaturCommits).filter((c) => !ohne.has(c)), ursachen,
+    ...(aktuell.funde ? { funde: fundeOhne(aktuell.funde, neu.map((e) => e.karte), ohne) } : {}),
   });
+}
+
+/**
+ * Die Funde nach einer Herausnahme (Issue #3259): Jede behobene Fundkarte unter `karten` oder mit einem
+ * Commit unter `ohne` ist wieder `offen` mit dem Ausgang `herausgenommen`; `kopf` ist der Commit der
+ * zuletzt behobenen, die noch im Stand liegt, sonst `null`. Wiederholt aendert es nichts mehr.
+ */
+function fundeOhne(funde, karten, ohne) {
+  const raus = new Set(karten.map(karteNr));
+  const neu = liste(funde.karten).map((k) => (k.stand === "behoben" && (raus.has(karteNr(k.karte)) || ohne.has(k.commit)) ? { ...k, stand: "offen", ausgang: "herausgenommen" } : k));
+  const kopf = neu.findLast((k) => k.stand === "behoben" && k.commit)?.commit ?? null;
+  return { ...funde, karten: neu, kopf };
 }
 
 /** Eine Zeile ohne Zeilenumbruch und ohne den Trenner ` — `, den die Zeile der Sammelmeldung braucht. */
@@ -2007,6 +2392,8 @@ export async function herausnehmen({ repoRoot, config, melden = zeileAus, umgebu
   }
   rausFesthalten(repoRoot, { zustand, eintraege, neu, weg: bestimmt.weg });
   melden(t("rausGemeldet", { karten: kartenListe(neu.map((e) => e.karte)) }));
+  const wiederOffen = [...fundeImStand(zustand).keys()].filter((k) => bestimmt.raus.has(k));
+  if (wiederOffen.length > 0) melden(t("fundeHerausgenommen", { karten: kartenListe(wiederOffen) }));
   return { ergebnis: "pruefen", zustand: zustandLesen(repoRoot) };
 }
 
@@ -2070,12 +2457,15 @@ function urteilGrund(r, config) {
 // am Endstand, vor `publish-run`. Ein Anlauf ist der Versuch, genau den gruen geprueften Commit zu
 // veroeffentlichen: Gleicher Commit heisst gleicher Anlauf, auch nach einem Neustart; ein neuer Stand,
 // etwa nach Rot in `merge production`, ist ein neuer Anlauf ab dem dann aktuellen `origin/<mainBranch>`.
-// Frist (10 Minuten) und Kostenzaehler gelten ueber alle Versuche des Anlaufs; die Kosten zaehlen auch
+// Frist (`checkLimits.codeReviewMin`, Vorgabe 30 Minuten) und Kostenzaehler gelten ueber alle Versuche des Anlaufs; die Kosten zaehlen auch
 // zu `kosten.usd` des Laufs. Der Zustand traegt `codeReview` mit dem Ergebnis des juengsten Versuchs,
 // `anlauf` (`kennung`, `commit`, `beginn`, `kosten`, `versuche`) und `laeufe` (je Versuch ein Eintrag).
 
-/** Die Frist des Code-Reviews je Anlauf; SYNC: CODE_REVIEW_FRIST_MIN in kit/night/codereview.mjs. */
-export const CODE_REVIEW_FRIST_MS = 10 * 60_000;
+/**
+ * Die Vorgabe der Frist des Code-Reviews je Anlauf (Issue #2955); gelesen wird sie mit
+ * `codeReviewFristMs(config)` aus `checkLimits.codeReviewMin`.
+ */
+export const CODE_REVIEW_FRIST_MS = CODE_REVIEW_FRIST_VORGABE_MIN * 60_000;
 
 /** Die Liste, in die `codeReviewPruefen` seinen Lauf schreibt; danach wandert er nach `codeReview.laeufe`. */
 const CR_LAEUFE_ROH = "codeReviewLaeufe";
@@ -2159,7 +2549,7 @@ async function codeReviewAmEndstand({ repoRoot, config, melden, u, kp, wache }) 
   const basis = git(repoRoot, "rev-parse", "--verify", "-q", `origin/${config?.mainBranch ?? "main"}^{commit}`);
   if (basis.status !== 0) return ende("umgebung", t("basisFehlt", { haupt: config?.mainBranch ?? "main" }));
   const anlauf = anlaufZu(gespeichert, commit, u.jetzt());
-  const versuch = { repoRoot, config, melden, u, kp, wache, stand: { commit, basis: basis.stdout.trim() }, anlauf, fristEnde: Date.parse(anlauf.beginn) + CODE_REVIEW_FRIST_MS };
+  const versuch = { repoRoot, config, melden, u, kp, wache, stand: { commit, basis: basis.stdout.trim() }, anlauf, fristEnde: Date.parse(anlauf.beginn) + codeReviewFristMs(config) };
   for (;;) {
     if (abbruchDa()) return ende("abbruch", t("grundAbbruch", { zeit: lage.abbruch }));
     grenzenMelden();
@@ -2198,13 +2588,214 @@ async function codeReviewVersuch({ repoRoot, config, melden, u, kp, wache, stand
   return undefined;
 }
 
+// --- Die bestaetigten Funde der ersten Runde (Issue #3258, Plan #3219 E9, E13; Regel `R-publish-run-findings`) ---
+//
+// Nach dem ersten Code-Review am Endstand setzt der Lauf die Karten der bestaetigten Funde (`messung.offen`
+// des Code-Reviews, Issue #3257) nacheinander im eigenen Worktree um wie eine Reparaturkarte
+// (`--repair <N>`), ohne sie nach Ready zu ziehen, und kehrt mit ihren Commits als Reparaturcommits in
+// die Phase `pruefen` zurueck. Das Code-Review des naechsten Anlaufs ist die zweite Runde: Ihre
+// bestaetigten Funde bleiben Karten im Backlog, und der Lauf veroeffentlicht. Der Zustand `funde`
+// traegt `{ runde, anlauf, kopf, karten: [{ kennung, karte, stand: offen|behoben, versucht?, commit?,
+// ausgang? }], spaeter: [karte], messungen: [{ anlauf, …messung }] }`: die Runde zum Anlauf des
+// Code-Reviews, damit ein Fortsetzen sie nicht neu zaehlt, den juengsten Commit einer Fundkarte im
+// Stand, die bestaetigten, aber offenen Karten spaeterer Runden und je Runde die Messung des
+// Code-Reviews fuer die Abschlussmeldung (Issue #3260). `ausgang` sagt nach dem Versuch, wie es ausging (Issue #3259): `behoben`,
+// `ohneCommit` (offen, die Sitzung schrieb nichts fest) oder `herausgenommen` (offen, die Pruefung
+// blieb durch ihren Commit rot, und die Phase `herausnehmen` nahm nur ihn aus dem Stand).
+
+/** Der Worktree-Praefix fuer die Umsetzung der Fundkarten. */
+export const FUNDE_WORKTREE_PRAEFIX = "veroeffentlichungslauf-funde";
+
+/** Eine Kennung der Art `sicherheit`: Solche Funde behebt der Lauf nie, auch nicht als bestaetigte (E9). */
+const SICHERHEIT_KENNUNG = /^`?sicherheit`?\s+in\s/i;
+
+/**
+ * Die bestaetigten Funde eines Code-Reviews mit Karte (`messung.offen`, Issue #3257), je Karte einer,
+ * ohne die der Art Sicherheit: `[{ kennung, karte }]`. Durchgefallene, ungeklaerte und ungemessene
+ * Funde stehen dort nicht.
+ */
+function bestaetigteFunde(codeReview) {
+  const gesehen = new Set();
+  return liste(codeReview?.messung?.offen)
+    .filter((f) => f?.karte != null && !SICHERHEIT_KENNUNG.test(String(f.kennung ?? "")))
+    .map((f) => ({ kennung: String(f.kennung ?? "?"), karte: karteNr(f.karte) }))
+    .filter((f) => !gesehen.has(f.karte) && gesehen.add(f.karte));
+}
+
+/**
+ * Die Runde der Funde zum Code-Review im Zustand: ohne `funde.runde` die erste mit den bestaetigten
+ * Funden als offenen Karten; zum selben Anlauf die gespeicherte (ein Fortsetzen zaehlt nicht neu); zu
+ * einem neuen Anlauf die naechste, deren bestaetigte Funde unter `spaeter` kommen. Rueckgabe `{ funde, neu, erneut }`
+ * mit `neu` den bestaetigten Karten einer spaeteren Runde, die dieser Aufruf erstmals sieht, und `erneut`
+ * denen darunter, die eine fruehere Runde behoben hatte: Ihre Behebung ist aufgehoben, sie sind wieder
+ * `offen` mit dem Ausgang `erneutBestaetigt` (Issue #3282).
+ */
+function fundeRunde(zustand) {
+  const cr = zustand.codeReview;
+  const anlauf = cr?.anlauf?.kennung ?? null;
+  const funde = zustand.funde ?? {};
+  // Die Messung der Runde bleibt fuer die Abschlussmeldung stehen, auch wenn ein spaeterer Anlauf `codeReview` ersetzt (Issue #3260).
+  const messungen = [...liste(funde.messungen), ...(cr?.messung ? [{ anlauf, ...cr.messung }] : [])];
+  if (!funde.runde) return { funde: { runde: 1, anlauf, kopf: null, karten: bestaetigteFunde(cr).map((f) => ({ ...f, stand: "offen" })), spaeter: [], messungen }, neu: [], erneut: [] };
+  if (funde.anlauf === anlauf) return { funde, neu: [], erneut: [] };
+  const neu = bestaetigteFunde(cr).map((f) => f.karte);
+  const wieder = new Set(neu);
+  const istErneut = (k) => k?.stand === "behoben" && wieder.has(karteNr(k.karte));
+  const erneut = liste(funde.karten).filter(istErneut).map((k) => karteNr(k.karte));
+  const karten = liste(funde.karten).map((k) => (istErneut(k) ? { ...k, stand: "offen", ausgang: "erneutBestaetigt" } : k));
+  const kopf = karten.findLast((k) => k.stand === "behoben" && k.commit)?.commit ?? null;
+  return {
+    funde: { ...funde, runde: (Number(funde.runde) || 1) + 1, anlauf, kopf, karten, spaeter: sortiert([...liste(funde.spaeter), ...neu]), messungen },
+    neu,
+    erneut,
+  };
+}
+
+/** Das Code-Review am Endstand und danach der Schritt fuer die bestaetigten Funde: das erste Ende oder `null`. */
+async function codeReviewUndFunde(a) {
+  return (await codeReviewAmEndstand(a)) ?? fundeBeheben(a);
+}
+
+/**
+ * Der Schritt fuer die bestaetigten Funde nach dem Code-Review am Endstand (Issue #3258): In der ersten
+ * Runde setzt er jede noch nicht versuchte Fundkarte im Worktree um, auf dem Commit der zuletzt
+ * behobenen oder dem geprueften Stand, und kehrt in die Phase `pruefen` zurueck, sobald eine Karte der
+ * Runde behoben ist. Rueckgabe `null`, wenn `publish-run` folgt (spaetere Runde, keine bestaetigten
+ * Funde, keine Behebung mit Commit), `{ ergebnis: "pruefen" }` oder das Ende des Laufs an einem Abbruch.
+ */
+async function fundeBeheben({ repoRoot, config, melden, u, kp, wache }) {
+  const { funde, neu, erneut } = fundeRunde(zustandLesen(repoRoot));
+  zustandSchreiben(repoRoot, { ...zustandLesen(repoRoot), funde });
+  if (funde.runde > 1) {
+    if (neu.length > 0) melden(t("fundeSpaeter", { runde: funde.runde, karten: kartenListe(neu) }));
+    if (erneut.length > 0) await erneutInsBacklog({ config, melden, u, runde: funde.runde, karten: erneut });
+    return null;
+  }
+  const offen = funde.karten.filter((k) => k.stand !== "behoben" && !k.versucht);
+  if (offen.length > 0) {
+    const ende = await fundkartenUmsetzen({ repoRoot, config, melden, u, kp, wache, offen: offen.map((k) => k.karte) });
+    if (ende) return ende;
+  }
+  const behoben = zustandLesen(repoRoot).funde.karten.filter((k) => k.stand === "behoben");
+  if (behoben.length === 0) return null;
+  zustandSchreiben(repoRoot, { ...zustandLesen(repoRoot), phase: "pruefen" });
+  melden(t("fundeNeuPruefen", { karten: kartenListe(behoben.map((k) => k.karte)) }));
+  return { ergebnis: "pruefen", zustand: zustandLesen(repoRoot) };
+}
+
+/**
+ * Die erneut bestaetigten Fundkarten einer spaeteren Runde (Issue #3282): Ihre Behebung hat den Fund
+ * nicht beseitigt, sie gehen aus In review zurueck ins Backlog. Ein Fehler des Boards wird gemeldet und
+ * haelt nicht auf.
+ */
+async function erneutInsBacklog({ config, melden, u, runde, karten }) {
+  melden(t("fundeErneut", { runde, karten: kartenListe(karten) }));
+  for (const karte of karten) {
+    try {
+      await (await u.tracker(config)).moveIssue(karte, "backlog");  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Schreibzugriffe nacheinander, die API drosselt
+    } catch (err) {
+      melden(t("fundeBacklogGescheitert", { karte: `#${karte}`, fehler: ersteZeile(err.message) }));
+    }
+  }
+}
+
+/**
+ * Setzt die Fundkarten `offen` nacheinander in einem Worktree um (wie `einVersuch` den Reparaturlauf
+ * `--repair <N>`, Issue #2705), ohne Nachpruefung dazwischen und ohne Zug nach Ready. Nach jeder Karte
+ * steht ihr Ausgang im Zustand: mit Commit `behoben` samt Commit, Reparaturcommit des Laufs und Zug nach
+ * In review; ohne Commit bleibt sie `offen` und im Backlog. Rueckgabe das Ende des Laufs an einem
+ * Abbruch, sonst `null`.
+ */
+async function fundkartenUmsetzen({ repoRoot, config, melden, u, kp, wache, offen }) {
+  const { lage, abbruchDa, ende, mitTakt } = wache;
+  const umsetzen = u.pruefUmgebung?.umsetzen ?? kp.reparaturLaufen;
+  const start = zustandLesen(repoRoot).funde.kopf ?? zustandLesen(repoRoot).geprueft;
+  melden(t("fundeBeginnt", { karten: kartenListe(offen), commit: String(start).slice(0, 12) }));
+  worktreesAufraeumen(repoRoot, FUNDE_WORKTREE_PRAEFIX);
+  const pfad = worktreeAnlegen({ repoRoot, stempel: `${u.jetzt()}-${u.pid}`, praefix: FUNDE_WORKTREE_PRAEFIX, ref: start, spiegeln: true });
+  try {
+    for (const karte of offen) {
+      if (abbruchDa()) return ende("abbruch", t("grundAbbruch", { zeit: lage.abbruch }));
+      const commit = await mitTakt(fundkarteUmsetzen({ repoRoot, config, melden, kp, pfad, karte, umsetzen }));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: eine Fundkarte nach der anderen im selben Worktree
+      await fundAusgangFesthalten({ repoRoot, config, melden, u, karte, commit });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Ausgang steht vor der naechsten Karte im Zustand
+    }
+  } finally {
+    worktreeEntfernen(pfad, repoRoot);
+  }
+  return null;
+}
+
+/**
+ * Eine Fundkarte im Worktree `pfad`: der Reparaturlauf `--repair <karte>` mit dem Modell des Laufs.
+ * Rueckgabe der neue Commit (der Kopf des Worktrees steht danach auf ihm) oder `null`, wenn der Lauf
+ * nichts festgeschrieben hat, scheiterte oder sein gemeldeter Commit nicht zu finden ist. Die Kosten
+ * zaehlen zum Lauf.
+ */
+async function fundkarteUmsetzen({ repoRoot, config, melden, kp, pfad, karte, umsetzen }) {
+  const vorher = gitOk(pfad, "rev-parse", "HEAD");
+  let ergebnis;
+  try {
+    ergebnis = await umsetzen({ repoRoot, pfad, karte, restMin: REPARATUR_FRIST_MIN, melden, modell: laufModellName(config) });
+  } catch (err) {
+    melden(t("fundeFehler", { karte: `#${karte}`, fehler: ersteZeile(err.message) }));
+    return null;
+  } finally {
+    laeuftZuruecksetzen(kp, repoRoot, karte);
+  }
+  const usd = Number(ergebnis?.kennzahlen?.kostenUsd);
+  if (Number.isFinite(usd) && usd > 0) {
+    const z = zustandLesen(repoRoot);
+    zustandSchreiben(repoRoot, { ...z, kosten: { ...z.kosten, usd: Math.round(((Number(z.kosten?.usd) || 0) + usd) * 1e6) / 1e6 } });
+  }
+  const neu = kp.reparaturCommit(pfad, vorher, ergebnis?.commit ?? null);
+  if (neu === null || neu === vorher) return null;
+  if (neu !== gitOk(pfad, "rev-parse", "HEAD")) gitOk(pfad, "checkout", "-q", "--detach", neu);
+  return neu;
+}
+
+/** Nimmt die Markierung des laufenden Reparaturlaufs fuer `karte` aus der Statusdatei der Pruefung je Karte. */
+function laeuftZuruecksetzen(kp, repoRoot, karte) {
+  try {
+    const status = kp.statusLesen(repoRoot);
+    if (String(status?.kreislauf?.laeuft?.karte ?? "") !== String(karte)) return;
+    kp.statusSchreiben(repoRoot, { ...status, kreislauf: { ...status.kreislauf, laeuft: null } });
+  } catch {
+    // Eine unlesbare Statusdatei traegt keine Markierung, die stehen bliebe.
+  }
+}
+
+/**
+ * Haelt den Ausgang einer Fundkarte im Zustand fest: mit `commit` `behoben`, der Commit als
+ * Reparaturcommit des Laufs und als `funde.kopf`, die Karte nach In review (ein Fehler des Boards wird
+ * gemeldet und haelt nicht auf); ohne `versucht` und `offen` mit dem Ausgang `ohneCommit`, die Karte
+ * bleibt, wo sie ist (Issue #3259).
+ */
+async function fundAusgangFesthalten({ repoRoot, config, melden, u, karte, commit }) {
+  const z = zustandLesen(repoRoot);
+  const ausgang = commit ? "behoben" : "ohneCommit";
+  const karten = z.funde.karten.map((k) => (k.karte === karte ? { ...k, versucht: true, stand: commit ? "behoben" : "offen", ausgang, ...(commit ? { commit } : {}) } : k));
+  if (!commit) {
+    zustandSchreiben(repoRoot, { ...z, funde: { ...z.funde, karten } });
+    melden(t("fundeOhneCommit", { karte: `#${karte}` }));
+    return;
+  }
+  zustandSchreiben(repoRoot, { ...z, funde: { ...z.funde, karten, kopf: commit }, reparaturCommits: [...liste(z.reparaturCommits), commit] });
+  melden(t("fundeBehoben", { karte: `#${karte}`, commit: commit.slice(0, 12) }));
+  try {
+    await (await u.tracker(config)).moveIssue(karte, "in_review");
+  } catch (err) {
+    melden(t("fundeZugGescheitert", { karte: `#${karte}`, fehler: ersteZeile(err.message) }));
+  }
+}
+
 /**
  * Die Phase `veroeffentlichen` (Issue #2709): haelt `enthalten` und `spaeterFertig` fest, ruft
  * `publish-run` und beendet den Lauf, mit `merge production` weiter mit `auslieferung` (Phase
  * `auslieferung`, Issue #2710). Rueckgabe `{ ergebnis }` mit `beendet` (samt `ausgang`:
  * `veroeffentlicht`, `urteil` fuer ein Urteil am Endstand, das nicht `gruen` ist, `umgebung` fuer
- * einen abgewiesenen Push, `abbruch`), `pruefen` (Phase `pruefen`: der Hauptzweig ist weitergegangen
- * oder der Stand ist nicht mehr gruen) oder `kein-auftrag`.
+ * einen abgewiesenen Push, `abbruch`), `pruefen` (Phase `pruefen`: der Hauptzweig ist weitergegangen,
+ * der Stand ist nicht mehr gruen, oder bestaetigte Funde der ersten Runde sind behoben, Issue #3258)
+ * oder `kein-auftrag`.
  */
 export async function veroeffentlichen({ repoRoot, config, melden = zeileAus, rechner = RECHNER, umgebung = {} }) {
   const zustand = zustandLesen(repoRoot);
@@ -2228,9 +2819,10 @@ export async function veroeffentlichen({ repoRoot, config, melden = zeileAus, re
   // Endzeit und Kostendeckel halten einen gruen geprueften Stand nicht auf; das Code-Review traegt sie ein.
   // Gelesen nur vor dem ersten Veroeffentlichen; danach traegt origin/<mainBranch> die Karten schon (Issue #2710).
   if (!zustand.veroeffentlicht) schreiben(await standAngaben({ repoRoot, config, zustand, rechner }));
-  // Das Code-Review laeuft einmal je Anlauf am Endstand, unmittelbar vor `publish-run` (Issue #2845, Plan #2837 E8).
-  const review = await codeReviewAmEndstand({ repoRoot, config, melden, u, kp, wache });
-  if (review) return review;
+  // Das Code-Review laeuft einmal je Anlauf am Endstand, unmittelbar vor `publish-run` (Issue #2845, Plan #2837 E8);
+  // die bestaetigten Funde seiner ersten Runde behebt der Lauf danach selbst und prueft neu (Issue #3258, Plan #3219 E13).
+  const vorher = await codeReviewUndFunde({ repoRoot, config, melden, u, kp, wache });
+  if (vorher) return vorher;
   melden(t("veroeffentlichenBeginnt", { commit: String(zustand.geprueft).slice(0, 12) }));
   const r = await u.veroeffentlichen({ id: auftrag.id, teil: kp });
   for (const hinweis of liste(r.hinweise)) melden(hinweis);
@@ -2515,8 +3107,8 @@ function anlegenMelden(r, melden) {
  * Phasen schlaegt der Puls im Zustand und haelt `wachhalten` den Rechner wach (Issue #2707, E9). Jede
  * Phase bekommt `umgebung`. Rueckgabe der Exit-Code.
  */
-async function fortsetzen({ repoRoot, config, melden, jetzt, rechner, umgebung, phasen: { schleife, ...phasen }, wachhalten, zeitplan }) {
-  const { ergebnis, zustand } = auftragUebernehmen({ repoRoot, config, jetzt, melden, rechner });
+async function fortsetzen({ repoRoot, config, melden, jetzt, rechner, umgebung, phasen: { schleife, ...phasen }, wachhalten, zeitplan, tafel }) {
+  const { ergebnis, zustand } = await auftragUebernehmen({ repoRoot, config, jetzt, melden, rechner, tafel });
   // Den Eintrag pflegt der Lauf nur ohne `pacer.machine` (Issue #2711, E9, E10).
   const eigener = zeitplan && eigenerZeitplan(config) ? zeitplan : null;
   if (!["uebernommen", "fortgesetzt"].includes(ergebnis) || !["uebernommen", ...SCHLEIFEN_PHASEN].includes(zustand.phase)) {
@@ -2549,10 +3141,12 @@ async function fortsetzen({ repoRoot, config, melden, jetzt, rechner, umgebung, 
 
 /**
  * Kein Lauf zum Fortsetzen: Ein uebriger eigener Eintrag hat nichts mehr zu tun und geht (Issue #2711);
- * ein lebender Lauf behaelt ihn. Rueckgabe der Exit-Code.
+ * ein lebender Lauf behaelt ihn, ein wartender Auftrag ebenso: Der naechste Abholversuch prueft seine
+ * Bestaetigung erneut (Issue #3310). Ein verfallener Auftrag zaehlt wie ein beendeter: Der Eintrag geht,
+ * der Exit-Code ist 0, und eine Abschlussmeldung entsteht nicht (Issue #3313). Rueckgabe der Exit-Code.
  */
 async function ohneLauf(ergebnis, eigener, a) {
-  if (eigener && ergebnis !== "lebt") await zeitplanEntfernen(eigener, a);
+  if (eigener && !["lebt", "wartet"].includes(ergebnis)) await zeitplanEntfernen(eigener, a);
   return ["nicht-begonnen", "unlesbar"].includes(ergebnis) ? 1 : 0;
 }
 
@@ -2577,7 +3171,8 @@ const SCHLEIFEN_PHASEN = Object.freeze(["pruefen", "reparieren", "herausnehmen",
  * `merge production` danach `auslieferung` (`auslieferungPhase`, Issue #2710);
  * `wachhalten` haelt dabei den Rechner wach (Issue #2707), `umgebung` geht an jede Phase. `zeitplan`
  * (`{ anlegen, entfernen }`, Issue #2711) pflegt ohne `pacer.machine` den Eintrag des Laufs; ohne ihn
- * beruehrt der Lauf keinen Zeitplan, `night.mjs` reicht `ZEITPLAN_ECHT` herein.
+ * beruehrt der Lauf keinen Zeitplan, `night.mjs` reicht `ZEITPLAN_ECHT` herein. `tafel` ersetzt beim
+ * Uebernehmen den Adapter der Tafel (Tests, Issue #3310).
  * Liefert den Exit-Code: 0 bei Erfolg, nach dem Veroeffentlichen und ohne Auftrag, 1 bei einem
  * offenen Auftrag neben `--request`, einer fehlenden Voraussetzung, einem Konflikt, einem Ende ohne
  * Veroeffentlichung ausser dem Abbruch, oder einem Fehler.
@@ -2585,7 +3180,7 @@ const SCHLEIFEN_PHASEN = Object.freeze(["pruefen", "reparieren", "herausnehmen",
 export async function veroeffentlichungslauf(args, {
   repoRoot, config, melden = zeileAus, jetzt = () => new Date(), rechner = RECHNER, schleife = pruefSchleife, reparierenPhase = reparieren,
   herausnehmenPhase = herausnehmen, veroeffentlichenPhase = veroeffentlichen, auslieferungPhase = ausliefern, wachhalten = wachhaltenStarten, umgebung = {},
-  zeitplan = null,
+  zeitplan = null, tafel = null,
 }) {
   try {
     // Abbruch, Uebernehmen, Abbruchpruefung und Ende lesen und uebertragen synchron (Issue #2910).
@@ -2593,7 +3188,7 @@ export async function veroeffentlichungslauf(args, {
     if (args.abbrechen) return abbruchSetzen({ repoRoot, config, jetzt, melden }).ergebnis === "fehler" ? 1 : 0;
     if (args.fortsetzen) {
       const phasen = { schleife, reparieren: reparierenPhase, herausnehmen: herausnehmenPhase, gruen: veroeffentlichenPhase, auslieferung: auslieferungPhase };
-      return await fortsetzen({ repoRoot, config, melden, jetzt, rechner, umgebung, phasen, wachhalten, zeitplan });
+      return await fortsetzen({ repoRoot, config, melden, jetzt, rechner, umgebung, phasen, wachhalten, zeitplan, tafel });
     }
     const r = await auftragAnlegen({ repoRoot, config, mergeProduction: Boolean(args.mergeProduction), rechner, jetzt, melden });
     anlegenMelden(r, melden);
@@ -2665,6 +3260,7 @@ function poTeilMeldung(karte, zustand, ausgang, eigene) {
     const andere = liste(zustand.herausgenommen).map((h) => karteNr(h.karte)).filter((k) => k !== karte);
     if (andere.length > 0) was.push(t("poHerausgenommenAndere", { karten: kartenListe(sortiert(andere)) }));
     handlungen.push(t("poNachziehen"));
+    fundeImPoTeil(zustand, was, handlungen);
     if (ausgang === OHNE_PR) {
       was.push(t("poOhnePullRequest"));
       handlungen.push(t("poSchritt_ohnePullRequest"));
@@ -2675,8 +3271,26 @@ function poTeilMeldung(karte, zustand, ausgang, eigene) {
   } else {
     was.push(t(`poNicht_${ausgang}`));
     handlungen.push(t(`poSchritt_${ausgang}`));
+    fundeImPoTeil(zustand, was, handlungen);
   }
   return { was: was.join(" "), handlungen };
+}
+
+/**
+ * Die Funde des Code-Reviews im Teil fuer den PO (Issue #3260; Fachplan #3217, Kriterien 8, 11 und
+ * 13): ein Satz mit den Zahlen, wenn es etwas zu zaehlen gibt, und je wartende Sache eine Handlung —
+ * die offenen Fundkarten warten auf das GO, ueber die ungeklaerten entscheidet der Mensch. Kennungen
+ * und Gruende stehen nur in den Einzelheiten.
+ */
+function fundeImPoTeil(zustand, was, handlungen) {
+  const bilanz = fundeBilanz(zustand);
+  if (!bilanz) return;
+  const { zahlen, offen } = bilanz;
+  const anzahl = (n) => (n === 1 ? t("poFundEins") : t("poFundeViele", { n }));
+  if (zahlen.funde + zahlen.behoben + zahlen.offen > 0) was.push(t("poFunde", { ...zahlen, funde: anzahl(zahlen.funde) }));
+  if (zahlen.ungemessen > 0) was.push(t("poFundeUngemessen", { funde: anzahl(zahlen.ungemessen) }));
+  if (offen.length > 0) handlungen.push(t("poFundeOffen", { karten: kartenListe(offen) }));
+  if (zahlen.ungeklaert > 0) handlungen.push(zahlen.ungeklaert === 1 ? t("poFundUngeklaertEins") : t("poFundeUngeklaert", { n: zahlen.ungeklaert }));
 }
 
 /** Die Zeilen der herausgenommenen Karten: an ihr selbst die festen Zeilen (E7), sonst ein Eintrag der Liste. */
@@ -2716,7 +3330,8 @@ function verlaufZeilen(zustand) {
 /**
  * Die Zeilen zum Code-Review des juengsten Anlaufs (Issue #2845, Plan #2837 E10; Fachplan #2834,
  * Kriterium 5): Ergebnis und gelesener Stand, Grund, Funde je Stufe, die Funde KRITISCH, Pruefer,
- * Autor-Modelle, Dauer und Kosten des letzten Versuchs, fruehere Versuche als Zahl. Ohne Code-Review keine.
+ * Autor-Modelle, Dauer und Kosten des letzten Versuchs, fruehere Versuche als Zahl, die vermerkten Funde
+ * mit „vermerkt, baut #N“ (Issue #2992). Ohne Code-Review keine.
  */
 function codeReviewZeilen(zustand) {
   const cr = zustand.codeReview;
@@ -2738,6 +3353,67 @@ function codeReviewZeilen(zustand) {
     }));
   }
   z.push(t("kCodeReviewVersuche", { n: Math.max(0, versuche.length - 1) }));
+  // Die vermerkten Funde: keine Karte, der Fund steht an der bauenden (Issue #2992, Plan #2669 A11).
+  const vermerkt = liste(cr.vermerkt).map((v) => t("kVermerktFund", { kennung: v?.kennung ?? "?", baut: v?.baut ?? "?" }));
+  if (vermerkt.length > 0) z.push(t("kCodeReviewVermerkt", { funde: vermerkt.join("; ") }));
+  return z;
+}
+
+/**
+ * Die Messungen des Code-Reviews dieses Laufs (Issue #3260): je Runde die unter `funde.messungen`
+ * festgehaltene, dazu die des juengsten Anlaufs, solange sie dort noch nicht steht — etwa nach einem
+ * Halt am Code-Review, der keine Runde zaehlt.
+ */
+function fundMessungen(zustand) {
+  const gespeichert = liste(zustand.funde?.messungen);
+  const cr = zustand.codeReview;
+  const kennung = cr?.anlauf?.kennung ?? null;
+  const juengste = cr?.messung && !gespeichert.some((m) => m?.anlauf === kennung) ? [{ anlauf: kennung, ...cr.messung }] : [];
+  return [...gespeichert, ...juengste];
+}
+
+/**
+ * Die Bilanz der Funde des Laufs (Issue #3260, Plan #3219 E16; Fachplan #3217, Kriterium 11): ohne
+ * Code-Review `null`, sonst `{ zahlen, liste, behoben, offen }`. `zahlen` summiert die Messungen
+ * aller Runden (Funde, bestanden, durchgefallen, ungeklaert, ungemessen) und zaehlt die Fundkarten:
+ * behoben sind die mit Commit im Zustand `funde`, offen jede andere bestaetigte Karte, auch die einer
+ * spaeteren Runde und die nach gescheiterter Behebung. `liste` traegt je durchgefallenem und
+ * ungeklaertem Fund Kennung, Ausgang und Grund.
+ */
+function fundeBilanz(zustand) {
+  if (!zustand.codeReview?.anlauf) return null;
+  const messungen = fundMessungen(zustand);
+  const summe = (feld) => messungen.reduce((n, m) => n + (Number(m?.[feld]) || 0), 0);
+  const fundkarten = liste(zustand.funde?.karten);
+  const behoben = sortiert([...new Set(fundkarten.filter((k) => k?.stand === "behoben").map((k) => karteNr(k.karte)))]);
+  const bestaetigt = [
+    ...messungen.flatMap((m) => liste(m?.offen).map((f) => f?.karte)), ...fundkarten.map((k) => k?.karte), ...liste(zustand.funde?.spaeter),
+  ].filter((k) => k != null).map(karteNr);
+  const offen = sortiert([...new Set(bestaetigt)].filter((k) => !behoben.includes(k)));
+  return {
+    zahlen: {
+      funde: summe("funde"), bestanden: summe("bestanden"), durchgefallen: summe("durchgefallen"), ungeklaert: summe("ungeklaert"),
+      ungemessen: summe("ungemessen"), behoben: behoben.length, offen: offen.length,
+    },
+    liste: messungen.flatMap((m) => liste(m?.liste)).filter((f) => ["durchgefallen", "ungeklaert"].includes(f?.ausgang)),
+    behoben,
+    offen,
+  };
+}
+
+/**
+ * Die Zeilen der Funde in den Einzelheiten (Issue #3260): die Zahlen, je durchgefallenem und
+ * ungeklaertem Fund Kennung und Grund im Wortlaut der Messung — bei einem widerlegten Urteil sagt der
+ * Grund, dass das Urteil des Build-Diensts den Fund widerlegt —, dann die behobenen und die offenen
+ * Fundkarten. Ohne Code-Review keine.
+ */
+function fundeZeilen(zustand) {
+  const bilanz = fundeBilanz(zustand);
+  if (!bilanz) return [];
+  const z = [t("kFunde", bilanz.zahlen)];
+  for (const f of bilanz.liste) z.push(t(`kFund_${f.ausgang}`, { kennung: f.kennung ?? "?", grund: f.grund ?? "?" }));
+  if (bilanz.behoben.length > 0) z.push(t("kFundkartenBehoben", { karten: kartenListe(bilanz.behoben) }));
+  if (bilanz.offen.length > 0) z.push(t("kFundkartenOffen", { karten: kartenListe(bilanz.offen) }));
   return z;
 }
 
@@ -2759,6 +3435,7 @@ function meldungEinzelheiten(karte, zustand, ausgang, { haupt }) {
   if (zustand.laufRechner) z.push(t("kRechner", { rechner: zustand.laufRechner }));
   if (auftrag.id) z.push(`${markerName("laufId", prozessSprache())} ${auftrag.id}`);
   if (auftrag.rechner || auftrag.zeit) z.push(t("kAuftrag", { rechner: auftrag.rechner ?? "?", zeit: auftrag.zeit ?? "?" }));
+  if (zustand.bestaetigung) z.push(t("kBestaetigt", { person: zustand.bestaetigung.person ?? "?", zeit: zustand.bestaetigung.zeit ?? "?" }));
   const enthalten = sortiert(liste(zustand.enthalten));
   z.push(t("kEnthalten", { karten: kartenListe(enthalten) }), ...herausgenommenZeilen(karte, zustand));
   const spaeter = sortiert(liste(zustand.spaeterFertig)).filter((k) => !enthalten.includes(k));
@@ -2766,7 +3443,7 @@ function meldungEinzelheiten(karte, zustand, ausgang, { haupt }) {
   z.push(t("kRunden", { runden: Number(zustand.runde) || 0 }), t("kReparaturen", { karten: kartenListe(sortiert(liste(zustand.reparaturen))) }));
   const dauer = dauerText(zustand.uebernommenAm, zustand.endeAm);
   if (dauer) z.push(t("kDauer", { dauer }));
-  z.push(t("kKosten", { usd: (Number(zustand.kosten?.usd) || 0).toFixed(2) }), ...codeReviewZeilen(zustand), ...verlaufZeilen(zustand));
+  z.push(t("kKosten", { usd: (Number(zustand.kosten?.usd) || 0).toFixed(2) }), ...codeReviewZeilen(zustand), ...fundeZeilen(zustand), ...verlaufZeilen(zustand));
   if (zustand.wachhalten === "ohne") z.push(t("kWachOhne"));
   if (zustand.zeitplan === "fehlt") z.push(t("kZeitplanFehlt", { fehler: zustand.zeitplanFehler ?? "?" }));
   if (zustand.pullRequest) z.push(t("kPullRequest", { adresse: zustand.pullRequest }));
@@ -2788,21 +3465,6 @@ export function meldungText(karte, zustand, { haupt = "main" } = {}) {
     kopf: markerName("veroeffentlichungslauf", prozessSprache()),
     ...poTeilMeldung(nr, zustand, ausgang, eigene),
     einzelheiten: meldungEinzelheiten(nr, zustand, ausgang, { haupt }),
-    ziel: "board",
-  });
-}
-
-/** Die Bestaetigung der Uebernahme (E10): Rechner und Lauf-ID, fuer den PO nichts zu tun. */
-export function uebernahmeText({ id, rechner, karten = [], zeit = null, auftragRechner = null, auftragZeit = null }) {
-  const z = [t("kRechner", { rechner }), `${markerName("laufId", prozessSprache())} ${id}`];
-  if (auftragRechner || auftragZeit) z.push(t("kAuftrag", { rechner: auftragRechner ?? "?", zeit: auftragZeit ?? "?" }));
-  if (zeit) z.push(t("kUebernommen", { zeit }));
-  z.push(t("kEnthalten", { karten: kartenListe(sortiert(karten)) }));
-  return meldungBauen({
-    kopf: markerName("veroeffentlichungslauf", prozessSprache()),
-    was: t("poUebernommen", { rechner }),
-    handlungen: [],
-    einzelheiten: z.join("\n"),
     ziel: "board",
   });
 }
@@ -2889,15 +3551,6 @@ async function anKarten(tracker, karten, id, textFuer, { repoRoot = null } = {})
 export async function meldungSchreiben(tracker, zustand, { haupt = "main", repoRoot = null } = {}) {
   const karten = sortiert([...liste(zustand.enthalten), ...liste(zustand.herausgenommen).map((h) => h.karte)]);
   return anKarten(tracker, karten, zustand.auftrag?.id, (karte) => meldungText(karte, zustand, { haupt }), { repoRoot });
-}
-
-/**
- * Bestaetigt die Uebernahme eines Auftrags an den enthaltenen Karten (E10): ein Kommentar
- * `## Veröffentlichungslauf` mit Rechner und Lauf-ID, den die Abschlussmeldung spaeter ersetzt.
- * Rueckgabe wie `meldungSchreiben`.
- */
-export async function uebernahmeBestaetigen(tracker, angaben) {
-  return anKarten(tracker, sortiert(liste(angaben.karten)), angaben.id, () => uebernahmeText(angaben));
 }
 
 /**

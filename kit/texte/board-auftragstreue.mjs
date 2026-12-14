@@ -11,6 +11,12 @@
 export const TEXTE = Object.freeze({
   de: Object.freeze({
     kartenKopf: "=== Karte #{karte}: {titel} ===",
+    // Die feste Zeile zum Ergebnis der Pruefung (Issue #3186). SYNC: kit/rollen/auftragstreue.md
+    pruefungMitLauf: "Ergebnis der Prüfung für den gelesenen Stand: {urteil} — Commit {commit} — Lauf im Build-Dienst: {adresse}",
+    pruefungLokal: "Ergebnis der Prüfung für den gelesenen Stand: {urteil} — Commit {commit} — auf diesem Rechner geprüft",
+    pruefungOhne: "Ergebnis der Prüfung für den gelesenen Stand: kein Urteil",
+    urteil_gruen: "grün",
+    urteil_rot: "rot",
     kriteriumKopf: "Akzeptanzkriterium der Karte (Wortlaut):",
     reparaturen: "Die Änderung der Reparaturkarten {karten} zählt zu dieser Karte.",
     aenderungKopf: "Änderung der Karte ({anzahl} Commits):",
@@ -23,6 +29,11 @@ export const TEXTE = Object.freeze({
   }),
   en: Object.freeze({
     kartenKopf: "=== Card #{karte}: {titel} ===",
+    pruefungMitLauf: "Result of the check for the state read: {urteil} — commit {commit} — run in the build service: {adresse}",
+    pruefungLokal: "Result of the check for the state read: {urteil} — commit {commit} — checked on this machine",
+    pruefungOhne: "Result of the check for the state read: no verdict",
+    urteil_gruen: "green",
+    urteil_rot: "red",
     kriteriumKopf: "Acceptance criteria of the card (verbatim):",
     reparaturen: "The change of the repair cards {karten} counts towards this card.",
     aenderungKopf: "Change of the card ({anzahl} commits):",

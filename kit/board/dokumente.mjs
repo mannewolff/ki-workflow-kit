@@ -42,6 +42,8 @@ import { hauptkopieVonWorktree } from "./arbeitskopie.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-dokumente.mjs (Issue #1526).
 import { TEXTE } from "../texte/board-dokumente.mjs";
+import { TEXTE as REPARATUR_TEXTE } from "../texte/board-reparatur.mjs";
+import { DOKUMENTE as GESAMTBILD } from "./gesamtbild.mjs";
 
 export { TEXTE };
 
@@ -63,6 +65,13 @@ export const KONTEXT_DEFAULTS = {
   logPath: "Log/{date}.md",
   projectDocs: ["CLAUDE-*", ".claude/CLAUDE-*"],
 };
+
+/**
+ * Grobspezifikation und Architekturdokument liest nur die Planung (Regel `R-big-picture`), beim
+ * Sitzungsstart bleiben sie aussen vor — gleich, was Voreinstellung oder Einstellung des Projekts
+ * in `projectDocs` nennen (Issue #3003, Plan #2999 E15). Die Namen kommen aus dem Gesamtbild.
+ */
+export const PROJECT_DOCS_EXCLUDED = Object.freeze([GESAMTBILD.grobspezifikation.datei, GESAMTBILD.architektur.datei]);
 
 const KNOWN_CODE_HOSTS = new Set(["github", "gitlab", "local"]);
 
@@ -98,6 +107,7 @@ export function resolveKontextPaths({ cfg = {}, project, date, projectNoteFile =
     return {
       mode: "degraded", vault: null, project: projectName, parentProject,
       log: null, projectNote: null, parentNote: null, always: [], projectDocs,
+      projectDocsExcluded: [...PROJECT_DOCS_EXCLUDED],
     };
   }
 
@@ -122,6 +132,7 @@ export function resolveKontextPaths({ cfg = {}, project, date, projectNoteFile =
       : null,
     always: (cfg.always || []).map((datei) => join(vault, datei)),
     projectDocs,
+    projectDocsExcluded: [...PROJECT_DOCS_EXCLUDED],
   };
 }
 
@@ -295,6 +306,13 @@ function kontextKopf(body) {
 }
 
 /**
+ * Der Umbruch-Lauf am Ende des Kontext-Abschnitts, den `autorModellSicherstellen` vor der
+ * Autor-Zeile abraeumt. Exportiert nur fuer die Laufzeitprobe (Issue #3129): Sie laeuft in
+ * einem Arbeitsfaden, der den Ausdruck per Exportname laedt.
+ */
+export const KONTEXT_SCHLUSS_UMBRUECHE = /(?<!\n)\n+$/;
+
+/**
  * Liefert den Body mit garantierter Autor-Modell-Zeile — oder bricht ab.
  *
  * Reihenfolge: vorhandene Zeile gewinnt, sonst --author-model, sonst
@@ -329,7 +347,7 @@ export function autorModellSicherstellen(body, flagWert, env = process.env) {
   // durch und frass sich jedesmal bis ans Ende (S8786, Issue #406) — 18,8 s bei
   // 256 KiB Leerzeilen, danach 0,4 ms. Das Ergebnis des Ersetzens ist dasselbe:
   // Der erste Treffer lag auch vorher am Anfang des Laufs.
-  const davor = body.slice(0, ende).replace(/(?<!\n)\n+$/, "");
+  const davor = body.slice(0, ende).replace(KONTEXT_SCHLUSS_UMBRUECHE, "");
   return `${davor}\nAutor-Modell: ${wert}\n\n${body.slice(ende).replace(/^\n+/, "")}`;
 }
 
@@ -914,9 +932,9 @@ export async function issueComment(tracker, args, { wurzel = null } = {}) {
   const zusatz = [await gepruefterBodyZeileFuer(tracker, id, text), kitStandZeileFuer(text)].filter(Boolean);
   const kommentar = zusatz.length > 0 ? `${text.trimEnd()}\n\n${zusatz.join("\n")}` : text;
   await tracker.commentIssue(id, kommentar, idempotencyKey);
-  const nachweis = pruefrundenNachweis(kommentar);
+  const nachweis = pruefrundenNachweis(kommentar) ?? vermerkNachweis(kommentar);
   if (!nachweis) return out({ ok: true, id });
-  out({ ok: true, id, pruefnachweis: pruefrundeNachweisen(wurzel ?? nachweisWurzel(), id, nachweis) });
+  out({ ok: true, id, pruefnachweis: kommentarNachweisen(wurzel ?? nachweisWurzel(), id, nachweis) });
 }
 
 // ============================================================
@@ -964,6 +982,7 @@ async function gepruefterBodyZeileFuer(tracker, id, text) {
 // festgehalten hat: je Karte Stufe, Runde und der Hash des ganzen Kommentars, der den Hash des
 // geprueften Bodys einschliesst. Die Datei liegt in der Hauptkopie, damit ein Lauf in einer
 // Arbeitskopie die Runde nachweist, die ein spaeterer Lauf fortsetzt; `.claude/*` ist nicht versioniert.
+// Dieselbe Datei haelt je Karte die Kommentare `## Vermerkter Fund` fest, die das Kit schrieb (Issue #3049).
 export const PRUEFNACHWEIS_DATEI = join(".claude", "pruefrunden.json");
 
 /** Die Wurzel der Nachweise: die Hauptkopie, wenn `basis` ein verknuepfter Worktree ist, sonst `basis`. */
@@ -981,6 +1000,16 @@ export function pruefrundenNachweis(text) {
   if (!PRUEFRUNDEN.has(marker?.sache ?? "")) return null;
   const runde = Number(/^\s*(\d+)/.exec(marker.rest)?.[1] ?? Number.NaN);
   return Number.isInteger(runde) ? { sache: marker.sache, runde, kommentar: bodyHash(text) } : null;
+}
+
+/**
+ * Der Nachweis `{ sache: "vermerkterFund", kommentar }` fuer einen Kommentar `## Vermerkter Fund`, sonst
+ * `null` (Issue #3049): Den Ausgang eines Vermerks nimmt `vermerkeLesen` in kit/board/sicherheit.mjs nur
+ * aus einem Kommentar an, den das Kit so nachweislich geschrieben hat.
+ */
+export function vermerkNachweis(text) {
+  const erste = String(text ?? "").split(/\r\n|\r|\n/).find((z) => z.trim() !== "");
+  return erkenneMarker(erste ?? "") === "vermerkterFund" ? { sache: "vermerkterFund", kommentar: bodyHash(text) } : null;
 }
 
 function nachweiseLesen(wurzel) {
@@ -1001,9 +1030,10 @@ export function pruefrundenNachweise(wurzel, id) {
 
 /**
  * Haelt den Nachweis fest und meldet, ob das gelang. Ein Fehlschlag haelt den Kommentar nicht auf:
- * Ohne Nachweis wird die Runde beim Fortsetzen neu geprueft, nicht falsch eingearbeitet.
+ * Ohne Nachweis wird die Runde beim Fortsetzen neu geprueft, nicht falsch eingearbeitet, und ein
+ * Vermerk bleibt offen, statt fremd geschlossen zu werden (Issue #3049).
  */
-function pruefrundeNachweisen(wurzel, id, nachweis) {
+export function kommentarNachweisen(wurzel, id, nachweis) {
   try {
     const alle = nachweiseLesen(wurzel);
     alle[String(id)] = [...pruefrundenNachweise(wurzel, id), { ...nachweis, zeit: new Date().toISOString() }];
@@ -1119,13 +1149,59 @@ export function commitBeleg(id, seit, { spawn = spawnSync, baum = process.cwd(),
   const bereich = basis ? `${seit}..HEAD` : `--since=${seit}`;
   const res = spawn("git", ["log", bereich, "--format=%h%x1f%B%x1e"], { cwd: baum, encoding: "utf-8" });
   if (res.error || res.status !== 0) return null;
-  const nummer = kartenSchluessel(id).replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
-  const muster = new RegExp(String.raw`Issue #0*${nummer}\b`);
+  const muster = issueMuster(id);
   for (const satz of String(res.stdout ?? "").split("\x1e")) {
     const [hash, nachricht = ""] = satz.trimStart().split("\x1f");
     if (hash && muster.test(nachricht)) return hash;
   }
   return null;
+}
+
+/** `Issue #<N>` mit Wortgrenze nach der Nummer, fuehrende Nullen erlaubt (Issue #1584). */
+function issueMuster(id) {
+  const nummer = kartenSchluessel(id).replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+  return new RegExp(String.raw`Issue #0*${nummer}\b`);
+}
+
+/**
+ * Die Dateien, die die Commits dieses Laufs aendern, deren Nachricht `Issue #<N>` nennt (Issue
+ * #3142): derselbe Bereich wie `commitBeleg`. Scheitert git, ist das Ergebnis null. Gelesen wird
+ * nullterminiert (Issue #3171): Ohne `-z` maskiert git einen Namen mit Umlaut oder Sonderzeichen und
+ * setzt ihn in Anfuehrungszeichen, und `test/prüfung.test.mjs` beginnt dann nicht mit `test/`.
+ *
+ * Nachrichten und Dateinamen kommen getrennt (Issue #3196): Ein Dateiname darf jedes Zeichen ausser
+ * NUL tragen, auch die Trenner einer gemeinsamen Ausgabe, und gaebe sich sonst als weiterer Commit
+ * mit eigener Nachricht und eigenen Dateien aus. Erst `git log -z` liefert je Commit Hash und
+ * Nachricht, durch NUL getrennt — eine Nachricht kann kein NUL tragen —, dann `git diff-tree -z` je
+ * passendem Commit allein die Namen, jeden mit NUL beendet. Laesst sich eine Ausgabe nicht
+ * eindeutig lesen, wirft der Aufruf: Die Pruefung des Berichts bricht ab, statt mit einer
+ * erratenen Liste zu urteilen.
+ */
+export function dateienDesLaufs(id, seit, { spawn = spawnSync, baum = process.cwd(), basis = false } = {}) {
+  const bereich = basis ? `${seit}..HEAD` : `--since=${seit}`;
+  const git = (args) => spawn("git", args, { cwd: baum, encoding: "utf-8", maxBuffer: GIT_LOG_MAX_BUFFER });
+  const log = git(["log", bereich, "-z", "--format=%H%n%B"]);
+  if (log.error || log.status !== 0) return null;
+  const muster = issueMuster(id);
+  const dateien = new Set();
+  for (const satz of nullterminiert(String(log.stdout ?? ""), "git log")) {
+    const m = /^([0-9a-f]{40}|[0-9a-f]{64})\n/.exec(satz);
+    if (!m) throw new Error(t("dateienDesLaufsUneindeutig", { quelle: "git log", grund: t("dateienDesLaufsOhneHash") }));
+    if (!muster.test(satz.slice(m[0].length))) continue;
+    const namen = git(["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--name-only", "--root", m[1]]);
+    if (namen.error || namen.status !== 0) return null;
+    for (const name of nullterminiert(String(namen.stdout ?? ""), "git diff-tree")) dateien.add(name);
+  }
+  return [...dateien];
+}
+
+/** Die Eintraege einer nullterminierten Ausgabe; wirft, wenn sie nicht mit NUL endet oder ein Eintrag leer ist (Issue #3196). */
+function nullterminiert(ausgabe, quelle) {
+  if (ausgabe === "") return [];
+  if (!ausgabe.endsWith("\0")) throw new Error(t("dateienDesLaufsUneindeutig", { quelle, grund: t("dateienDesLaufsOhneEnde") }));
+  const eintraege = ausgabe.slice(0, -1).split("\0");
+  if (eintraege.includes("")) throw new Error(t("dateienDesLaufsUneindeutig", { quelle, grund: t("dateienDesLaufsLeer") }));
+  return eintraege;
 }
 
 // Der Betreff eines umgesetzten Pakets endet auf `(Issue #N)` (Issue #1796), wie die
@@ -1138,12 +1214,13 @@ const GIT_LOG_MAX_BUFFER = 64 * 1024 * 1024;
  * Die Nummern der Pakete, die einen Commit haben (Issue #1796): je Commit aus `git log --all`,
  * dessen Betreff auf `(Issue #N)` endet, die Zahl N. `--all` findet auch den Commit auf dem
  * Zweig einer Kette, der noch nicht auf dem Hauptzweig liegt. Scheitert git, ist die Menge
- * leer — dann gilt kein Paket in In review als umgesetzt. Die eine Erkennung fuer den Runner
+ * leer — dann gilt kein Paket in In review als umgesetzt. Mit `ref` nur die Commits dieses Stands,
+ * etwa des gelesenen Stands eines Code-Reviews (Issue #2993). Die eine Erkennung fuer den Runner
  * (`satisfiedIds` in kit/night/abhaengigkeiten.mjs) und `issue brief`; der Start ist
  * injizierbar wie bei `commitBeleg`.
  */
-export function umgesetztePakete({ spawn = spawnSync, baum = process.cwd() } = {}) {
-  const res = spawn("git", ["log", "--all", "--format=%s"], { cwd: baum, encoding: "utf-8", maxBuffer: GIT_LOG_MAX_BUFFER });
+export function umgesetztePakete({ spawn = spawnSync, baum = process.cwd(), ref = null } = {}) {
+  const res = spawn("git", ["log", ref ?? "--all", "--format=%s"], { cwd: baum, encoding: "utf-8", maxBuffer: GIT_LOG_MAX_BUFFER });
   if (res.error || res.status !== 0) return new Set();
   const nummern = String(res.stdout ?? "").split("\n").map((z) => BETREFF_PAKET.exec(z.trimEnd())?.[1]).filter(Boolean);
   return new Set(nummern.map(Number));
@@ -1233,6 +1310,32 @@ function ursprungEinhaengen(body, abschnitt) {
   const zeilen = String(body).replaceAll("\r\n", "\n").split("\n");
   const ende = schwanzBeginn(zeilen);
   return `${zeilen.slice(0, ende).join("\n").trimEnd()}\n\n${abschnitt}\n\n${zeilen.slice(ende).join("\n")}`;
+}
+
+// Die Zeile, an deren Stelle `issue report` den Pruefblock des Abschlusslaufs setzt (Issue #3401).
+const PRUEFBLOCK_ZEILE = /^[ \t]*\[\[checks\]\][ \t]*$/;
+
+/**
+ * Setzt den Block `Fuer den Abschlussbericht:` des letzten Abschlusslaufs ein (Issue #3401): Jede
+ * Zeile des Berichts, die nur aus `[[checks]]` besteht, wird durch den Inhalt von
+ * `.claude/berichte/<id>.checks.md` ersetzt, die `checks.mjs run --finish <id>` schreibt. Liefert
+ * `{ text, datei }`, `datei` der Pfad zum Raeumen oder null ohne die Zeile — dann bleibt der Text,
+ * wie er ist. Fehlt die Datei, endet der Aufruf mit Exit 1, bevor etwas geschrieben ist.
+ */
+function pruefblockEinsetzen(id, text) {
+  const zeilen = String(text).split("\n");
+  if (!zeilen.some((z) => PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")))) return { text, datei: null };
+  const nummer = kartenSchluessel(id);
+  const datei = resolve(".claude", BERICHTE_ORDNER, `${nummer}.checks.md`);
+  let block;
+  try {
+    block = readFileSync(datei, "utf-8").replaceAll("\r\n", "\n");
+  } catch {
+    fail(t("meldenPruefblockFehlt", { id, nummer, ordner: BERICHTE_ORDNER }));
+  }
+  while (block.endsWith("\n")) block = block.slice(0, -1);
+  const eingesetzt = zeilen.map((z) => (PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")) ? block : z)).join("\n");
+  return { text: eingesetzt, datei };
 }
 
 // `issue report <id> --part <n> --text '…'`: nur das Stueck ablegen, kein Board-Zugriff.
@@ -1332,7 +1435,9 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   if (!hatText && stuecke.length === 0) {
     fail(t("meldenKeinBericht", { id, ordner: BERICHTE_ORDNER }));
   }
-  const text = hatText ? await leseTextQuelle(args.text, args["text-file"], "text") : stueckeZusammensetzen(stuecke);
+  const roh = hatText ? await leseTextQuelle(args.text, args["text-file"], "text") : stueckeZusammensetzen(stuecke);
+  const { text, datei: pruefblock } = pruefblockEinsetzen(id, roh);
+  const zuRaeumen = pruefblock ? [...stuecke, { pfad: pruefblock }] : stuecke;
 
   const ohneZug = args["no-move"] !== undefined;
   const stempel = meldenBezug(id, ohneZug);
@@ -1340,12 +1445,13 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   const zuMelden = commit === "ohne"
     ? `${text.trimEnd()}\n\n${t("meldenOhneCommitZeile", { grund: einzeilig(args["without-commit"]) })}`
     : text;
+  const karte = await ursacheImTestPruefen(tracker, id, text, { commit, stempel, spawn, basis: ohneZug });
   const belege = commit === "ohne" || commit === "mensch" ? [] : await belegZeilen(id, commit, args, spawn);
   const bericht = await berichtAblegen(tracker, id, zuMelden, `${BERICHT_LAUF} ${stempel}`, belege);
 
   if (ohneZug) {
-    stueckeRaeumen(stuecke);
-    const offen = await reparaturenOffen(tracker, id);
+    stueckeRaeumen(zuRaeumen);
+    const offen = await reparaturenOffen(tracker, id, karte);
     out({ ok: true, id, bericht, bewegt: false, commit, ...offen });
     return;
   }
@@ -1355,10 +1461,94 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   wegmarkeSchreiben(id, "in_review");
   bewegungSchreiben(id, "in_review");
 
-  stueckeRaeumen(stuecke);
+  stueckeRaeumen(zuRaeumen);
   const ursprung = await ursprungMelden(tracker, id, `${BERICHT_LAUF} ${stempel}`);
-  const offen = await reparaturenOffen(tracker, id);
+  const offen = await reparaturenOffen(tracker, id, karte);
   out({ ok: true, id, bericht, status: "in_review", commit, ...offen, ...(ursprung ? { ursprung } : {}) });
+}
+
+// --- Reparatur am Test: die Suche nach der Ursache (Issue #3142, Plan #3123, E16) ---
+
+const URSACHE_IM_TEST = /^###[ \t]+Ursache im Test[ \t]*$/;
+const GESUCHT_NACH = /^[ \t]*(?:[-*][ \t]+)?Gesucht nach:[ \t]*\S/;
+const GEFUNDEN = /^[ \t]*(?:[-*][ \t]+)?Gefunden:(.*)$/;
+const NAECHSTE_UEBERSCHRIFT = /^#{1,3}[ \t]/;
+
+/** Die Titel-Anfaenge einer Karte zu einem Wackler in jeder Sprache, aus `wacklerTitel` (Issue #3138). */
+const WACKLER_TITEL = Object.values(REPARATUR_TEXTE).map((x) => x.wacklerTitel.split("{was}")[0]);
+
+/** Ob die Karte von der Art `wackler` ist: ihr Titel, ohne Praefix, beginnt wie `wacklerTitel`. */
+export function istWacklerKarte(titel) {
+  const ohnePraefix = String(titel ?? "").replace(/^\[[^\]]*\][ \t]*/, "");
+  return WACKLER_TITEL.some((anfang) => ohnePraefix.startsWith(anfang));
+}
+
+/**
+ * Was dem Bericht am Unterabschnitt `### Ursache im Test` fehlt, als Liste; leer, wenn er mit den
+ * Zeilen `Gesucht nach:` (mit Suchmuster) und `Gefunden:` (mit Inhalt auf der Zeile oder darunter)
+ * vollstaendig ist. Der Abschnitt reicht bis zur naechsten Ueberschrift der Ebenen 1 bis 3.
+ */
+export function ursacheImTestFehlt(text) {
+  const zeilen = String(text ?? "").replaceAll("\r\n", "\n").split("\n");
+  const start = zeilen.findIndex((z) => URSACHE_IM_TEST.test(z));
+  if (start === -1) return ["### Ursache im Test", "Gesucht nach:", "Gefunden:"];
+  const ende = zeilen.findIndex((z, i) => i > start && NAECHSTE_UEBERSCHRIFT.test(z));
+  const abschnitt = zeilen.slice(start + 1, ende === -1 ? zeilen.length : ende);
+  const fehlt = [];
+  if (!abschnitt.some((z) => GESUCHT_NACH.test(z))) fehlt.push("Gesucht nach:");
+  const gefunden = abschnitt.findIndex((z) => GEFUNDEN.test(z));
+  const inhalt = gefunden !== -1 && (GEFUNDEN.exec(abschnitt[gefunden])[1].trim() !== "" || abschnitt.slice(gefunden + 1).some((z) => z.trim() !== ""));
+  if (!inhalt) fehlt.push("Gefunden:");
+  return fehlt;
+}
+
+/** Ob alle Dateien in den Testablagen liegen: genau die Pfade unter `test/` (Plan #3123, E2, wie `codeDesKits` in tools/abdeckung.mjs). */
+const nurTestablagen = (dateien) => dateien.length > 0 && dateien.every((d) => d.replaceAll("\\", "/").replace(/^(\.\/)+/, "").startsWith("test/"));
+
+/**
+ * Das Urteil ueber den Bericht einer Reparaturkarte, deren Ursache im Test liegt (Issue #3142, Plan
+ * #3123, E16; Fachplan #3091, Kriterium 9): die Meldung der Abweisung oder null. Abgewiesen wird,
+ * wenn die Karte eine Zeile `Reparatur:` traegt, von der Art `wackler` ist oder ihre Commits
+ * (`dateien`, null ohne Commit) nur Dateien der Testablagen aendern und der Bericht den
+ * Unterabschnitt `### Ursache im Test` nicht vollstaendig traegt. Belegt wird die Suche, nicht ihr
+ * Ergebnis; jede andere Karte und eine Reparatur am Gebauten bleiben unberuehrt.
+ */
+export function ursacheImTestAbweisung({ id, karte, text, dateien = null }) {
+  if (!karte || markerWerte(karte.body ?? "", "reparatur").length === 0) return null;
+  const wackler = istWacklerKarte(karte.title);
+  if (!wackler && !nurTestablagen(dateien ?? [])) return null;
+  const fehlt = ursacheImTestFehlt(text);
+  if (fehlt.length === 0) return null;
+  return t("meldenUrsacheImTest", {
+    id,
+    grund: t(wackler ? "meldenUrsacheImTestWackler" : "meldenUrsacheImTestNurTests"),
+    fehlt: fehlt.map((f) => `\`${f}\``).join(", "),
+  });
+}
+
+/**
+ * Prueft den Bericht vor der Ablage nach `ursacheImTestAbweisung` und endet bei einer Abweisung mit
+ * Exit 1, bevor etwas geschrieben ist. Laesst sich die Karte nicht lesen, prueft der Aufruf nichts
+ * und verhaelt sich wie bisher. Rueckgabe ist die gelesene Karte oder null, fuer `reparaturenOffen`.
+ */
+async function ursacheImTestPruefen(tracker, id, text, { commit, stempel, spawn, basis }) {
+  let karte;
+  try {
+    karte = await tracker.getIssue(id);
+  } catch {
+    return null;
+  }
+  const mitCommit = commit !== "ohne" && commit !== "mensch";
+  const braucht = karte && markerWerte(karte.body ?? "", "reparatur").length > 0;
+  let dateien = null;
+  try {
+    dateien = braucht && mitCommit ? dateienDesLaufs(id, stempel, { spawn, basis }) : null;
+  } catch (fehler) {
+    fail(t("meldenDateienUneindeutig", { id, grund: fehler.message }));
+  }
+  const abweisung = ursacheImTestAbweisung({ id, karte, text, dateien });
+  if (abweisung) fail(abweisung);
+  return karte ?? null;
 }
 
 /** Die Spalten, in denen eine Reparaturkarte noch offen ist (Issue #2093). */
@@ -1368,22 +1558,26 @@ const REPARATUR_OFFEN = new Set(["backlog", "ready", "in_progress"]);
  * `{ reparaturenOffen: <Zahl> }`, wenn die gemeldete Karte eine Zeile `Reparatur:` traegt,
  * sonst `{}` (Issue #2093, Plan #2087, A11): An der Zahl startet die Sitzung den
  * Integrationslauf, sobald sie die letzte Reparaturkarte desselben Laufs nach In review
- * gebracht hat. Gezaehlt werden die offenen Reparaturkarten mit demselben Plan, bei einer
- * Karte ohne Plan die offenen ohne Plan; die gemeldete Karte zaehlt nie mit, auch nicht mit
+ * gebracht hat. Gezaehlt werden die offenen Reparaturkarten, die einen Plan der gemeldeten Karte
+ * nennen — eine Karte zaehlt zu jedem ihrer Zeilen `Plan:` (Issue #2990, Plan #2669, A10) —, bei
+ * einer Karte ohne Plan die offenen ohne Plan; die gemeldete Karte zaehlt nie mit, auch nicht mit
  * `--no-move`. Ein Tracker ohne Spalte in der Liste (GitHub liefert nur offene Karten) nennt
  * In review eigens. Laesst sich das Board nicht lesen, steht `null`: Die Karte liegt schon
- * in In review, und ein Lesefehler aendert den Exit-Code nicht.
+ * in In review, und ein Lesefehler aendert den Exit-Code nicht. `gelesen` ist die Karte, die
+ * `issue report` vor der Ablage schon gelesen hat (Issue #3142); ihr Body aendert sich durch den
+ * Bericht nicht, ein zweiter Aufruf ans Board entfaellt.
  */
-async function reparaturenOffen(tracker, id) {
-  let karte;
+async function reparaturenOffen(tracker, id, gelesen = null) {
+  let karte = gelesen;
   try {
-    karte = await tracker.getIssue(id);
+    karte ??= await tracker.getIssue(id);
   } catch {
     return {};
   }
   const body = karte?.body ?? "";
   if (markerWerte(body, "reparatur").length === 0) return {};
-  const plan = herkunftNummern(body, "Plan")[0] ?? null;
+  const plaene = new Set(herkunftNummern(body, "Plan"));
+  const teiltPlan = (andere) => (plaene.size === 0 ? andere.length === 0 : andere.some((p) => plaene.has(p)));
   try {
     const karten = (await tracker.listIssues()) ?? [];
     const ohneSpalte = karten.some((k) => k.status === null || k.status === undefined);
@@ -1394,7 +1588,7 @@ async function reparaturenOffen(tracker, id) {
       const spalte = k.status ?? (imReview.has(kartenSchluessel(k.id)) ? "in_review" : "backlog");
       if (!REPARATUR_OFFEN.has(spalte)) return false;
       if (markerWerte(k.body ?? "", "reparatur").length === 0) return false;
-      return (herkunftNummern(k.body ?? "", "Plan")[0] ?? null) === plan;
+      return teiltPlan(herkunftNummern(k.body ?? "", "Plan"));
     }).length;
     return { reparaturenOffen: zahl };
   } catch {
@@ -1943,6 +2137,27 @@ export function herkunftNummern(body, feld) {
   return markerWerte(body, sache).map((rest) => HERKUNFT_REST.exec(rest)?.[1]).filter(Boolean).map(ohneFuehrendeNullen);
 }
 
+/**
+ * Der Plan eines Arbeitspakets aus seinem Herkunftsfeld (Issue #3018): die ganze Zeile
+ * `Plan: Issue #N` im ersten Abschnitt `## Kontext`, ausserhalb eines Codeblocks und nicht
+ * eingerueckt. Rueckgabe `[N]`; ohne solche Zeile oder mit zwei verschiedenen Plaenen `[]`.
+ *
+ * Fuer Stellen, an denen die Zeile etwas freigibt: Wer nur das Akzeptanzkriterium oder ein Beispiel
+ * im Codeblock schreibt, ordnet die Karte damit keinem Plan zu. `herkunftNummern` liest die Zeile
+ * im ganzen Body und bleibt fuer Stellen, die nur anzeigen oder zaehlen.
+ */
+export function planHerkunft(body) {
+  const text = String(body ?? "").replaceAll(/\r\n?/g, "\n");
+  const grenzen = kontextGrenzen(text);
+  if (!grenzen) return [];
+  const imFence = fenceLauf();
+  const zeilen = text.slice(grenzen.start, grenzen.ende).split("\n").filter((zeile) => !imFence(zeile));
+  const plaene = markerWerte(zeilen.join("\n"), erkenneMarker("Plan:"), { eingerueckt: false })
+    .map((rest) => HERKUNFT_REST.exec(rest)?.[1]).filter(Boolean).map(ohneFuehrendeNullen);
+  const verschiedene = [...new Set(plaene)];
+  return verschiedene.length === 1 ? verschiedene : [];
+}
+
 // Der Rest einer Herkunftszeile hinter dem Feld: `Issue #N` bis zum Zeilenende.
 const HERKUNFT_REST = /^[^\S\n]*Issue[^\S\n]*#(\d+)[^\S\n]*$/;
 
@@ -2101,8 +2316,12 @@ export async function auftragAlleKarten(tracker, spaltenListen) {
   });
 }
 
-/** Geschwister nach Plan #1015, E7: alle Karten mit der ganzen Zeile `Plan: Issue #M`. */
-async function auftragGeschwister(tracker, nummer, planNr, spaltenListen, luecken) {
+/**
+ * Geschwister nach Plan #1015, E7: alle Karten mit der ganzen Zeile `Plan: Issue #M`. Mit
+ * `mitAufgabe` traegt jede Karte dazu `aufgabe`, ihren Abschnitt `## Aufgabe` im Wortlaut oder
+ * `null` — fuer den Block der offenen Karten im Auftrag des Code-Reviews (Issue #2992, Plan #2669 A11).
+ */
+export async function auftragGeschwister(tracker, nummer, planNr, spaltenListen, luecken, { mitAufgabe = false } = {}) {
   if (planNr === null) {
     luecken.push(t("lueckeGeschwister", { was: t("keinVorhabenGrund") }));
     return { plan: null, hinweis: t("keinVorhaben"), karten: [] };
@@ -2117,7 +2336,7 @@ async function auftragGeschwister(tracker, nummer, planNr, spaltenListen, luecke
   const karten = alle
     .filter((k) => k.id !== nummer && herkunftNummern(k.body, "Plan").includes(planNr))
     .sort((a, b) => Number(a.id) - Number(b.id))
-    .map(({ id, titel, spalte }) => ({ id, titel, spalte }));
+    .map(({ id, titel, body, spalte }) => (mitAufgabe ? { id, titel, spalte, aufgabe: abschnittWoertlich(body, "Aufgabe") } : { id, titel, spalte }));
   for (const k of karten.filter((g) => g.spalte === null)) {
     luecken.push(t("lueckeGeschwisterSpalte", { id: k.id }));
   }
@@ -2125,7 +2344,7 @@ async function auftragGeschwister(tracker, nummer, planNr, spaltenListen, luecke
 }
 
 // Die Kommentare einer Karte: mit der Karte geliefert, beim lokalen Tracker aus der Datei.
-async function auftragKommentare(tracker, id, karte) {
+export async function auftragKommentare(tracker, id, karte) {
   if (Array.isArray(karte.comments)) return karte.comments;
   if (typeof tracker.kommentareStreng !== "function") return [];
   try {
@@ -2290,10 +2509,45 @@ function geschwisterMarkdown(g) {
  * Ausgabe als Markdown, je Glied eine `##`-Ueberschrift in fester Reihenfolge; `--json`
  * liefert dieselben Glieder als Felder. Die einzige Ausnahme von "Ausgabe: JSON".
  */
+/**
+ * Kennungen, die als Dateiname im Berichtsordner taugen (Issue #3011): Buchstaben, Ziffern,
+ * `_`, `-` und `.`, am Anfang ein Buchstabe oder eine Ziffer — kein Pfadtrenner, kein `..`
+ * am Anfang. Die Kennung kommt vom Tracker und damit aus fremdem Karteninhalt (lokal: das
+ * Frontmatter der Kartendatei); sie darf das Schreibziel nicht bestimmen.
+ */
+const ABLAGE_KENNUNG = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+/**
+ * Legt die Zeilen `Festgeschrieben:` der Karte fuer den Abschluss ab (Issue #2986, Plan #2669 A6,
+ * Regel `R-pinned-behavior`): `.claude/berichte/<id>.festgeschrieben.json`, je Zeile
+ * `{ pfad, pflicht, was }` — nur, was die Karte nennt, auch als leere Liste. `checks.mjs run
+ * --finish <id>` liest die Datei, bevor es die Karte am Board fragt. Scheitert das Schreiben
+ * oder taugt die Kennung nicht als Dateiname im Berichtsordner (`ABLAGE_KENNUNG`, Issue #3011),
+ * steht der Grund unter den Luecken des Auftrags; `null` sonst.
+ */
+async function festgeschriebenAblegen(nummer, body) {
+  const schluessel = kartenSchluessel(nummer);
+  const pfad = `.claude/${BERICHTE_ORDNER}/${schluessel}.festgeschrieben.json`;
+  try {
+    const ordner = resolve(".claude", BERICHTE_ORDNER);
+    const ziel = resolve(ordner, `${schluessel}.festgeschrieben.json`);
+    if (!ABLAGE_KENNUNG.test(schluessel) || dirname(ziel) !== ordner) throw new Error(t("ablageKennungUngueltig", { kennung: JSON.stringify(schluessel) }));
+    const { festgeschriebenZeilen } = await import("./festgeschrieben.mjs");
+    const zeilen = festgeschriebenZeilen(body);
+    mkdirSync(ordner, { recursive: true });
+    writeFileSync(ziel, JSON.stringify({ karte: schluessel, zeilen }, null, 2) + "\n", "utf-8");
+    return null;
+  } catch (e) {
+    return { pfad, grund: e?.message ?? String(e) };
+  }
+}
+
 export async function issueAuftrag(tracker, args, geschuetzt) {
   const id = args._[0];
   if (!id) fail(t("idErforderlich", { aufruf: t("auftragAufruf") }));
-  const erwartet = args.column ?? "ready";
+  // Ohne --column erwartet der Auftrag die Karte in Ready; die Behebung einer Fundkarte (`KIT_FINDING_FIX`,
+  // Issue #3281) beginnt sie in In progress, denn nach Ready zieht das Kit eine Fundkarte nie.
+  const erwartet = args.column ?? (process.env.KIT_FINDING_FIX === "1" ? "in_progress" : "ready");
   if (!AUFTRAG_SPALTEN.has(erwartet)) fail(t("auftragSpalteUngueltig", { spalte: erwartet }));
 
   let karte;
@@ -2303,6 +2557,7 @@ export async function issueAuftrag(tracker, args, geschuetzt) {
     fail(t("paketNichtLesbar", { id, grund: e.message }));
   }
   const nummer = String(karte.id ?? id).replace(/^0+(?=\d)/, "");
+  const ablageFehler = await festgeschriebenAblegen(nummer, karte.body ?? "");
   const spaltenListen = new Map();
   const spalte = await auftragSpalte(tracker, { ...karte, id: nummer }, [erwartet], spaltenListen);
 
@@ -2325,6 +2580,7 @@ export async function issueAuftrag(tracker, args, geschuetzt) {
   const fachlicherAnlass = await auftragFachlicherAnlass(tracker, karte, plan, luecken);
   const geschwister = await auftragGeschwister(tracker, nummer, planNr, spaltenListen, luecken);
   if (spalte === null) luecken.push(t("lueckeSpalte"));
+  if (ablageFehler !== null) luecken.push(t("lueckeFestgeschrieben", { pfad: ablageFehler.pfad, grund: ablageFehler.grund }));
   for (const v of voraussetzungen.filter((x) => x.befund === "nicht feststellbar")) {
     luecken.push(t("lueckeVoraussetzung", { id: v.id, grund: v.grund }));
   }

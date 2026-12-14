@@ -13,7 +13,7 @@
  * Die Gruende, aus denen das Sichern ablehnt oder scheitert, und die Meldungen von `code backup`
  * an die Sitzung (Issue #2468), je Sprache. Vertragswerte bleiben
  * ausserhalb: die Feldnamen des Ergebnisses, die Ausloeser (`push`, `create`, `workflow_dispatch`,
- * `unlesbar`) und die Zweignamen.
+ * `pull_request`, `pull_request_target`, `unlesbar`) und die Zweignamen.
  */
 export const TEXTE = Object.freeze({
   de: Object.freeze({

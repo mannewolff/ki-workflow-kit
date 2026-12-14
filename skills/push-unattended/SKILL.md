@@ -8,12 +8,14 @@ disable-model-invocation: true
 
 # Push Unattended
 
-Kapitel interaktiv: release, publish-run
-Kapitel unbeaufsichtigt: release, publish-run
+Kapitel interaktiv: release, publish-run, publish-confirmation, reviews
+Kapitel unbeaufsichtigt: release, publish-run, publish-confirmation, reviews
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release, publish-run`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release, publish-run, publish-confirmation, reviews`.
 
 Nimmt die Phrase für den Veröffentlichungslauf an (Plan #2642, A3, E1, E5, E10; Regel `R-publish-run`). Der Skill prüft die Phrase, lässt die Voraussetzungen prüfen, legt den Auftrag an und startet den Lauf losgelöst auf diesem Rechner oder überlässt ihn dem Rechner des Taktgebers. Danach endet er: Er **wartet nicht** auf das Ergebnis des Laufs. Das Ergebnis steht später als Kommentar `## Veröffentlichungslauf` an den Karten (Regel `R-publish-run-report`).
+
+**Was der Lauf tut** (Regel `R-publish-run-findings`). Der Lauf fährt die volle Prüfung über alles seit dem letzten Veröffentlichen, mit den fertigen Karten beider Rechner. Die Funde aus Code-Review und Auftragstreue misst er an Tatsachen (Regel `R-finding-measurement`): Er behebt die bestätigten Funde seiner ersten Runde selbst und prüft neu; spätere bestätigte Funde warten im Backlog auf das GO, und der Lauf veröffentlicht trotzdem. Ein Sicherheitsfund hält an wie bisher. Die Abschlussmeldung nennt die sechs Zahlen — Funde, bestanden, durchgefallen, ungeklärt, behoben, bestätigt offen —, daneben die ungemessenen Sicherheitsfunde, und je durchgefallenem und ungeklärtem Fund eine Zeile mit Grund. Das alles tut der Lauf; der Skill misst, behebt und zählt nichts selbst.
 
 **Dieser Skill darf von Claude nicht autonom gezogen werden.** Er läuft nur auf die explizite Trigger-Phrase des Menschen. Jede Phrase gilt für genau einen Lauf.
 
@@ -79,9 +81,15 @@ Steht beim Tippen eine Karte noch in Arbeit, nimmt der Auftrag sie nicht mit: Ve
 
 ### 4. Lauf starten oder dem Rechner des Taktgebers überlassen
 
-Der Skill liest `pacer.machine` aus `.claude/workflow.config.json`, persönlich überschreibbar in `.claude/workflow.config.local.json` (der persönliche Wert gewinnt). Zwei Fälle (E10):
+Ob der Auftrag eine Bestätigung braucht, rechnet der Skill nicht selbst nach — auch nicht aus `pacer.machine` —, sondern liest es als eigenen Aufruf allein in der Zeile (Regel `R-publish-run-confirmation`, Plan #3293 E3):
 
-**`pacer.machine` ist leer oder fehlt** — der Lauf läuft auf diesem Rechner. Der Skill startet ihn losgelöst, als eigenen Aufruf allein in der Zeile:
+```bash
+node .claude/kit/board.mjs publish-order status
+```
+
+Die Ausgabe ist ein JSON mit `offen`, `runId`, `bestaetigungNoetig`, `stand` (`wartet`, `gestartet`, `verfallen`, `keiner`), `grund`, `expiresAt`, `eintrag` und `approversUrl`; der Aufruf schreibt nichts. Entschieden wird allein nach `bestaetigungNoetig`. Zwei Fälle:
+
+**`bestaetigungNoetig` ist `false`** (ohne Pflicht) — der Lauf läuft auf diesem Rechner, ohne Eintrag, ohne Warten und ohne Verfall. Der Skill startet ihn losgelöst, als eigenen Aufruf allein in der Zeile:
 
 ```bash
 node .claude/kit/night.mjs --publish-run --resume --detach
@@ -89,7 +97,9 @@ node .claude/kit/night.mjs --publish-run --resume --detach
 
 Der Aufruf kehrt sofort zurück; der Lauf arbeitet als eigener Prozess weiter und legt seinen Eintrag im Zeitplan selbst an, damit er nach einem Neustart fortsetzt (Regel `R-publish-run-resume`). Der **Rechner** ist dieser: seine Kennung steht im Feld `kennung` von `.claude/rechner.json`. Scheitert der Start (Exit ungleich 0), nennt der Skill die Ausgabe und den Aufruf zum Wiederholen; der Auftrag bleibt stehen, und der nächste Aufruf mit `--resume` übernimmt ihn.
 
-**`pacer.machine` ist gesetzt** — der Lauf läuft auf dem Rechner des Taktgebers, auch wenn die Phrase an einem anderen getippt wurde. Der Skill startet **nichts**: Dort holt der Eintrag im Zeitplan (`board.mjs pacer install`) den Auftrag in höchstens 10 Minuten ab und bestätigt die Übernahme mit einem Kommentar `## Veröffentlichungslauf` an den enthaltenen Karten, der den Rechner nennt. Der **Rechner** ist der Wert von `pacer.machine`.
+**`bestaetigungNoetig` ist `true`** (mit Pflicht) — der Lauf läuft auf dem Rechner des Taktgebers, auch wenn die Phrase an einem anderen getippt wurde. Der Skill startet **nichts**: Der Auftrag wartet auf die Bestätigung einer freigabeberechtigten Person am Eintrag an der Aufgabentafel. Ist sie gültig, holt der Eintrag im Zeitplan (`board.mjs pacer install`) des Rechners des Taktgebers den Auftrag beim nächsten Abholversuch ab; die Übernahme zeigt der Stand `started` am Eintrag. Ist er bis `expiresAt` nicht gestartet, verfällt er. Der **Rechner** ist der Wert von `pacer.machine`.
+
+Endet der Aufruf mit Exit ungleich 0 oder steht `offen` nicht auf `true`, nennt der Skill die Ausgabe unverändert und startet nichts; der Auftrag aus Schritt 3 bleibt stehen.
 
 ### 5. Antwort an den PO
 
@@ -99,15 +109,19 @@ Der Teil für den PO sagt in Alltagssprache:
 
 - dass das Veröffentlichen ohne Aufsicht beauftragt ist, mit dem Zusatz bis zur fertig geprüften Freigabe für die Produktion, die der Mensch danach nur noch bestätigt;
 - auf welchem Rechner es läuft;
-- dass binnen **20 Minuten** eine Bestätigung an den Karten erscheint — bei `pacer.machine` die Übernahme durch den Rechner des Taktgebers, und dass sie ausbleibt, wenn dort der Zeitplan nicht eingerichtet ist; dann ist die eine Handlung, den Zeitplan auf diesem Rechner einzurichten;
+- mit Pflicht: dass der Auftrag auf die Bestätigung einer freigabeberechtigten Person wartet und vorher nichts geprüft oder veröffentlicht wird; dass sie ihn mit einem Klick am Eintrag an der Aufgabentafel oder in der App bestätigt — das ist die eine Handlung; dass er verfällt, wenn er bis zum Zeitpunkt aus `expiresAt` (in Alltagssprache als Datum und Uhrzeit) nicht gestartet ist, und dann neu gegeben werden muss; steht `grund` schon auf einem Grund, sagt die Antwort in einem Satz, was fehlt, bei `no-approvers` mit dem Ort aus `approversUrl`, wo die Liste festgelegt wird;
+- mit Pflicht bei einer anderen angebundenen Tafel (`grund` ist `other-board`): dass der Rechner des Taktgebers den Auftrag nicht ausführt, weil er nur mit der Aufgabentafel des Kits arbeitet;
+- ohne Pflicht: dass der Lauf auf diesem Rechner gestartet ist und keine Bestätigung braucht;
+- dass vor dem Veröffentlichen alles noch einmal vollständig geprüft wird und das Kit die bestätigten Mängel aus der ersten Durchsicht selbst behebt; was danach noch auffällt, wartet als Aufgabe, und veröffentlicht wird trotzdem;
 - dass das Ergebnis später an den Karten steht und für den PO bis dahin nichts zu tun ist, sofern keine Handlung wartet.
 
 Unter `Einzelheiten für den Support`:
 
 - `Lauf-ID: <id>` aus Schritt 3 und der Rechner (Kennung aus `.claude/rechner.json` oder `pacer.machine`);
 - der Auftragszweig `publish-run/<pushCheck.branch>` und `merge production: ja|nein`;
-- bei `pacer.machine`: Die Bestätigung ist ein Kommentar `## Veröffentlichungslauf` und wird bis 20 Minuten nach dem Anlegen erwartet; bleibt sie aus, fehlt auf dem Rechner des Taktgebers der Eintrag, und `node .claude/kit/board.mjs pacer install` richtet ihn dort ein, auf ausdrücklichen Befehl des Menschen;
-- ohne `pacer.machine`: der losgelöste Start aus Schritt 4;
+- aus `publish-order status`: `bestaetigungNoetig`, `stand`, `grund`, `expiresAt` und `eintrag`;
+- mit Pflicht: Die Übernahme zeigt der Stand `started` am Eintrag (Regel `R-publish-run-confirmation`); holt der Rechner des Taktgebers einen bestätigten Auftrag nicht ab, fehlt dort der Eintrag im Zeitplan, und `node .claude/kit/board.mjs pacer install` richtet ihn dort ein, auf ausdrücklichen Befehl des Menschen;
+- ohne Pflicht: der losgelöste Start aus Schritt 4;
 - der Abbruch: `node .claude/kit/night.mjs --publish-run --abort` oder der Knopf „Lauf abbrechen“ in der App.
 
 ## Stop-Punkte
@@ -116,6 +130,6 @@ Unter `Einzelheiten für den Support`:
 - Im Runner oder mit gesetztem `KIT_AGENT_MODEL` einen Auftrag anlegen: nie
 - Einen zweiten Auftrag neben einem offenen anlegen oder den offenen selbst abbrechen: nie
 - Den Zusatz `merge production` aus einer abgeschirmten Sitzung annehmen oder still ohne ihn starten: nie
-- Bei gesetztem `pacer.machine` den Lauf auf diesem Rechner starten: nie
+- Mit Pflicht zur Bestätigung (`bestaetigungNoetig` ist `true`) den Lauf auf diesem Rechner starten: nie
 - Auf das Ergebnis des Laufs warten: nie — die Antwort endet den Skill
 - Den Pull Request zum Produktionszweig zusammenführen: nie, das macht nur der Mensch

@@ -37,7 +37,7 @@ import { tmpdir } from "node:os";
 
 import {
   ZUSTAND, LETZTES_PROTOKOLL, log, fail, boardRoh, laufMelden, schreibeErgebnisstand, ersteZeile,
-  ladeConfigMitOverrides, vergleicheText,
+  ladeLaufConfig, laufConfigQuelle, vergleicheText,
 } from "./grundlagen.mjs";
 import { RECHNER_DATEI, rechnerErmitteln } from "../board/rechner.mjs";
 import { eintragen as meldungEintragen } from "./meldungen.mjs";
@@ -255,7 +255,7 @@ function laufstandText(zeile) {
   if (!zeile.laufId) return zeile.text;
   const kopf = [`${marker("laufId")} ${zeile.laufId}`, `${marker("stand")} ${zeile.zeit}`];
   if (zeile.position) kopf.push(`${marker("position")} ${t("positionWert", zeile.position)}`);
-  return `${mitTeilFuerPo(zeile.zustand, [zeile.text, kopf.join("\n")].filter(Boolean).join("\n\n"))}\n`;
+  return `${mitTeilFuerPo(zeile.zustand, [zeile.text, kopf.join("\n")].filter(Boolean).join("\n\n"), zeile.po)}\n`;
 }
 
 // Je Zustand der Satz fuer den PO und die eine Handlung; ohne Handlung sagt die Meldung, dass nichts
@@ -267,11 +267,55 @@ const PO_STAND = Object.freeze({
   fertig: { was: "poFertig", handlungen: ["poFertigHandlung"] },
 });
 
-/** Die Einzelheiten eines Stands unter dem Teil fuer den PO; ein unbekannter Zustand bleibt ohne. */
-function mitTeilFuerPo(zustand, einzelheiten) {
+/**
+ * Die Einzelheiten eines Stands unter dem Teil fuer den PO; ein unbekannter Zustand bleibt ohne.
+ * `eigen` ersetzt den allgemeinen Teil durch fertige Saetze `{ was, handlungen }` — der Stand
+ * `wartet` eines Menschenschritts nennt Karte, Handgriff und was daran haengt (Issue #3335, E2).
+ */
+function mitTeilFuerPo(zustand, einzelheiten, eigen = null) {
   const po = PO_STAND[zustand];
-  if (!meldung || !po) return einzelheiten;
-  return meldung.meldungBauen({ was: t(po.was), handlungen: po.handlungen.map((h) => t(h)), einzelheiten, ziel: "board" });
+  if (!meldung || (!po && !eigen)) return einzelheiten;
+  const { was, handlungen } = eigen ?? { was: t(po.was), handlungen: po.handlungen.map((h) => t(h)) };
+  return meldung.meldungBauen({ was, handlungen, einzelheiten, ziel: "board" });
+}
+
+// --- Der Stand `wartet` eines Menschenschritts (Issue #3335, Plan #3331, E2, E15) ---
+
+/** Der Handgriff ist hoechstens so lang (E2); laenger wird er mit „…“ gekuerzt. */
+export const HANDGRIFF_MAX = 300;
+
+/** Der Handgriff, auf `HANDGRIFF_MAX` Zeichen gekuerzt; leer der Satz, dass er auf der Karte steht. */
+function handgriffText(handgriff) {
+  const rein = String(handgriff ?? "").replaceAll(/\s+/g, " ").trim();
+  if (rein === "") return t("poMenschOhneHandgriff");
+  return rein.length > HANDGRIFF_MAX ? `${rein.slice(0, HANDGRIFF_MAX - 1).trimEnd()}…` : rein;
+}
+
+/**
+ * Die Meldung eines Menschenschritts: `po` fuer `standSetzen` (Karte mit Nummer und Titel, der
+ * Handgriff, Zahl und Nummern der Pakete, die daran haengen, oder dass nichts daran haengt, und
+ * wie es weitergeht), `einzelheiten` mit der Erkennungszeile `menschGemeldet` und `text`, den Teil
+ * fuer den PO allein — den Auszug der Einheit `menschenschritt` in der Laufmeldung (E1).
+ */
+export function menschenschrittMeldung({ id, titel, handgriff, haengen = [] }) {
+  const liste = haengen.map((n) => `#${n}`).join(", ");
+  const daranText = haengen.length === 1 ? "poMenschDaranEine" : "poMenschDaran";
+  const daran = haengen.length === 0 ? t("poMenschNichtsDaran") : t(daranText, { anzahl: haengen.length, liste });
+  const po = {
+    was: t("poMenschWas", { id, titel: String(titel ?? "").trim(), handgriff: handgriffText(handgriff), daran }),
+    handlungen: [t("poMenschHandlung")],
+  };
+  const einzelheiten = t("menschGemeldet", { id, anzahl: haengen.length, liste: liste || t("menschKeine") });
+  const text = meldung ? meldung.meldungBauen({ ...po, ziel: "board" }) : [po.was, ...po.handlungen].join("\n\n");
+  return { po, einzelheiten, text };
+}
+
+/** Traegt ein Laufstand-Text die Erkennungszeile des gemeldeten Menschenschritts `id`, in einer der Sprachen? */
+export function menschenschrittGemeldetIn(text, id) {
+  return Object.values(TEXTE).some((tabelle) => {
+    const kopf = tabelle.menschGemeldet.split("{id}")[0];
+    return String(text ?? "").split(/\r?\n/).some((z) => z.trim().startsWith(`${kopf}${id},`));
+  });
 }
 
 /** Der englische Wert eines Zustands fuer `issue run-state --state` (Issue #1556, Plan #1548 E5). */
@@ -346,14 +390,17 @@ function mitProtokollZeile(karte, eintrag) {
  *
  * Jeder Aufruf traegt eine neue Zeit, und mit ihr erneuert der Laufstand seine Zeile
  * `Stand:` (Plan #1113 E5) — jeder Stufenwechsel geht hier durch.
+ *
+ * `po` ersetzt den allgemeinen Teil fuer den PO (`menschenschrittMeldung`, Issue #3335) und steht
+ * in der Journalzeile, damit auch ein Nachtrag ihn traegt.
  */
-export function standSetzen(karte, zustand, eintrag, { lauf = ZUSTAND.LAUF_STEMPEL, repoRoot = process.cwd(), budgetMs, position = LAUF_POSITIONEN.get(String(karte)) } = {}) {
+export function standSetzen(karte, zustand, eintrag, { lauf = ZUSTAND.LAUF_STEMPEL, repoRoot = process.cwd(), budgetMs, position = LAUF_POSITIONEN.get(String(karte)), po = null } = {}) {
   if (!lauf) return null;
   const pfad = laufPfad(repoRoot, lauf, "jsonl");
   const text = mitProtokollZeile(String(karte), mitKitFassungWarnung(mitVersuchVermerk(String(karte), eintrag)));
   const zeile = {
     art: "stand", nr: naechsteNr(pfad), zeit: isoJetzt(), karte: String(karte), zustand, text, status: "offen",
-    laufId: laufIdAus(lauf), ...(position ? { position } : {}),
+    laufId: laufIdAus(lauf), ...(position ? { position } : {}), ...(po ? { po } : {}),
   };
   journalZeile(pfad, zeile);
   return standAnsBoard(pfad, zeile, { repoRoot, budgetMs }) ? "geschrieben" : "offen";
@@ -990,8 +1037,8 @@ export function verwaisteLaeufeAbschliessen(repoRoot = process.cwd()) {
 /** Der Modus `--watcher <lauf>`: prueft im Takt, bis der Lauf beendet oder verstummt ist. */
 export async function waechterLaufen(lauf, repoRoot = process.cwd()) {
   if (!lauf) return;
-  const configPath = join(repoRoot, ".claude", "workflow.config.json");
-  if (existsSync(configPath)) ZUSTAND.config = ladeConfigMitOverrides(configPath);
+  // Die Einstellungen des Laufs, im Kind des Kit-Stands aus dem Stand (Issue #2988, Plan #2669, A8).
+  if (existsSync(laufConfigQuelle(repoRoot).pfad)) ZUSTAND.config = ladeLaufConfig(repoRoot);
   ZUSTAND.LOG_FILE = join(repoRoot, ".claude", `night-run-${lauf.slice(0, 10)}.log`);
   ZUSTAND.LOG_KENNUNG = `${lauf}-waechter`;
   const fristMs = waechterFristMs(ZUSTAND.config);

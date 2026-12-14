@@ -123,6 +123,8 @@ export const TEXTE = Object.freeze({
     paketeStoppFrage: "Stopp-Frage beim Schneiden von #{id}",
     keinPaket: "kein Paket entstanden — die Session hat keine Karte mit 'Plan: Issue #{id}' angelegt",
     paketeAusPlan: "  Pakete aus Plan #{id}: {ids}.",
+    festgeschriebenVergeben: "  Festgeschriebenes Verhalten von Plan #{id} abgeglichen: {geschrieben} Pakete ergänzt, {ohne} Stellen ohne Paket.",
+    festgeschriebenFehler: "  Festgeschriebenes Verhalten von Plan #{id} nicht abgeglichen: {grund}",
     abdeckungStart: "  Stufe abdeckung: Pakete gegen Fachplan #{id} (Budget {minuten} min).",
     abdeckungStartPlan: "  Stufe abdeckung: Pakete gegen Plan #{id}, ohne fachliche Anforderung (Budget {minuten} min).",
     abdeckungOhneText: "  Abdeckung ohne Text: {grund}.",
@@ -151,6 +153,7 @@ export const TEXTE = Object.freeze({
     abhaengigkeitNicht: "  Paket #{id}: Abhaengigkeits-Kommentar nicht geschrieben ({text}) — bitte beim naechsten Blick aufs Board sichten.",
     wartetAufPush: "wartet auf einen Push ({verweise})",
     paketGezogen: "  Paket #{id} nach Ready gezogen — Session {zaehler} der Stufe umsetzung.",
+    fundkarteGezogen: "  Fundkarte #{id} nach In progress gezogen, nicht nach Ready — Session {zaehler} der Stufe umsetzung.",
     harterStopp: "Stufe umsetzung: harter Stopp in der Runde zu Paket #{id}",
     haeltKlaeren: "haelt an einer Stopp-Frage",
     haeltGeschuetzt: "haelt an einer geschuetzten Datei",
@@ -251,8 +254,26 @@ export const TEXTE = Object.freeze({
     naechstesUmsetzung: "Pakete in In review testen, dann `push main`.",
     naechstesPushVorbereitet: "Meldung der Vorbereitung lesen, dann `push main`.",
     naechstesMenschenschritt: "Menschenschritt {ids} erledigen, dann kit:night an #{id} — {anzahl} Paket(e) hängen daran.",
+    // Der Ausgang `wartet` (Plan #3331, E4, E5): Teil fuer den Menschen, `fertig bis` traegt er nicht.
+    wartetAufDich: "wartet auf dich: {schritte}, {daran}",
+    wartetEinSchritt: "1 Menschenschritt",
+    wartetSchritte: "{anzahl} Menschenschritte",
+    wartetEinPaketDaran: "1 Paket hängt daran",
+    wartetPaketeDaran: "{anzahl} Pakete hängen daran",
+    wartetNichtsDaran: "nichts hängt daran",
+    wartetMitNaechstem: "{zeile}\nAls Nächstes: {naechstes}",
+    ketteWartetAufDich: "  Kette {zeile} — die Kette endet hier.",
+    wartetAufDichSchluss: "; {zeile}",
     ergebnisLiegtVor: "  Stufe {stufe}: Ergebnis liegt vor — keine Session, die Stufe gilt als fertig.",
     stufeZeile: "  Stufe {stufe}: {grund}.",
+    menschenschrittGemeldet: "  Menschenschritt #{id} gemeldet ({neu}).",
+    menschMitStand: "Laufstand wartet und Einheit",
+    menschNurEinheit: "schon gemeldet, nur die Einheit",
+    menschErledigt: "Menschenschritt #{id} erledigt vorgefunden (Spalte {spalte}).",
+    // Die Zeile im Laufstand, solange die Kette auf einen Menschenschritt wartet (Plan #3331, E6).
+    wartetAufMenschenschritt: "wartet auf Menschenschritt {ids}",
+    menschenschrittErledigtWeiter: "  Menschenschritt {ids} erledigt — {anzahl} wartende(s) Paket(e) werden umgesetzt.",
+    menschenschrittWartenAbgelaufen: "  Warten auf Menschenschritt {ids} endet nach {minuten} min: Umsetzungsbudget der Stufe erreicht.",
     abgebrochenErgebnisDa: "  Stufe {stufe}: abgebrochen ({grund}), das Ergebnis liegt aber vor — die Stufe gilt als fertig.",
     uebergangNichtFreigegeben: "wartet: Übergang {uebergang} im Projekt nicht freigegeben — weiter mit kit:night",
     ohneFreigabeZurUmsetzung: "wartet: Karte ohne Freigabe zur Umsetzung",
@@ -299,7 +320,7 @@ export const TEXTE = Object.freeze({
     ueberMax: "  #{id} {titel} -> ueber --max {max}, bleibt liegen.",
     menschenschritteOffen: ", {anzahl} Menschenschritt(e) offen",
     ketteBeendet: "Kette beendet: {fertig} fertig, {unvollstaendig} unvollstaendig, {angehalten} angehalten, "
-      + "{abgebrochen} abgebrochen, {uebersprungen} uebersprungen, {liegengeblieben} liegengeblieben, {nichtBegonnen} "
+      + "{abgebrochen} abgebrochen, {wartet} wartet auf dich, {uebersprungen} uebersprungen, {liegengeblieben} liegengeblieben, {nichtBegonnen} "
       + "Paket(e) nicht begonnen{menschenschritte}.",
     morgenRitual: "Nach dem Lauf: Plaene und Pakete sichten, Abdeckung lesen, Pakete nach Ready ziehen — das GO bleibt "
       + "deins. Nach Variante A liegen die Pakete am Ende des Laufs in Backlog; Variante B (Label '{label}') hat sie im "
@@ -409,6 +430,8 @@ export const TEXTE = Object.freeze({
     paketeStoppFrage: "Stop question while cutting #{id}",
     keinPaket: "no package created — the session created no card with 'Plan: Issue #{id}'",
     paketeAusPlan: "  Packages from plan #{id}: {ids}.",
+    festgeschriebenVergeben: "  Pinned behaviour of plan #{id} matched: {geschrieben} packages extended, {ohne} locations without a package.",
+    festgeschriebenFehler: "  Pinned behaviour of plan #{id} not matched: {grund}",
     abdeckungStart: "  Stage abdeckung: packages against requirement #{id} (budget {minuten} min).",
     abdeckungStartPlan: "  Stage abdeckung: packages against plan #{id}, without a requirement (budget {minuten} min).",
     abdeckungOhneText: "  Coverage without text: {grund}.",
@@ -437,6 +460,7 @@ export const TEXTE = Object.freeze({
     abhaengigkeitNicht: "  Package #{id}: dependency comment not written ({text}) — please review at the next look at the board.",
     wartetAufPush: "waits for a push ({verweise})",
     paketGezogen: "  Package #{id} pulled to Ready — session {zaehler} of stage umsetzung.",
+    fundkarteGezogen: "  Finding card #{id} pulled to In progress, not to Ready — session {zaehler} of stage umsetzung.",
     harterStopp: "Stage umsetzung: hard stop in the round for package #{id}",
     haeltKlaeren: "stops at a stop question",
     haeltGeschuetzt: "stops at a protected file",
@@ -536,8 +560,24 @@ export const TEXTE = Object.freeze({
     naechstesUmsetzung: "Test the packages in In review, then `push main`.",
     naechstesPushVorbereitet: "Read the preparation report, then `push main`.",
     naechstesMenschenschritt: "Complete human step {ids}, then kit:night on #{id} — {anzahl} package(s) depend on it.",
+    wartetAufDich: "waiting for you: {schritte}, {daran}",
+    wartetEinSchritt: "1 human step",
+    wartetSchritte: "{anzahl} human steps",
+    wartetEinPaketDaran: "1 package depends on it",
+    wartetPaketeDaran: "{anzahl} packages depend on it",
+    wartetNichtsDaran: "nothing depends on it",
+    wartetMitNaechstem: "{zeile}\nNext: {naechstes}",
+    ketteWartetAufDich: "  Chain {zeile} — the chain ends here.",
+    wartetAufDichSchluss: "; {zeile}",
     ergebnisLiegtVor: "  Stage {stufe}: result is there — no session, the stage counts as finished.",
     stufeZeile: "  Stage {stufe}: {grund}.",
+    menschenschrittGemeldet: "  Human step #{id} reported ({neu}).",
+    menschMitStand: "run status waiting and unit",
+    menschNurEinheit: "already reported, unit only",
+    menschErledigt: "Human step #{id} found done (column {spalte}).",
+    wartetAufMenschenschritt: "waiting for human step {ids}",
+    menschenschrittErledigtWeiter: "  Human step {ids} done — implementing {anzahl} waiting package(s).",
+    menschenschrittWartenAbgelaufen: "  Waiting for human step {ids} ends after {minuten} min: implementation budget of the stage reached.",
     abgebrochenErgebnisDa: "  Stage {stufe}: aborted ({grund}), but the result is there — the stage counts as finished.",
     uebergangNichtFreigegeben: "waiting: transition {uebergang} not enabled in project — continue with kit:night",
     ohneFreigabeZurUmsetzung: "waiting: card without release for implementation",
@@ -584,7 +624,7 @@ export const TEXTE = Object.freeze({
     ueberMax: "  #{id} {titel} -> over --max {max}, remains pending.",
     menschenschritteOffen: ", {anzahl} human step(s) open",
     ketteBeendet: "Chain finished: {fertig} finished, {unvollstaendig} incomplete, {angehalten} stopped, "
-      + "{abgebrochen} aborted, {uebersprungen} skipped, {liegengeblieben} pending, {nichtBegonnen} package(s) not "
+      + "{abgebrochen} aborted, {wartet} waiting for you, {uebersprungen} skipped, {liegengeblieben} pending, {nichtBegonnen} package(s) not "
       + "started{menschenschritte}.",
     morgenRitual: "After the run: review plans and packages, read the coverage, pull packages to Ready — the GO stays "
       + "yours. After variant A the packages are in Backlog when the run ends; variant B (label '{label}') implemented "

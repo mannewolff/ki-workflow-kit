@@ -6,6 +6,18 @@
  *
  * Vertragswerte bleiben ausserhalb: die Zeilen `Reparatur:` und `Plan:` (kit/board/namen.mjs),
  * die Ueberschriften der vier Abschnitte und die Felder der Rueckgabe.
+ *
+ * Je Ursache traegt der Titel keinen Plan (`titelOhnePlan`, Issue #2990, Plan #2669, A10): Die Karte
+ * kann Verursacher aus mehreren Plaenen haben, die als Zeilen `Plan:` im Body stehen. `titel` mit
+ * „(Plan #N)“ bleibt allein den Integrationslaeufen, die je Pruefung und Plan gruppieren (#1964).
+ *
+ * Die Werte der Zeile `Fall:` (Issue #2991, Plan #2669 A15) stehen unter `fall_<schluessel>`, ihre
+ * Kurzform ohne Karte und Plan fuer die Zaehlung unter `fallKurz_<schluessel>`. `fallLesen` liest
+ * beide Sprachen aus diesen Vorlagen zurueck; der Name der Zeile selbst steht in kit/board/namen.mjs.
+ *
+ * Die Karte zu einem Test, der erst bei der Wiederholung gruen wurde (`wackler*`, Issue #3138, Plan
+ * #3123, E13), folgt Kriterium 9 des Fachplans #3091: Die Ursache wird an jeder Stelle der Tests
+ * behoben, und der Abschlussbericht nennt, wo gesucht und was gefunden wurde.
  */
 
 export const TEXTE = Object.freeze({
@@ -38,6 +50,28 @@ export const TEXTE = Object.freeze({
     keineAdresse: "keine Adresse",
     summaryUnlesbar: "Die Zusammenfassung {datei} ist nicht lesbar: {grund}",
     boardGescheitert: "board.mjs {befehl} scheiterte: {grund}",
+    fall_fehlt: "fehlte im Plan (Plan #{plan})",
+    fall_ohneKarte: "im Plan, keiner Karte zugeordnet (Plan #{plan})",
+    fall_nichtErledigt: "zugeordnet an #{karte}, nicht erledigt (Plan #{plan})",
+    fall_unbestimmbar: "nicht bestimmbar",
+    fall_keinPlan: "kein Plan mit Verhaltensaenderung",
+    fallKurz_fehlt: "fehlte im Plan",
+    fallKurz_ohneKarte: "im Plan, keiner Karte zugeordnet",
+    fallKurz_nichtErledigt: "zugeordnet, nicht erledigt",
+    fallKurz_unbestimmbar: "nicht bestimmbar",
+    fallKurz_keinPlan: "kein Plan mit Verhaltensaenderung",
+    nacharbeitZeile: "Vermeidbare Nacharbeit, Plan #{plan}: {faelle}",
+    nacharbeitFall: "{fall} {anzahl}",
+    nacharbeitKeine: "keine",
+    wacklerTitel: "Wackler: {was}",
+    poWacklerWas: "Eine automatische Prüfung war erst rot und bei der Wiederholung grün, ohne dass sich etwas geändert hatte. Diese Karte sorgt dafür, dass sie verlässlich dasselbe Ergebnis liefert, und wartet auf deine Freigabe. Ein späteres grünes Ergebnis erledigt sie nicht.",
+    wacklerKontext: "Die Prüfung `{cmd}` wurde erst bei der Wiederholung auf unverändertem Stand grün. Die Ursache liegt in den Tests, nicht im Gebauten (Fachplan #3091, Kriterium 9).",
+    wacklerErstlauf: "Ausgabe des ersten Laufs: {pfad}",
+    wacklerAufgabe: "Die Ursache, aus der `{ursache}` erst bei der Wiederholung grün wurde, an jeder Stelle der Tests beheben, an der sie vorkommt, nicht nur an der roten Stelle.",
+    wacklerAkzeptanzUeberall: "Die Ursache ist an jeder Stelle der Tests behoben, an der sie vorkommt.",
+    wacklerAkzeptanzBericht: "Der Abschlussbericht nennt unter `### Ursache im Test` mit den Zeilen `Gesucht nach:` und `Gefunden:`, wo gesucht und was gefunden wurde.",
+    wacklerKommentarKopf: "## Wackler: erneut gemeldet",
+    wacklerKommentarEinleitung: "Die Prüfung `{cmd}` wurde erneut erst bei der Wiederholung grün.",
   }),
   en: Object.freeze({
     titel: "Repair: {was} (plan #{plan})",
@@ -68,5 +102,27 @@ export const TEXTE = Object.freeze({
     keineAdresse: "no address",
     summaryUnlesbar: "The summary {datei} cannot be read: {grund}",
     boardGescheitert: "board.mjs {befehl} failed: {grund}",
+    fall_fehlt: "missing from the plan (plan #{plan})",
+    fall_ohneKarte: "in the plan, assigned to no card (plan #{plan})",
+    fall_nichtErledigt: "assigned to #{karte}, not done (plan #{plan})",
+    fall_unbestimmbar: "not determinable",
+    fall_keinPlan: "no plan with a change in behaviour",
+    fallKurz_fehlt: "missing from the plan",
+    fallKurz_ohneKarte: "in the plan, assigned to no card",
+    fallKurz_nichtErledigt: "assigned, not done",
+    fallKurz_unbestimmbar: "not determinable",
+    fallKurz_keinPlan: "no plan with a change in behaviour",
+    nacharbeitZeile: "Avoidable rework, plan #{plan}: {faelle}",
+    nacharbeitFall: "{fall} {anzahl}",
+    nacharbeitKeine: "none",
+    wacklerTitel: "Flaky: {was}",
+    poWacklerWas: "An automatic check was red at first and green when repeated, although nothing had changed. This card makes sure that it reliably gives the same result and is waiting for your release. A later green result does not settle it.",
+    wacklerKontext: "The check `{cmd}` only turned green when repeated on an unchanged state. The cause lies in the tests, not in what was built (requirement #3091, criterion 9).",
+    wacklerErstlauf: "Output of the first run: {pfad}",
+    wacklerAufgabe: "Fix the cause that made `{ursache}` turn green only when repeated, at every place in the tests where it occurs, not only at the red one.",
+    wacklerAkzeptanzUeberall: "The cause is fixed at every place in the tests where it occurs.",
+    wacklerAkzeptanzBericht: "The completion report names under `### Ursache im Test` with the lines `Gesucht nach:` and `Gefunden:` where was searched and what was found.",
+    wacklerKommentarKopf: "## Flaky: reported again",
+    wacklerKommentarEinleitung: "The check `{cmd}` again only turned green when repeated.",
   }),
 });

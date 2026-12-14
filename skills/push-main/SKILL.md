@@ -8,10 +8,10 @@ disable-model-invocation: true
 
 # Push Main
 
-Kapitel interaktiv: release, run-goals
-Kapitel unbeaufsichtigt: release, run-goals, remote-operation
+Kapitel interaktiv: release, run-goals, reviews
+Kapitel unbeaufsichtigt: release, run-goals, remote-operation, reviews
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release, run-goals`, unbeaufsichtigt `Geladen: Kern, release, run-goals, remote-operation`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, release, run-goals, reviews`, unbeaufsichtigt `Geladen: Kern, release, run-goals, remote-operation, reviews`.
 
 Schritt 7 des 8-Schritt-Prozesses: Den aktuellen Commit-Batch auf `origin/main` pushen.
 
@@ -56,7 +56,7 @@ der Absatz zu seinem Schritt.
 
 - `prepare.md` — bei `/push-main prepare`.
 - `emergency.md` — bei `/push-main emergency`.
-- `publish-state.md` — in Pro mit Build-Dienst ohne `full` und `emergency`, nach Schritt 2.
+- `publish-state.md` — in Pro mit Build-Dienst ohne `full` und `emergency`, nach Schritt 2, auch der Start bei „noch nicht voll geprüft“.
 - `build-service.md` — wenn Schritt 1 `buildDienst` meldet.
 - `hotfix.md` — in Pro, ab Schritt 2.
 - `worktree.md` — in Schritt 3, bei jedem Lauf mit eigenem Worktree.
@@ -72,10 +72,8 @@ der Absatz zu seinem Schritt.
 
 **Fortschritt melden.** Jeder Schritt beginnt mit einer Zeile `Schritt k von n — <Name> (laeuft)`.
 Der volle Lauf fährt **neun** Schritte, die Zeilen lauten dann `Schritt k von 9`. Das `n`
-ist die Zahl der Schritte, die dieser Lauf tatsächlich fährt — ohne `RELEASING.md`
-sind es weniger, und dann zählt die Zeile auch weniger. Der Weg über `publish-state` in Pro mit
-Build-Dienst zählt seine eigenen vier Schritte, `Schritt k von 4`. Wer vor dem langen
-Prüflauf sitzt, sieht so, wo er steht.
+ist die Zahl der Schritte, die dieser Lauf tatsächlich fährt, ohne `RELEASING.md` weniger.
+Der Weg über `publish-state` zählt vier: `Schritt k von 4`.
 
 **Ausgabe der Installation.** Noch vor den Befunden:
 
@@ -132,8 +130,7 @@ Eine **leere Ausgabe** heißt: kein Befund. Sie wird nicht kommentiert — kein 
 unauffällig", keine leere Überschrift. Ein **Fehlschlag** des Kommandos wird in **einer
 Zeile** vermerkt, und er hält nichts auf. Beides gilt **je Befund**: Ein leerer oder
 gescheiterter Aufwands-Befund sagt nichts über die beiden anderen, und umgekehrt genauso.
-Alle drei brauchen die Config nicht; sie lesen allein `.claude/aufwand.json`,
-`.claude/wirksamkeit.json` beziehungsweise `.claude/befunde.json`. Fehlt die Datei, ist die
+Alle drei brauchen die Config nicht; fehlt ihre Datei (etwa `.claude/aufwand.json`), ist die
 Ausgabe leer und der Exit-Code 0.
 
 **Auswertung nicht installiert.** Der Skill ruft Aufwand, Wirksamkeit und Befunde nur über
@@ -191,7 +188,7 @@ git status
 git log origin/<mainBranch>..HEAD --oneline
 ```
 
-Zeige welche Commits gepusht werden. Der Mensch soll wissen, was fährt.
+Zeige, welche Commits gepusht werden.
 
 **Fehlender Integrationslauf** (nur in Community und in Pro ohne Build-Dienst). Danach, ebenfalls
 in der Hauptkopie (Plan #1969, E6; Kriterium 7 der fachlichen Quelle #1964). In Pro mit
@@ -220,8 +217,7 @@ der fachlichen Quelle #2142). Meldet `edition show` im Feld `ausgabe` Pro und Sc
 `"pushPruefung"` ein Objekt mit `"ort": "buildDienst"`, gilt nach diesem Schritt der Abschnitt
 „Der geprüfte Stand“ statt der Schritte 3 bis 9 — ausgenommen
 `/push-main full` und `/push-main emergency`, die den Weg unten gehen. Pro ohne Build-Dienst geht
-die Schritte 3 bis 9 wie in Community: Dort prüft die Prüfung je Karte jede fertige Karte im frisch
-ausgecheckten Stand auf diesem Rechner, und `push main` fährt seine Prüfungen wie heute (E17). Den Abschnitt beschreibt `publish-state.md`.
+die Schritte 3 bis 9 wie in Community, und `push main` prüft selbst (E17). Den Abschnitt beschreibt `publish-state.md`.
 
 ### 3. Worktree anlegen und mit `origin` zusammenführen
 
@@ -254,6 +250,9 @@ node .claude/kit/checks.mjs run --in <pfad> --stage push --retry --since "$(git 
 ```
 
 `<mainBranch>` ist der Wert aus der Config (Default: `main`).
+
+**Pro.** Ohne Build-Dienst dazu `--baseline <g> --baseline-out <g>`, `<g>` der volle Pfad von
+`.claude/push-grundlage.json` der Hauptkopie: Grüne Ergebnisse bleiben.
 
 Was `--retry` tut, steht in `red-run.md`.
 
@@ -343,15 +342,15 @@ Push fährt allein die Commits aus Schritt 2.
 
 **Vor-Push-Schritt:** nach Schritt 6 gilt `releasing.md`, falls `RELEASING.md` einen nennt.
 
-**Pro.** **Code-Review vor dem Push** (Plan #2837, E2), in der Hauptkopie, `<sha>` aus
+**Pro.** **Code-Review vor dem Push**, in der Hauptkopie, `<sha>` aus
 `git -C <pfad> rev-parse HEAD`:
 
 ```bash
 node .claude/kit/worktree.mjs code-review-run --commit <sha>
 ```
 
-Nur `rot` (Fund KRITISCH der Sicherheit oder ohne Art) hält vor dem Push an; alles andere geht
-gemeldet weiter, ohne Frage (Plan #2858, E10). Zeile, Halt und Einträge: `code-review.md`.
+Nur `rot` (Fund KRITISCH der Sicherheit oder ohne Art) hält vor dem Push an; sonst geht es
+gemeldet weiter, ohne Frage. Zeile, Messung, Halt und Einträge: `code-review.md`.
 
 Aus dem Worktree, der auf einem losgelösten `HEAD` steht:
 
@@ -464,7 +463,7 @@ node .claude/kit/worktree.mjs remove <pfad>
 
 ### 9. Bestätigung
 
-Die Bestätigung beginnt mit einem Satz für den PO, in der Sprache des Projekts und ohne Entwicklerbegriffe: nach einem gelungenen Push „Deine Änderungen sind veröffentlicht. Du kannst sie jetzt testen.“; ohne Veröffentlichung (rote Prüfung, Abbruch, abgewiesener Push) zuerst das Feld `meldung` aus `attempt`, `create` oder `publish-state` wörtlich, und fehlt es, „Es wurde nichts veröffentlicht.“ mit dem, was er jetzt tun kann. Die Angaben unten folgen darunter.
+Die Bestätigung beginnt mit einem Satz für den PO, in der Sprache des Projekts und ohne Entwicklerbegriffe: nach einem gelungenen Push „Deine Änderungen sind veröffentlicht. Du kannst sie jetzt testen.“; ohne Veröffentlichung (rote Prüfung, Abbruch, abgewiesener Push) zuerst das Feld `meldung` aus `attempt`, `create` oder `publish-state` wörtlich, und fehlt es, „Es wurde nichts veröffentlicht.“ mit dem, was er jetzt tun kann. Die Angaben unten folgen darunter, über `publish-state` zuerst `pruefstandZeilen` unverändert und bei wartenden Karten „noch nicht voll geprüft“ mit ihnen (`publish-state.md`).
 
 Melde den neuen Stand auf `origin/<mainBranch>` mit dem letzten Commit-Hash.
 
@@ -532,7 +531,7 @@ Die Bestätigung nennt `karte`.
   Löschen des eigenen Prüfzweigs über `publish-state` —, und auf ihm kein Push auf
   `<mainBranch>` ohne grünes Ergebnis des Build-Dienstes
 - Keine eigene Prüfung und kein Start einer Prüfung oder Vorbereitung auf dem Weg über
-  `publish-state`: Hinaus geht dort nur der Commit, den der Build-Dienst grün geprüft hat
+  `publish-state` außer in seinen Zweigen: Hinaus geht dort nur der Commit, den der Build-Dienst grün geprüft hat
 - Kein Push ohne vorherige Bestätigung durch den Menschen (Trigger-Phrase)
 - Kein Push durch die Session im Modus `prepare`, auch nicht auf den Prüfzweig oder einen
   Vorab-Zweig; auch der Runner bringt den vorbereiteten Stand nicht dorthin (Abschnitt

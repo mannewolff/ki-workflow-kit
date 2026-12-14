@@ -172,7 +172,7 @@ repaired only in #1524 to #1526. Neither the plan review nor the package reviews
 it.
 
 ## P14 — A contract with the other repo is matched or asked `[maschinell]`
-<!-- de: 9c5b9ddf0868 -->
+<!-- de: f459b7f0a1d2 -->
 
 If the config names a partner repo in `contractRepos`, the subsection `### Contracts` stands
 at the end of `## Architectural decisions`. It holds one entry per definition the other repo
@@ -217,6 +217,26 @@ four packages had to be rewritten. Where the contract was named openly (kanban-k
 #1447), the chain stopped correctly. With the contract in fixed form in the plan, the match
 against the built state becomes mandatory and the question to the human becomes a stop
 before the packages.
+
+## P15 — The plan names its pinned behaviour `[maschinell]`
+<!-- de: 2119f6d77de4 -->
+
+In `## Affected areas`, before `### History`, stands the subsection `### Pinned behavior`
+with exactly one of three forms: the line `Searched for:` with one line per location
+`- <path> — <Test|Text|Reference> — Concerns: <building block|setting|message|anchor> — <what holds>`;
+`No location found.` with the line `Searched for:`; or
+`No deliberate change in behaviour.` Details stand in rule `R-pinned-behavior`.
+`issue check-form --art plan` reports a violation if the subsection is missing or carries
+none of the three forms.
+
+**Scope:** As with F12, a cut-off date protects the plans already on the board: P15 applies
+to plans created on 2026-12-03 or later, and always when checking a file (`--body-file`).
+
+*Why gate:* On 2026-11-24 a project deliberately changed the kit's behaviour, and the checks
+and page references that pinned the old behaviour stood in none of its cards. Every card
+completed green; only the check per card found three red locations, and they became repair
+cards. A hint would have held nothing up, and exactly this gap was the cause (plan #2669,
+A4). The gate is a form gate like P14, not a process-wide gate.
 
 ---
 

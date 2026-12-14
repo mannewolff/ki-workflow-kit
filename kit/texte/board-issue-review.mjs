@@ -59,6 +59,12 @@ export const TEXTE = Object.freeze({
     fundkarteAbgewiesen: "- #{nummer} {titel} — abgewiesen — Fundstelle: {fundstelle} — Grund: {grund}",
     keineFundkarten: "Keine.",
     keineVermerktenFunde: "Keine.",
+    // Die offenen Karten der Plaene im Auftrag (Issue #2992, Plan #2669 A11). SYNC: OFFENE_KARTE_ZEILE in kit/board/sicherheit.mjs
+    offeneKarteKopf: "- #{nummer} {titel} — {spalte}",
+    keineOffenenKarten: "Keine.",
+    // Die Nachpruefung der Vermerke (Issue #2993, Plan #2669 A12). SYNC: VERMERK_KOPF in kit/board/sicherheit.mjs
+    vermerkteFundeBitte: "Diese Funde hat ein früheres Code-Review an einer Karte vermerkt, die sie laut ihrer Aufgabe beheben sollte; die Karte ist jetzt fertig. Prüfe jeden Fund ausdrücklich am Material und schreibe je Fund eine eigene Zeile `Vermerk <id>: besteht`, wenn der Mangel weiter besteht, oder `Vermerk <id>: behoben`, wenn er behoben ist; `<id>` ist die Kennzeichnung hinter „Vermerk“ in seiner Kopfzeile, etwa `V12-0a1b2c3d4e`. Einen vermerkten Fund meldest du nicht zusätzlich als Fundblock.",
+    vermerkterFundKopf: "- Vermerk {vermerkId} — baut #{baut} — Rolle: {rolle} — Kennung: {kennung} — Fundstelle: {fundstelle} — Stufe: {stufe}",
     optionFehlt: "--{name} fehlt",
     keinRollenname: "--role '{rolle}' ist kein Rollenname (Kleinbuchstaben, Ziffern, Bindestrich)",
     idOderMaterial: "entweder --id <N> oder --material-file <pfad> angeben",
@@ -127,6 +133,10 @@ export const TEXTE = Object.freeze({
     fundkarteAbgewiesen: "- #{nummer} {titel} — rejected — Fundstelle: {fundstelle} — reason: {grund}",
     keineFundkarten: "None.",
     keineVermerktenFunde: "None.",
+    offeneKarteKopf: "- #{nummer} {titel} — {spalte}",
+    keineOffenenKarten: "None.",
+    vermerkteFundeBitte: "An earlier code review noted these findings on a card that was to fix them according to its task; the card is now finished. Check each finding explicitly against the material and write one line per finding, `Vermerk <id>: besteht` if the defect remains or `Vermerk <id>: behoben` if it is fixed, where `<id>` is the tag after “Vermerk” in its header line, such as `V12-0a1b2c3d4e`; these lines stay in German. Do not report a noted finding again as a finding block.",
+    vermerkterFundKopf: "- Vermerk {vermerkId} — baut #{baut} — Rolle: {rolle} — Kennung: {kennung} — Fundstelle: {fundstelle} — Stufe: {stufe}",
     optionFehlt: "--{name} missing",
     keinRollenname: "--role '{rolle}' is not a role name (lowercase letters, digits, hyphen)",
     idOderMaterial: "specify either --id <N> or --material-file <path>",

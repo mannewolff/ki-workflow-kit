@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A new project sets 8 settings; it can set 84 more.
+// A new project sets 8 settings; it can set 87 more.
 // Example file for .claude/workflow.config.json: every setting a project can set, with the sentence from the settings page.
 // The kit never reads this file, and every update renews it — changes made here are lost.
 // The settings needed at setup are active with example values; all others are commented out with their default.
@@ -32,7 +32,10 @@
   // `buildChecks[].quality.marker` — The percentage from which the measurement suffices. Values: 0 to 100. No default.
   // `buildChecks[].concurrent` — Whether this check may run alongside others in "checks.mjs run". Default: `false`.
   // `buildChecks[].upfront` — Whether this check runs in "checks.mjs run" before all others. Default: `false`.
+  // `buildChecks[].retry` — Whether this check is repeated once on the same state when red, if "checks.mjs run" runs with --finish or --retry. Default: `true`.
   // `buildChecks[].deferOnHotfix` — A hotfix defers the check to the next regular path. Default: `false`.
+  // `buildChecks[].textOnly` — The check only reads texts; green without coverage data it is no gap, and if it runs code after all, the check run is red. Default: `false`.
+  // `buildChecks[].fixCommand` — Command that corrects what the check flags at the completion of a card; the check then runs again, and the completion report names it. Default: none, its red result stops the completion.
   // `buildChecks[].weight` — The weight of the check when `checks.mjs` distributes it across parts with `--part`. Values: from 1. Default: for `node --test` the number of its test files, otherwise 1.
   // `buildChecks[].description` — One sentence on what the check secures, at most 200 characters; repair card and app show it instead of the command. Default: none, the check is named after its command.
   // `buildChecks[].kind` — With `hinweis` the check only reports and never stops, with `mutation` it is aborted only after silence. Valid: `hinweis`, `mutation`. Default: an ordinary check whose red result stops the run.
@@ -93,6 +96,9 @@
   // `false` records the waiver of the commit gate. Default: `true`. Without the gate nothing checks before a commit; do not set it by hand, the installer writes the value when the gate is declined.
   // "commitGate": true,
 
+  // Compares the major version of Node on this computer with that of every check machine of the build service; if it differs, the completion of a card is red and the runner starts no card. Default: `false`. Set it when a card turned green on this computer and red in the build service because a different Node version runs there.
+  // "nodeVersionMatch": false,
+
   // Target time of a hotfix in minutes. Values: from 1. Default: `20`. Changes the mark at which a hotfix counts as too slow; set it when a hotfix may take longer in the project.
   // "hotfixMinutes": 20,
 
@@ -117,6 +123,11 @@
 
   // Command that installs the dependencies. Default: empty. Runs in a fresh worktree; set it when the project uses worktrees and has to install packages, for example with `npm ci`.
   // "installCommand": "",
+
+  // "findingMeasurement": {
+    // Command with which the project runs a single test file, with the placeholder {file} for its path, for example "node --test {file}". No default. Only with it can a reviewer back a finding with a test that the kit runs shielded; set it when findings from code review and the check for fidelity to the task should be measured against a test.
+    // "testCommand": ""
+  // },
 
   // "release": {
     // The command lines in order, in the kit repo `node tools/version.mjs --patch`, `node tools/changelog.mjs --marke v<version>` and `node tools/sync-blobs.mjs`. Default: `[]`. Updates version and changelog with every checked card; set it when both should be part of the checked state.
@@ -405,7 +416,9 @@
     // Upper limit in minutes for check runs before publishing and the integration run, 20 out of the box. Values: from 1. Default: `20`. From this duration the kit reports a check before publishing as long, and the integration run ends without a verdict; set it higher when the project's full run needs longer.
     // "publishMin": 20,
     // Silence in minutes after which a check or a session of the automatic run is aborted as hanging, 15 out of the box. Values: from 1. Default: `15`. Applies to every check in `checks.mjs` and to every runner session that for this long neither prints anything nor changes its state; set it higher when a check of the project prints nothing for a long time without hanging, lower when a hang should show sooner.
-    // "silenceMin": 15
+    // "silenceMin": 15,
+    // Deadline in minutes for the code review before publishing, 30 out of the box. Values: from 1. Default: `30`. Applies to push main, the full path and the publishing run; once it is used up, the code review ends as a failure. Set it higher when much material has piled up since the last release and the review fails at the deadline, lower when push main should end sooner.
+    // "codeReviewMin": 30
   // },
 
   // --- App ---

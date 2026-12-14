@@ -3,7 +3,7 @@
  * board/config-arten.mjs — je Einstellung ihre Art (Issue #2595, Plan #2593 E1, E7, E8, E14).
  *
  * Eine Einstellung gibt es nur, wo ein Projekt etwas entscheidet (Regel `R-config`). Dieser
- * Katalog legt fest, welche Art jede der 149 Einstellungen hat, gezaehlt wie in #2548: jeder
+ * Katalog legt fest, welche Art jede der 153 Einstellungen hat, gezaehlt wie in #2548: jeder
  * einzeln einstellbare Wert, eine Liste einmal, `pushCheck` einmal mit seinen drei Blaettern.
  *
  *   einrichten  beim Einrichten noetig, das Kit kann es nicht erraten
@@ -118,7 +118,27 @@ const modell = (gruppe) => vorgabe(gruppe, { vorgabe: MODELLVORGABE });
  * von hier (`laufGrenzen`, Issue #2707), und `default` in templates/workflow.config.schema.json traegt
  * dieselben Werte.
  */
+/** Die Vorgabe der Frist des Code-Reviews vor dem Veroeffentlichen in Minuten (Issue #2955). */
+export const CODE_REVIEW_FRIST_VORGABE_MIN = 30;
+
+/**
+ * Die Frist des Code-Reviews in Millisekunden (Issue #2955): `checkLimits.codeReviewMin`, in der
+ * geladenen Config `pruefGrenzen.codeReviewMin`; ohne gueltige Zahl (positiv, endlich) die Vorgabe.
+ * Gilt fuer `publish-state`, den vollen Weg und den Veroeffentlichungslauf.
+ */
+export function codeReviewFristMs(config) {
+  const min = config?.pruefGrenzen?.codeReviewMin ?? config?.checkLimits?.codeReviewMin;
+  return (typeof min === "number" && Number.isFinite(min) && min > 0 ? min : CODE_REVIEW_FRIST_VORGABE_MIN) * 60_000;
+}
+
 export const VEROEFFENTLICHUNGSLAUF_VORGABEN = Object.freeze({ deadline: "06:30", costUsd: 150 });
+
+/**
+ * Die Groesse eines Bereichs im Audit ueber den Bestand in KB Text samt zugeordneten Tests (Issue
+ * #3354, Plan #3348 E4): ein fester Massstab des Kits wie `packageSizeLines`, keine Einstellung.
+ * Groessere Bausteine teilt der Schnitt; Binaerdateien zaehlen nicht.
+ */
+export const AUDIT_BEREICH_MAX_KB = 400;
 
 const ROLLEN = Object.freeze({
   requirement: Object.freeze(["form-beobachtbarkeit", "abgrenzung"]),
@@ -138,7 +158,7 @@ export const EINSTELLUNGEN = Object.freeze({
   "toolbox.host": einrichten("board"),
   "toolbox.tokenFile": einrichten("board"),
 
-  // Vorgabe genuegt (84)
+  // Vorgabe genuegt (86)
   strictness: vorgabe("strenge"),
   "strictnessOverrides.pushScope": vorgabe("strenge"),
   "strictnessOverrides.mutation": vorgabe("strenge"),
@@ -147,6 +167,7 @@ export const EINSTELLUNGEN = Object.freeze({
   "strictnessOverrides.codeReview": vorgabe("strenge"),
   "strictnessOverrides.deliveryCatchUp": vorgabe("strenge"),
   commitGate: vorgabe("prozess"),
+  nodeVersionMatch: vorgabe("prozess"),
   hotfixMinutes: vorgabe("prozess"),
   mutationCommand: vorgabe("werkzeuge"),
   "mutationQuality.pattern": vorgabe("werkzeuge"),
@@ -154,6 +175,7 @@ export const EINSTELLUNGEN = Object.freeze({
   qualityCommands: vorgabe("werkzeuge"),
   formatFixCommand: vorgabe("werkzeuge"),
   installCommand: vorgabe("werkzeuge"),
+  "findingMeasurement.testCommand": vorgabe("werkzeuge"),
   "release.commands": vorgabe("werkzeuge"),
   "release.publishCommands": vorgabe("werkzeuge"),
   pushCheck: vorgabe("werkzeuge", { blaetter: Object.freeze(["pushCheck.location", "pushCheck.branch", "pushCheck.machine"]) }),
@@ -216,6 +238,8 @@ export const EINSTELLUNGEN = Object.freeze({
   "checkLimits.publishMin": vorgabe("pruefzeiten"),
   // Einstellbar seit Issue #2885 (Plan #2858, E5): die eine Stille fuer checks.mjs und den Runner.
   "checkLimits.silenceMin": vorgabe("pruefzeiten"),
+  // Einstellbar seit Issue #2955: die eine Frist des Code-Reviews vor dem Veroeffentlichen.
+  "checkLimits.codeReviewMin": vorgabe("pruefzeiten"),
   "app.brand.name": vorgabe("app"),
   "app.brand.logo": vorgabe("app"),
   "app.brand.accent": vorgabe("app"),
@@ -225,7 +249,7 @@ export const EINSTELLUNGEN = Object.freeze({
   "app.controlCenterUrl": vorgabe("app"),
   "app.priorities": vorgabe("app"),
 
-  // Keine Einstellung mehr, fester Wert (49)
+  // Keine Einstellung mehr, fester Wert (50)
   "triggers.go": fest("phrasen", gleich("GO")),
   "triggers.push": fest("phrasen", gleich("push main")),
   // Phrasen des Veroeffentlichungslaufs (Issue #2698, Plan #2642 E1), in beiden Sprachen gleich
@@ -276,6 +300,7 @@ export const EINSTELLUNGEN = Object.freeze({
   "effectiveness.candidatesMax": fest("auswertungen", gleich(200)),
   "findings.threshold": fest("auswertungen", gleich(3)),
   packageSizeLines: fest("massstaebe", gleich(800)),
+  "audit.areaMaxKb": fest("massstaebe", gleich(AUDIT_BEREICH_MAX_KB)),
   "app.quickFix.timeMin": fest("app", gleich(30)),
   "app.quickFix.costUsd": fest("app", gleich(10)),
 

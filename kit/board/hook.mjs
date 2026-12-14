@@ -427,6 +427,9 @@ const gesetzt = (wert) => typeof wert === "string" && wert.trim() !== "";
  * `hook session-start` — SessionStart-Hook von Claude Code: die Zeile aus
  * `worktree.mjs card-check-state --fetch` als `systemMessage` fuer den Menschen und als
  * `additionalContext` fuer die Sitzung, darunter die Zeile aus `worktree.mjs pacer-state` (Issue #2444).
+ * Die Zeile ist die der Anzeige des Pruefstands (kit/night/pruefanzeige.mjs) unveraendert: Sie traegt
+ * „noch nicht voll geprüft“ mit den wartenden Karten ohne Fehler- oder Warnton und einen Konflikt der
+ * Uebertragung mit beiden Karten wie einen Konflikt der Pruefung (Issue #3248, Plan #3219 E5, E6).
  * Der Runner (`KIT_AGENT_MODEL`) und die Desktop-App
  * (`KIT_APP_SESSION`, die App zeigt den Pruefstand selbst) bekommen nichts, auch keinen Abruf.
  * Exit immer 0: Ein Fehler hier darf keine Sitzung aufhalten, er steht nur auf stderr.

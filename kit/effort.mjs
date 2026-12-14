@@ -85,7 +85,7 @@ const { ausgabe: ausgabeDerInstallation = () => "pro" } =
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.4.0";
+const KIT_VERSION = "6.5.0";
 
 const CLAUDE_DIR = ".claude";
 const STAND_DATEI = "aufwand.json";
@@ -778,6 +778,9 @@ function pruefungErfassen(s, einheit, stempel) {
 
 /** Ein `laufen`-Eintrag: Anzahl und Dauer seines Kommandos, dazu eine vollstaendige Ausfuehrung. */
 function ausfuehrungErfassen(s, pruefung, eintrag, stempel) {
+  // Ein behaltener Eintrag (Issue #3042, Plan #3036, E6) traegt die Dauer seines
+  // Ursprungslaufs, und dort wurde sie schon gezaehlt.
+  if (eintrag?.behalten === true) return;
   const cmd = typeof eintrag?.cmd === "string" ? eintrag.cmd : t("ohneNamen");
   const k = s.kommandos.get(cmd) ?? { cmd, anzahl: 0, dauer: reihe(), vollstaendig: werteReihe(), gleichzeitig: 0 };
   k.anzahl += 1;
@@ -795,12 +798,14 @@ function ausfuehrungErfassen(s, pruefung, eintrag, stempel) {
  * #1689, Plan #1685, Fachplan-AK 1). Nicht dazu zaehlen: eine ungemessene Dauer (etwa die
  * Nachpruefung des Runners), ein `haengend` abgebrochener Lauf, `gewackelt` und `wiederholt`
  * (ihre `dauerMs` ist die Summe zweier Laeufe), ein uebernommener Pruefstand (er wiederholt
- * die Dauern des Ursprungslaufs) und ein Teillauf. "nicht gestartet" filtert der Aufrufer.
+ * die Dauern des Ursprungslaufs), ein behaltener Eintrag (Dauer seines Ursprungslaufs,
+ * Issue #3042) und ein Teillauf. "nicht gestartet" filtert der Aufrufer.
  * `gleichzeitig` zaehlt mit und wird eigens ausgewiesen.
  */
 function vollstaendigeAusfuehrung(pruefung, eintrag) {
   if (zahl(eintrag?.dauerMs) === null) return false;
   if (eintrag.haengend || eintrag.gewackelt || eintrag.wiederholt === true) return false;
+  if (eintrag.behalten === true) return false;
   return pruefung?.teillauf !== true && typeof pruefung?.uebernommen !== "string";
 }
 

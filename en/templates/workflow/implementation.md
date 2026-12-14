@@ -5,7 +5,7 @@
 Whatever is not marked as Pro belongs to Community.
 
 ## Completion of a work package
-<!-- de: 5b66629117c0 -->
+<!-- de: 90a5b8c8865f -->
 
 <!-- rule: R-completion-checks-own-work -->
 
@@ -27,10 +27,27 @@ Whatever is not marked as Pro belongs to Community.
 
 **Without `--finish` every run covers today's scope** — a check run by hand, the commit gate, the post-check of the runner; whoever does not set the axis notices nothing of it either. If the run before publishing halts, it names on its own the cards whose change the red check touches; the repair is a **new card** — the named card does not wander back out of "In review".
 
+<!-- rule: R-completion-keeps-green -->
+
+**After a correction the completion keeps green results.** With `--finish`, after a correction the checks run again that were red or did not start, and those whose area has changed since their last green result; every other check keeps its green result. A check with `always` or without an area runs again after every correction. Everything runs if the correction itself touches a file without a pattern, the anchor cannot be resolved or the imports cannot be determined; the rule cannot be switched off. The call after a correction is a single pass, no full run follows it; `--fresh` keeps nothing and runs everything. The evidence names per check the run its result comes from; a red is never kept. `Wait time` counts every call, takeovers included; `Runs` counts only calls that ran checks. Without `--finish` a run after red still runs the checks red last time first and then everything.
+
+
+<!-- rule: R-completion-self-fix -->
+
+**The completion corrects what a tool can correct.** If an entry of `buildChecks` carries a `fixCommand` and its check is red at the completion of a card, the command runs once, the checked state is taken up anew as after the format fix (`formatFixCommand`), and the check runs again. If it turns green, the block `Fuer den Abschlussbericht:` carries the line `Richtiggestellt: <check> — <files>`, and the changed files belong in the card's commit; if it stays red, the completion stays red. In the build service a `fixCommand` never runs, the state is fixed there. The kit never sets an outdated stamp of the English version itself.
+
+<!-- rule: R-completion-environment -->
+
+**The completion compares the major version of Node where that is switched on.** If `nodeVersionMatch` is switched on and the major version of Node on this computer differs from that of a check machine, the completion of a card does not turn green: it names both versions and the action of bringing Node to the major version of the check machine. If the version of a check machine cannot be determined, the completion says so and does not turn red because of it. Switched off (default), nothing changes. The same difference ends a run of the runner before the first card (rule `R-halt-groups`, group 6).
+
+<!-- rule: R-repair-test-cause -->
+
+**A test that only turns green on the repetition gets a card, and a repair to a test proves its search.** If a test only turns green on the repetition on an unchanged state, a card of the kind `wackler` is created in the backlog via `issue repair`; the human gives the GO, and a later green result does not set it aside. A repair card of this kind, or one whose commit changes only files under `test/`, removes the cause at every place in the tests, not only at the red one, and is only finished when its final report carries the subsection `### Ursache im Test` with the lines `Gesucht nach:` and `Gefunden:`; `issue report` rejects the report otherwise.
+
 ---
 
 ## Completion report format
-<!-- de: d205b566bec3 -->
+<!-- de: 8796fd403dcf -->
 
 <!-- rule: R-report-format -->
 
@@ -39,7 +56,7 @@ Whatever is not marked as Pro belongs to Community.
 - `File` — short description of the effect
 
 ### Tests and checks
-- <lines from the block `For the completion report:` of `checks.mjs run`, verbatim: first `Wait time: <s> s, together <s> s in <n> runs for card #<n>` (without card number `Wait time: <s> s`), after a red partial run `Partial run: only the checks red last time`, then `ran: <command> → <result>, <duration> — <reason>`, after a flaky check directly below `Flaky: <command> → red first, then green`, or `skipped: <command> → <reason>`, among them `skipped: <command> → waits for the integration run` and `skipped: <command> → no file of the package`, after a test command that ran only the package's tests at completion `partial: <command> → <n> of <m> tests`; then per scenario the package took over from the requirement, `- Scenario "<title>" → test <test name>`>
+- <lines from the block `For the completion report:` of `checks.mjs run`, verbatim: first `Wait time: <s> s, together <s> s in <n> runs for card #<n>` (without card number `Wait time: <s> s`), with card number below it `Runs: <v> full (<s> s), <t> partial (<s> s), <k> up front; ran up front: <commands>; kept: <m>`, after a red partial run without `--finish` `Partial run: only the checks red last time`, after a correction with `--finish` `Partial run: <n> ran, <m> kept`, then `ran: <command> → <result>, <duration> — <reason>`, per kept check `kept: <command> → green from run <time>, <duration> — <reason>`, after a flaky check directly below `Flaky: <command> → red first, then green`, or `skipped: <command> → <reason>`, among them `skipped: <command> → waits for the integration run` and `skipped: <command> → no file of the package`, after a test command that ran only the package's tests at completion `partial: <command> → <n> of <m> tests`; then per scenario the package took over from the requirement, `- Scenario "<title>" → test <test name>`>
 
 ### Notes
 - <remaining risks, open points, manual follow-up steps>

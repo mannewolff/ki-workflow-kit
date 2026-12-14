@@ -10,6 +10,10 @@
  * kit/night/ und laedt keinen Pro-Teil. `laufstand.mjs` und `kartenpruefung.mjs` importieren
  * von hier und reichen die Namen weiter.
  *
+ * Seit Issue #3241 stehen auch die Zweignamen hier, `pruefzweigName` und
+ * `uebertragungszweigName` (Plan #3219 E3), vorher im Pro-Teil kit/night/kartenpruefung.mjs:
+ * `doctor` meldet Workflows am Uebertragungszweig und laedt nichts aus kit/night/ (Issue #1860).
+ *
  * Dieser Teil importiert nur aus `node:*`.
  *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
@@ -29,15 +33,16 @@ export const RECHNER_DATEI = ".claude/rechner.json";
  * Punkt und wird danach nur noch gelesen; `hostname()` ist auf macOS der Name, den der Router per
  * DHCP vergibt, und wechselt mit der Netzanmeldung. Ist die Datei kaputt, nicht lesbar oder nicht
  * schreibbar, oder fehlt `.claude/`, gilt der Rechnername, ohne Abbruch und ohne zu ueberschreiben.
+ * Mit `anlegen: false` entsteht die Datei nicht (`doctor` aendert nichts, Issue #3241).
  */
-export function rechnerErmitteln({ repoRoot = process.cwd(), name = hostname } = {}) {
+export function rechnerErmitteln({ repoRoot = process.cwd(), name = hostname, anlegen = true } = {}) {
   const vorgabe = () => String(name()).split(".")[0];
   const pfad = join(repoRoot, ...RECHNER_DATEI.split("/"));
   let text;
   try {
     text = readFileSync(pfad, "utf-8");
   } catch (err) {
-    if (err.code !== "ENOENT") return vorgabe();
+    if (err.code !== "ENOENT" || !anlegen) return vorgabe();
     return kennungAnlegen(pfad, vorgabe());
   }
   try {
@@ -63,4 +68,17 @@ function kennungAnlegen(pfad, kennung) {
 export function rechnerKennung(rechner) {
   const teile = String(rechner ?? "").toLowerCase().split(/[^a-z0-9]/);
   return teile.filter(Boolean).join("-");
+}
+
+/** Der Pruefzweig `<zweig>-<rechner>` (Plan #2231 E3). */
+export function pruefzweigName(zweig, rechner) {
+  return `${zweig}-${rechnerKennung(rechner)}`;
+}
+
+/** Das Praefix der Uebertragungszweige; wie `publish-run/` ausserhalb des Musters `<pushCheck.branch>-*`. */
+export const UEBERTRAGUNG_PRAEFIX = "transfer/";
+
+/** Der Uebertragungszweig `transfer/<zweig>-<rechner>` (Plan #3219 E3, E17). */
+export function uebertragungszweigName(zweig, rechner) {
+  return `${UEBERTRAGUNG_PRAEFIX}${pruefzweigName(zweig, rechner)}`;
 }

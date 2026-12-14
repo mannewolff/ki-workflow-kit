@@ -38,6 +38,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -45,9 +46,10 @@ import { fileURLToPath } from "node:url";
 
 import { BoardError } from "./grundlagen.mjs";
 import { BEFEHL_PRUEFER, meldungBauen, prueferFuerBoard } from "./meldung.mjs";
-import { erkenneLabel, erkenneMarker, labelName, markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
+import { MARKER, erkenneLabel, erkenneMarker, labelName, markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
 import { kartenGruppen as kartenGruppenAusGit } from "../checks.mjs";
 import { auftragstreueAuswerten } from "./auftragstreue.mjs";
+import { bodyHash, nachweisWurzel, planHerkunft, pruefrundenNachweise } from "./dokumente.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-sicherheit.mjs.
 import { TEXTE } from "../texte/board-sicherheit.mjs";
@@ -92,7 +94,10 @@ export function feldMuster(felder) {
 const FELD = feldMuster(FELDER);
 
 // Die Fundblock-Zeilen der Rolle `code-review`. SYNC: kit/rollen/code-review.md
-const REVIEW_FELDER = Object.freeze({ Fundstelle: "fundstelleRoh", Gegenprobe: "gegenprobe", Art: "art", Bekannt: "bekanntRoh" });
+// `Baut:` nennt die offene Karte, die einen Fund WICHTIG laut ihrer Aufgabe baut (Issue #2992, Plan #2669 A11).
+// `Beleg:` (englisch `Evidence:`) belegt einen Fund (Issue #3253, Plan #3219 E10, E17); kit/board/auftragstreue.mjs liest sie ebenso.
+const BELEG_FELDER = Object.freeze(Object.fromEntries([MARKER.beleg.de, MARKER.beleg.en].map((z) => [z.slice(0, -1), "belegRoh"])));
+const REVIEW_FELDER = Object.freeze({ Fundstelle: "fundstelleRoh", Gegenprobe: "gegenprobe", Art: "art", Bekannt: "bekanntRoh", Baut: "bautRoh", ...BELEG_FELDER });
 const REVIEW_FELD = feldMuster(REVIEW_FELDER);
 // Ein Abschnitt der Antwort beendet den Block davor.
 const ABSCHNITT = /^\s{0,3}#{1,6}\s/;
@@ -201,22 +206,95 @@ function titelAusText(zeilen, felder, feld) {
   return satz.length <= TITEL_LAENGE ? satz : `${satz.slice(0, TITEL_LAENGE - 1).trimEnd()}…`;
 }
 
-/** Schweregrad, Titel, Wortlaut und die Felder eines Blocks — beiden Rollen gemeinsam. */
+/** Schweregrad, Titel, Wortlaut und die Felder eines Blocks — beiden Rollen gemeinsam. Zeilen in einem Codeblock sind keine Felder. */
 export function blockBefund(block, felder, feld) {
   const titel = block.titel || titelAusText(block.zeilen.slice(1), felder, feld);
   const befund = { schweregrad: block.schweregrad, titel, wortlaut: block.zeilen.join("\n").trim() };
-  for (const zeile of block.zeilen) {
-    const m = feld.exec(zeile);
+  const imCode = imCodeblock(block.zeilen);
+  block.zeilen.forEach((zeile, i) => {
+    const m = imCode[i] ? null : feld.exec(zeile);
     if (m && befund[felder[m[1]]] === undefined) befund[felder[m[1]]] = m[2];
-  }
+  });
   return befund;
 }
 
-/** Die Fundbloecke einer Antwort, in ihrer Reihenfolge. */
+// Die Zaunzeile eines Codeblocks, auch eingerueckt unter einem Listenpunkt (Issue #3253).
+const ZAUN = /^(\s*)(`{3,}|~{3,})/;
+
+/** Die Zeile, die den Codeblock ab `start` schliesst: derselbe Zaun, mindestens so lang; sonst -1. */
+function zaunEnde(zeilen, start) {
+  const auf = ZAUN.exec(zeilen[start])[2];
+  for (let i = start + 1; i < zeilen.length; i++) {
+    const zu = /^\s*(`{3,}|~{3,})\s*$/.exec(zeilen[i])?.[1];
+    if (zu && zu[0] === auf[0] && zu.length >= auf.length) return i;
+  }
+  return -1;
+}
+
+/** Je Zeile, ob sie zu einem geschlossenen Codeblock gehoert, Zaunzeilen eingeschlossen. Ein Zaun ohne Ende oeffnet keinen. */
+function imCodeblock(zeilen) {
+  const drin = zeilen.map(() => false);
+  let i = 0;
+  while (i < zeilen.length) {
+    const ende = ZAUN.test(zeilen[i]) ? zaunEnde(zeilen, i) : -1;
+    if (ende >= 0) drin.fill(true, i, ende + 1);
+    i = Math.max(i, ende) + 1;
+  }
+  return drin;
+}
+
+// Die drei Formen der Zeile `Beleg:` (Plan #3219 E10). SYNC: kit/rollen/code-review.md, kit/rollen/auftragstreue.md
+const BELEG_URTEIL = /^urteil$/i;
+const BELEG_TEST = /^test$/i;
+// `Stelle <datei>:<zeile> „<Wortlaut>“`, die Stelle auch in Backticks, der Wortlaut in deutschen,
+// englischen oder geraden Anfuehrungszeichen.
+const BELEG_STELLE = /^stelle\s+`?([^`\s]+?):(\d+)`?\s+[„“"](.*)[“”"]$/i;
+
+/**
+ * Der Beleg eines Fundblocks (Issue #3253, Plan #3219 E10, E11): aus der ersten Zeile `Beleg:` oder
+ * `Evidence:` ausserhalb eines Codeblocks `{ form: "urteil" }`, `{ form: "stelle", datei, zeile,
+ * wortlaut }` oder `{ form: "test", code }` mit dem Inhalt des geschlossenen Codeblocks direkt
+ * darunter, Leerzeilen dazwischen erlaubt. Ohne Zeile, in keiner der drei Formen, bei „Test“ ohne
+ * Codeblock oder mit leerem: `null`. Ob der Beleg den Fund traegt, misst er nicht.
+ */
+export function belegLesen(zeilen) {
+  const imCode = imCodeblock(zeilen);
+  const feld = feldMuster(BELEG_FELDER);
+  const stelle = zeilen.findIndex((zeile, i) => !imCode[i] && feld.test(zeile));
+  if (stelle < 0) return null;
+  const wert = feld.exec(zeilen[stelle])[2].trim().replace(/\.$/, "");
+  if (BELEG_URTEIL.test(wert.replaceAll("`", ""))) return { form: "urteil" };
+  const ort = BELEG_STELLE.exec(wert);
+  if (ort) return ort[3].trim() === "" ? null : { form: "stelle", datei: ort[1], zeile: Number(ort[2]), wortlaut: ort[3] };
+  if (!BELEG_TEST.test(wert.replaceAll("`", ""))) return null;
+  let auf = stelle + 1;
+  while (auf < zeilen.length && zeilen[auf].trim() === "") auf += 1;
+  if (auf >= zeilen.length || !imCode[auf] || !ZAUN.test(zeilen[auf])) return null;
+  const einzug = ZAUN.exec(zeilen[auf])[1].length;
+  const zu = zaunEnde(zeilen, auf);
+  const code = zeilen.slice(auf + 1, zu).map((z) => (z.slice(0, einzug).trim() === "" ? z.slice(einzug) : z.trimStart())).join("\n");
+  return code.trim() === "" ? null : { form: "test", code };
+}
+
+/**
+ * Die Fundbloecke einer Antwort, in ihrer Reihenfolge. In einem Block bleibt ein geschlossener
+ * Codeblock beisammen, etwa der Test eines Belegs: Eine Zeile darin beginnt keinen Block und keinen
+ * Abschnitt (Issue #3253). Ein Zaun ohne Ende oeffnet keinen Codeblock.
+ */
 export function bloeckeLesen(antwort) {
   const bloecke = [];
   let offen = null;
-  for (const zeile of antwort.split(/\r?\n/)) {
+  const zeilen = antwort.split(/\r?\n/);
+  let i = 0;
+  while (i < zeilen.length) {
+    const start = i;
+    const zeile = zeilen[start];
+    const ende = offen && ZAUN.test(zeile) ? zaunEnde(zeilen, start) : -1;
+    i = Math.max(start, ende) + 1;
+    if (ende >= 0) {
+      offen.zeilen.push(...zeilen.slice(start, ende + 1));
+      continue;
+    }
     const kopf = KOPF.exec(zeile.replace(EINLEITUNG, ""));
     if (kopf) {
       offen = { schweregrad: kopf[1], titel: titelAus(kopf[2]), zeilen: [zeile] };
@@ -289,6 +367,7 @@ export function sicherheitAuswerten(antwort, { wurzeln = [] } = {}) {
  */
 function reviewBefundAus(block, wurzeln) {
   const befund = blockBefund(block, REVIEW_FELDER, REVIEW_FELD);
+  befund.beleg = belegLesen(block.zeilen);
   const { datei, fundstelle } = fundstelleLesen(befund.fundstelleRoh, wurzeln);
   befund.datei = datei ?? "?";
   befund.fundstelle = fundstelle;
@@ -319,6 +398,11 @@ export function reviewAuswerten(antwort, { wurzeln = [] } = {}) {
 // Der Abschnitt der Fundkarten im Auftrag; er endet an der naechsten Abschnittszeile `--- … ---`.
 // SYNC: kit/rollen/code-review.md, kit/rollen/auftragstreue.md
 const FUNDKARTEN_ABSCHNITT = "--- BEKANNTE FUNDKARTEN ---";
+// Der Block der offenen Karten (Issue #2992, Plan #2669 A11). SYNC: kit/rollen/code-review.md, kit/rollen/auftragstreue.md
+const OFFENE_KARTEN_ABSCHNITT = "--- OFFENE KARTEN ---";
+// Eine offene Karte im Block: die Kopfzeile `- #<nummer> …` am Zeilenanfang; ihre Aufgabe steht eingerueckt
+// darunter und nennt keine Karte. SYNC: offeneKarteKopf in kit/texte/board-issue-review.mjs
+const OFFENE_KARTE_ZEILE = /^-\s*#(\d+)\b/;
 const AUFTRAG_ABSCHNITT = /^--- .+ ---\s*$/;
 // Eine Fundkarte im Abschnitt: `- #<nummer> …`. SYNC: fundkarteOffen, fundkarteAbgewiesen in kit/texte/board-issue-review.mjs
 const FUNDKARTE_ZEILE = /^\s*-\s*#(\d+)\b/;
@@ -329,14 +413,28 @@ const FUNDKARTE_ZEILE = /^\s*-\s*#(\d+)\b/;
  * traegt den Abschnitt je Rolle; gezaehlt wird jeder.
  */
 export function genannteFundkarten(auftrag) {
+  return nummernImAbschnitt(auftrag, FUNDKARTEN_ABSCHNITT, FUNDKARTE_ZEILE);
+}
+
+/**
+ * Die Nummern der offenen Karten, die der Auftrag `auftrag` im Block `--- OFFENE KARTEN ---` nennt
+ * (Issue #2992, Plan #2669 A11): nur die Kopfzeilen `- #N …`, nicht die eingerueckte Aufgabe. Ohne
+ * Block — `review-brief` ohne `--open-cards` — keine, und kein Fund wird vermerkt.
+ */
+export function genannteOffeneKarten(auftrag) {
+  return nummernImAbschnitt(auftrag, OFFENE_KARTEN_ABSCHNITT, OFFENE_KARTE_ZEILE);
+}
+
+/** Die Nummern aus den Zeilen `muster` unter jedem Abschnitt `kopf` des Auftrags. */
+function nummernImAbschnitt(auftrag, kopf, muster) {
   const nummern = new Set();
   let drin = false;
   for (const zeile of String(auftrag ?? "").split(/\r?\n/)) {
     if (AUFTRAG_ABSCHNITT.test(zeile)) {
-      drin = zeile.trim() === FUNDKARTEN_ABSCHNITT;
+      drin = zeile.trim() === kopf;
       continue;
     }
-    const m = drin ? FUNDKARTE_ZEILE.exec(zeile) : null;
+    const m = drin ? muster.exec(zeile) : null;
     if (m) nummern.add(m[1]);
   }
   return nummern;
@@ -355,13 +453,130 @@ function bekanntSetzen(befunde, genannt) {
   }
 }
 
-/** Die Fundkarten des Auftrags in der Datei `pfad`; ohne Datei oder unlesbar keine. */
-function fundkartenAusAuftrag(pfad) {
-  if (typeof pfad !== "string" || pfad === "") return new Set();
+/**
+ * Setzt `baut` je Befund (Issue #2992, Plan #2669 A11): die Nummer aus `Baut: #N`, wenn der Auftrag
+ * sie im Block der offenen Karten nennt, sonst `null`. Vermerkt wird nur ein Fund WICHTIG; das
+ * entscheidet die Kartenanlage.
+ */
+function bautSetzen(befunde, offen) {
+  for (const befund of befunde) {
+    const nummer = /#?(\d+)/.exec(befund.bautRoh ?? "")?.[1] ?? null;
+    befund.baut = nummer !== null && offen.has(nummer) ? nummer : null;
+  }
+}
+
+/** Der Auftrag in der Datei `pfad`; ohne Datei oder unlesbar leer. */
+function auftragLesen(pfad) {
+  if (typeof pfad !== "string" || pfad === "") return "";
   try {
-    return genannteFundkarten(readFileSync(pfad, "utf-8"));
+    return readFileSync(pfad, "utf-8");
   } catch {
-    return new Set();
+    return "";
+  }
+}
+
+// Der Block der vermerkten Funde (Issue #2993, Plan #2669 A12). SYNC: vermerkterFundKopf in kit/texte/board-issue-review.mjs
+const VERMERKTE_ABSCHNITT = "--- VERMERKTE FUNDE ---";
+const VERMERK_KOPF = /^-\s*Vermerk (\S+) — baut #(\d+) — Rolle: ([a-z-]+)(?: — (.*))?$/;
+// Die Kennung in den Feldern hinter der Rolle; sie steht dort zur Anzeige, unterscheiden tut die ID.
+const VERMERK_KOPF_KENNUNG = /(?:^| — )Kennung: (.+?)(?= — Fundstelle: | — Stufe: |$)/;
+
+// Die Abschnitte, die das Kit selbst fuellt; jeder andere traegt fremden Text (Material, Karten, Plan).
+const KIT_ABSCHNITTE = new Set(["--- BEKANNTE FUNDKARTEN ---", VERMERKTE_ABSCHNITT, "--- OFFENE KARTEN ---"]);
+const ROLLEN_ABSCHNITT = /^--- ROLLE \S+ ---$/;
+
+/**
+ * Die Lage nach dem Abschnittskopf `kopf` (Issue #3050): `fremd` ab dem ersten Abschnitt mit fremdem
+ * Text, `gelesen` nach dem ersten Block der vermerkten Funde der laufenden Rolle; ein Kopf
+ * `--- ROLLE <name> ---` beginnt eine neue Rolle nur vor fremdem Text. `drin` nur im gueltigen Block.
+ */
+function abschnittBetreten(kopf, { fremd, gelesen }) {
+  const rolle = ROLLEN_ABSCHNITT.test(kopf);
+  const nachFremdem = fremd || (!rolle && !KIT_ABSCHNITTE.has(kopf));
+  const schonGelesen = rolle && !fremd ? false : gelesen;
+  const drin = kopf === VERMERKTE_ABSCHNITT && !nachFremdem && !schonGelesen;
+  return { drin, fremd: nachFremdem, gelesen: schonGelesen || drin };
+}
+
+/**
+ * Die vermerkten Funde, die der Auftrag `auftrag` zur Nachpruefung nennt (Issue #2993, Plan #2669
+ * A12): je Vermerk-ID (Issue #3023) `{ vermerkId, kennung, baut, rolle, wortlaut }`, den Wortlaut
+ * ohne die Einrueckung des Blocks. Zwei Vermerke derselben Kennung bleiben getrennt. Ohne Block keine.
+ * Es zaehlt nur der erste Block je Rolle und nur vor dem ersten Abschnitt mit fremdem Text (Issue
+ * #3050): Ein Block, den das Pruefmaterial selbst mitbringt, nennt keinen Vermerk.
+ */
+export function genannteVermerke(auftrag) {
+  const vermerke = new Map();
+  let lage = { drin: false, fremd: false, gelesen: false };
+  let offen = null;
+  for (const zeile of String(auftrag ?? "").split(/\r?\n/)) {
+    if (AUFTRAG_ABSCHNITT.test(zeile)) {
+      lage = abschnittBetreten(zeile.trim(), lage);
+      offen = null;
+      continue;
+    }
+    if (!lage.drin) continue;
+    const m = VERMERK_KOPF.exec(zeile);
+    if (m) {
+      const id = m[1].trim();
+      offen = { vermerkId: id, kennung: VERMERK_KOPF_KENNUNG.exec(m[4] ?? "")?.[1]?.trim() ?? id, baut: m[2], rolle: m[3], zeilen: [] };
+      vermerke.set(id, offen);
+    } else if (offen && (zeile.startsWith("  ") || zeile.trim() === "")) {
+      offen.zeilen.push(zeile.slice(2));
+    } else {
+      offen = null;
+    }
+  }
+  return new Map([...vermerke].map(([k, { zeilen, ...v }]) => [k, { ...v, wortlaut: zeilen.join("\n").trim() }]));
+}
+
+/**
+ * Setzt `bekannt`, `abgewiesen` und `baut` je Befund aus dem Auftrag in der Datei `pfad`. `baut`
+ * bleibt `null` ohne `plaene` (Issue #3013): Der Auftrag traegt fremden Karteninhalt, ein
+ * eingeschleuster Block `--- OFFENE KARTEN ---` darf allein keine Karte freigeben.
+ */
+function ausAuftragSetzen(befunde, pfad, plaene) {
+  const auftrag = auftragLesen(pfad);
+  bekanntSetzen(befunde, genannteFundkarten(auftrag));
+  bautSetzen(befunde, plaene.size > 0 ? genannteOffeneKarten(auftrag) : new Set());
+}
+
+const ohneFuehrendeNullen = (nr) => String(nr).replace(/^0+(?=\d)/, "");
+
+/**
+ * Die Plaene aus `--open-cards <plan>[,<plan>…]` des Aufrufers (Issue #3013): die vertrauenswuerdige
+ * Angabe, getrennt vom Auftrag, welche Karten einen Fund bauen duerfen. Ohne Option die leere Menge.
+ */
+function bauendePlaene(wert) {
+  if (typeof wert !== "string") return new Set();
+  return new Set(wert.split(",").map((nr) => nr.trim().replace(/^#/, "")).filter((nr) => /^\d+$/.test(nr)).map(ohneFuehrendeNullen));
+}
+
+// Die Spalten einer Karte, die einen Fund noch bauen kann. SYNC: BAUENDE_SPALTEN in kit/board/issue-review.mjs
+const BAUEND = new Set(["backlog", "ready", "in_progress"]);
+
+/**
+ * Prueft je Befund mit `baut` die Zielkarte am Board, bevor ein Vermerk sie beschreibt (Issue #3013):
+ * Sie steht in Backlog, Ready oder In progress und nennt in ihrem Herkunftsfeld (`planHerkunft`,
+ * Issue #3018) `Plan: Issue #M` mit `M` aus `plaene`.
+ * Sonst wird `baut` zu `null`, und der Fund wird eine Fundkarte.
+ */
+function bautPruefen(befunde, { board, alle, plaene }) {
+  for (const befund of befunde) {
+    if (befund.baut == null) continue;
+    const karte = alle.find((k) => ohneFuehrendeNullen(k.id) === ohneFuehrendeNullen(befund.baut));
+    if (!karte || !BAUEND.has(karte.status) || plaene.size === 0) {
+      befund.baut = null;
+      continue;
+    }
+    let body = karte.body;
+    try {
+      if (typeof body !== "string") body = board("issue", "get", String(karte.id))?.body;
+    } catch (err) {
+      if (!(err instanceof BoardError)) throw err;
+      body = "";
+    }
+    if (!planHerkunft(body).some((plan) => plaene.has(plan))) befund.baut = null;
   }
 }
 
@@ -456,6 +671,32 @@ function stellenZeilen(befund, karten, ermittelt) {
   return dateien.length > 0 ? dateien.map((d) => `- \`${d}\` — ${befund.titel}`) : [`- \`?\` — ${befund.titel}`];
 }
 
+/** Der Beleg eines Funds in einer Zeile: Urteil, Stelle mit Wortlaut oder Test (Issue #3257). */
+function belegText(beleg) {
+  if (beleg?.form === "stelle") return t("belegStelle", { datei: beleg.datei, zeile: beleg.zeile, wortlaut: beleg.wortlaut });
+  return t(beleg?.form === "test" ? "belegTest" : "belegUrteil");
+}
+
+/** Der Zaun eines Codeblocks um `code`: laenger als jede Folge von Backticks darin. */
+function zaunFuer(code) {
+  const laengste = Math.max(0, ...(String(code).match(/`+/g) ?? []).map((z) => z.length));
+  return "`".repeat(Math.max(3, laengste + 1));
+}
+
+/**
+ * Die Zeilen der Messung eines bestaetigten Funds auf seiner Karte (Issue #3257, Plan #3219 E8): der
+ * Beleg mit dem Grund der Messung und beim Beleg „Test“ der Test als Codeblock. Ohne Messung oder
+ * bei einem anderen Ausgang keine.
+ */
+function messungZeilen(befund) {
+  if (befund.messung?.ausgang !== "bestaetigt") return [];
+  const zeilen = [t("messungBeleg", { beleg: belegText(befund.beleg), grund: befund.messung.grund }), ""];
+  const test = befund.messung.test ?? (befund.beleg?.form === "test" ? befund.beleg.code : null);
+  if (typeof test !== "string" || test.trim() === "") return zeilen;
+  const zaun = zaunFuer(test);
+  return [...zeilen, t("messungTest"), "", `${zaun}js`, test.trimEnd(), zaun, ""];
+}
+
 /** Der Body der Karte in den vier Abschnitten eines Arbeitspakets. */
 function kartenBody(gruppe, { verursacher, verursacherIds = [], ermittelt = { gruppen: [] }, config, env, sprache, rolle, pruefer }) {
   const h = (sache) => `## ${ueberschriftName(sache, sprache)}`;
@@ -466,8 +707,10 @@ function kartenBody(gruppe, { verursacher, verursacherIds = [], ermittelt = { gr
     h("kontext"),
     text("kontextEinleitung"),
     "",
-    ...gruppe.befunde.flatMap((b) => [b.wortlaut, ""]),
+    ...gruppe.befunde.flatMap((b) => [b.wortlaut, "", ...messungZeilen(b)]),
     verursacher,
+    // Ein vermerkter Fund, der weiter besteht, verweist auf die bauende Karte (Issue #2993, Plan #2669 A12).
+    ...gruppe.befunde.filter((b) => b.vermerktAn).map((b) => t("vermerkVerweis", b.vermerktAn)),
     // Ein Fund KRITISCH haelt das Veroeffentlichen an und zaehlt darum als Reparatur (Issue #2093, A6).
     ...(rolle.reparatur && gruppe.befunde.some((b) => b.schweregrad === "KRITISCH") ? [`${markerName("reparatur", sprache)} ${rolle.reparatur}`] : []),
     // Auch ein Aufruf als `--reviewer` erscheint nur als Name (Issue #2864).
@@ -535,6 +778,8 @@ const ROLLEN = Object.freeze({
     abweisbar: true,
     // Der Zusatz zum Titel, wenn eine andere Karte denselben traegt (Issue #2842, Plan #2837 E6).
     zusatz: (b) => b.fundstelle ?? b.datei ?? "?",
+    // Ein Fund WICHTIG mit angenommener Zeile `Baut: #N` wird ein Vermerk an #N (Issue #2992, Plan #2669 A11).
+    vermerkbar: true,
   }),
   // Die Pruefung auf Auftragstreue (Issue #2585, Plan #2581 E6 bis E8): Titel ist die Kennung,
   // KRITISCH (`fehlt`) wird wie WICHTIG eine Karte (Issue #2841, Plan #2837 E5).
@@ -553,6 +798,7 @@ const ROLLEN = Object.freeze({
     // Der Fund nennt seine Karte selbst; sie ist der Verursacher.
     verursacher: (gruppe) => (gruppe.befunde[0].karte === "?" ? null : [gruppe.befunde[0].karte]),
     zusammenlegen: testKarteZusammenlegen,
+    vermerkbar: true,
   }),
 });
 
@@ -600,10 +846,10 @@ function testKarteZusammenlegen(befunde, { board, offen, basis }) {
     const kennung = eigene[0].kennung;
     try {
       board("issue", "comment", id, "--text", zusammenKommentar(eigene, basis));
-      ergebnisse.push({ aktion: "kommentiert", id, titel, kennung });
+      ergebnisse.push(mitFunden({ aktion: "kommentiert", id, titel, kennung }, eigene));
     } catch (err) {
       if (!(err instanceof BoardError)) throw err;
-      ergebnisse.push({ aktion: "nicht angelegt", titel, grund: err.message, kennung });
+      ergebnisse.push(mitFunden({ aktion: "nicht angelegt", titel, grund: err.message, kennung }, eigene));
     }
   }
   return { rest, ergebnisse };
@@ -657,8 +903,11 @@ export function sicherheitKarten(befunde, abhaengigkeiten = {}) {
  * eines Funds KRITISCH oder WICHTIG `angelegt` (mit `label`, `null`, wenn das Board es nicht
  * annahm, dann mit `labelFehler`; Issue #2841), `kommentiert` an
  * der offenen Karte derselben Kennung oder `abgewiesen` mit der Karte in Done, die der Mensch
- * abgewiesen hat; jeder Eintrag traegt `kennung`. `pruefer` ist das Autor-Modell der Karte,
- * ohne ihn das aus `reviewModel`, `reviewCommand` oder `KIT_AGENT_MODEL`.
+ * abgewiesen hat; jeder Eintrag traegt `kennung`. Ein Fund WICHTIG mit angenommener Zeile `Baut: #N`
+ * wird keine Karte, sondern `vermerkt` mit `baut` und `fund` und einem Kommentar `## Vermerkter Fund`
+ * an #N (Issue #2992), nur wenn #N am Board offen in einem der `plaene` steht (Issue #3013).
+ * `pruefer` ist das Autor-Modell der Karte, ohne ihn das aus `reviewModel`,
+ * `reviewCommand` oder `KIT_AGENT_MODEL`.
  */
 export function reviewKarten(befunde, abhaengigkeiten = {}) {
   return rollenKarten("code-review", befunde, abhaengigkeiten);
@@ -673,6 +922,17 @@ export function auftragstreueKarten(befunde, abhaengigkeiten = {}) {
   return rollenKarten("auftragstreue", befunde, abhaengigkeiten);
 }
 
+/**
+ * Die Funde hinter einem Eintrag der Buchung, als Symbol ausserhalb der JSON-Ausgabe (Issue #3279):
+ * Die Kennung aus Art und Datei trennt zwei Funde gleicher Art in einer Datei nicht, ihre Identitaet schon.
+ */
+const FUNDE = Symbol("funde");
+
+/** `eintrag` mit den Funden `befunde` unter `FUNDE`, nicht aufzaehlbar: Ausgabe und Vergleiche sehen sie nicht. */
+function mitFunden(eintrag, befunde) {
+  return Object.defineProperty(eintrag, FUNDE, { value: befunde, enumerable: false });
+}
+
 /** Die Karten einer Rolle aus `ROLLEN`, nach den Regeln von `sicherheitKarten`. */
 function rollenKarten(name, befunde, {
   basis,
@@ -682,6 +942,7 @@ function rollenKarten(name, befunde, {
   env = process.env,
   cwd = process.cwd(),
   pruefer,
+  plaene = new Set(),
 } = {}) {
   const rolle = ROLLEN[name];
   const relevant = befunde.filter((b) => rolle.stufen.includes(b.schweregrad));
@@ -689,6 +950,7 @@ function rollenKarten(name, befunde, {
   const sprache = projektSprache(config);
   const ermittelt = kartenGruppen(basis, { cwd });
   const alle = board("issue", "list");
+  if (rolle.vermerkbar) bautPruefen(relevant, { board, alle, plaene });
   const offen = alle.filter((k) => OFFEN.has(k.status));
   // Abweisungen nur unter Karten in Done mit kit:repair oder kit:review-finding; die Kommentare
   // liefert erst `issue get`.
@@ -711,10 +973,10 @@ function rollenKarten(name, befunde, {
       const datei = join(dir, `karte-${ergebnis.length + 1}.md`);
       const kennung = rolle.abweisbar ? { kennung: gruppe.befunde[0].kennung } : {};
       try {
-        ergebnis.push({ ...gruppeBuchen(gruppe, { ...umgebung, datei }), ...kennung });
+        ergebnis.push(mitFunden({ ...gruppeBuchen(gruppe, { ...umgebung, datei }), ...kennung }, gruppe.befunde));
       } catch (err) {
         if (!(err instanceof BoardError)) throw err;
-        ergebnis.push({ aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message, ...kennung });
+        ergebnis.push(mitFunden({ aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message, ...kennung }, gruppe.befunde));
       }
     }
   } finally {
@@ -774,25 +1036,240 @@ function bekannteBuchen(befunde, umgebung) {
     const kennung = gruppe.befunde[0].kennung;
     try {
       if (istAbgewiesen(gruppe.id, umgebung)) {
-        ergebnis.push({ aktion: "abgewiesen", id: gruppe.id, titel: gruppe.titel, kennung });
+        ergebnis.push(mitFunden({ aktion: "abgewiesen", id: gruppe.id, titel: gruppe.titel, kennung }, gruppe.befunde));
         continue;
       }
       const { zeile } = verursacherVon(gruppe, umgebung);
       board("issue", "comment", gruppe.id, "--text", kommentarText(gruppe, basis, zeile, rolle));
-      ergebnis.push({ aktion: "kommentiert", id: gruppe.id, titel: gruppe.titel, kennung });
+      ergebnis.push(mitFunden({ aktion: "kommentiert", id: gruppe.id, titel: gruppe.titel, kennung }, gruppe.befunde));
     } catch (err) {
       if (!(err instanceof BoardError)) throw err;
-      ergebnis.push({ aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message, kennung });
+      ergebnis.push(mitFunden({ aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message, kennung }, gruppe.befunde));
     }
   }
   return ergebnis;
 }
 
 /**
- * Eine Gruppe am Board: Kommentar an die offene Karte desselben Titels (nur die Sicherheitspruefung,
- * Issue #2842) oder eine neue Karte nach check-form.
+ * Der Fund, den eine Gruppe vermerkt statt zur Karte macht (Issue #2992, Plan #2669 A11): bei einer
+ * Rolle mit `vermerkbar` ein Fund WICHTIG mit angenommener Zeile `Baut: #N`, sonst `null`. Ein Fund
+ * KRITISCH wird nie vermerkt, die Sicherheitspruefung vermerkt nie.
+ */
+function vermerkterFund(gruppe, rolle) {
+  const befund = gruppe.befunde.length === 1 ? gruppe.befunde[0] : null;
+  return rolle.vermerkbar && befund?.schweregrad === "WICHTIG" && befund.baut != null ? befund : null;
+}
+
+/** Der Kommentar `## Vermerkter Fund` an der bauenden Karte (E7): Kennung, Fundstelle, Stufe und der Grund im Wortlaut. */
+function vermerkText(befund, { basis, rolle, sprache }) {
+  const pruefung = t(rolle === ROLLEN.auftragstreue ? "vermerkPruefung_auftragstreue" : "vermerkPruefung_code_review");
+  const einzelheiten = [
+    t("vermerkEinleitung", { pruefung, basis }),
+    t("vermerkKennung", { kennung: befund.kennung }),
+    t("vermerkFundstelle", { fundstelle: befund.fundstelle ?? befund.datei ?? "?" }),
+    t("vermerkStufe", { stufe: befund.schweregrad }),
+    t("vermerkGrund"),
+    "",
+    befund.wortlaut,
+  ].join("\n");
+  return meldungBauen({ kopf: markerName("vermerkterFund", sprache), was: t("vermerkWas"), handlungen: [], einzelheiten, ziel: "board" });
+}
+
+// Die Zeile des Ausgangs eines Vermerks, in jeder Sprache deutsch wie `Bekannt:` (Issue #2993, Plan #2669 A12, A16).
+const AUSGANG_ZEILE = /^Vermerk (.+): (besteht|behoben|verworfen)$/;
+// Die Antwortzeile des Pruefers; Listenzeichen, Backticks und Fettdruck stoeren nicht.
+const ANTWORT_ZEILE = /^Vermerk (.+):\s*(besteht|behoben)\s*\.?$/;
+
+/** Die Anfaenge eines Texts aus `TEXTE` in beiden Sprachen, bis zum ersten Platzhalter. */
+const anfaenge = (schluessel) => [...new Set(Object.values(TEXTE).map((s) => s[schluessel].split("{")[0]))];
+
+/** Der Wert hinter dem ersten Anfang des Texts `schluessel` in `zeilen`, sonst `null`. */
+function wertNach(zeilen, schluessel) {
+  const vorne = anfaenge(schluessel);
+  for (const zeile of zeilen) {
+    const anfang = vorne.find((a) => zeile.startsWith(a));
+    if (anfang !== undefined) return zeile.slice(anfang.length).trim();
+  }
+  return null;
+}
+
+/** Die Rolle eines Vermerks aus seiner Zeile `Prüfung:`; ohne sie `code-review`. */
+function vermerkRolle(zeilen) {
+  const zeile = wertNach(zeilen, "vermerkEinleitung") ?? "";
+  const treue = Object.values(TEXTE).map((s) => s.vermerkPruefung_auftragstreue);
+  return treue.some((name) => zeile.startsWith(name)) ? AUFTRAGSTREUE : "code-review";
+}
+
+/**
+ * Die stabile ID eines Vermerks (Issue #3023): `V<baut>-` und die ersten zehn Hex-Zeichen von
+ * SHA-256 ueber seinen Kommentar ohne `\r` und Leerraum am Rand. Der Kommentar aendert sich nicht,
+ * also auch die ID nicht; die bauende Karte darin trennt gleiche Vermerke an zwei Karten.
+ */
+export function vermerkId(baut, body) {
+  const hash = createHash("sha256").update(String(body ?? "").replaceAll("\r", "").trim()).digest("hex").slice(0, 10);
+  return `V${baut == null ? "" : ohneFuehrendeNullen(baut)}-${hash}`;
+}
+
+/**
+ * Ein Kommentar des Ausgangs mit den Zeilen `zeilen` schliesst die offenen Vermerke davor, deren ID
+ * eine Zeile `Vermerk <id>: <ausgang>` nennt (Issue #3023); nennt die Zeile keine ID, sondern eine
+ * Kennung (aeltere Form), schliesst sie die offenen Vermerke dieser Kennung.
+ */
+function ausgangSetzen(vermerke, zeilen) {
+  for (const m of zeilen.map((z) => AUSGANG_ZEILE.exec(z.trim())).filter(Boolean)) {
+    const schluessel = m[1].trim();
+    const offen = vermerke.filter((x) => x.ausgang === null);
+    const treffer = offen.filter((x) => x.vermerkId === schluessel);
+    for (const v of treffer.length > 0 ? treffer : offen.filter((x) => x.kennung === schluessel)) v.ausgang = m[2];
+  }
+}
+
+/**
+ * Ob der Kommentar an `index` nachgewiesen ist (Issue #3049): Je Nachweis `vermerkterFund` mit seinem
+ * Hash gilt ein Kommentar dieses Inhalts, in der Reihenfolge am Board. Eine fremde Kopie eines echten
+ * Kommentars findet so keinen Nachweis mehr, ein nachtraeglich geaenderter keinen passenden — wie bei
+ * den Pruefrunden in kit/board/issue-review.mjs (Issue #2689).
+ */
+function vermerkNachgewiesen(kommentare, index, nachweise) {
+  const hash = bodyHash(kommentare[index]?.body ?? "");
+  const gedeckt = nachweise.filter((n) => n?.sache === "vermerkterFund" && n?.kommentar === hash).length;
+  const gleiche = kommentare.slice(0, index + 1).filter((k) => bodyHash(k?.body ?? "") === hash).length;
+  return gleiche <= gedeckt;
+}
+
+/**
+ * Die Vermerke an der Karte `baut` aus ihren Kommentaren (Issue #2993, Plan #2669 A12), in ihrer
+ * Reihenfolge: je Kommentar `## Vermerkter Fund` mit Kennung `{ vermerkId, kennung, rolle,
+ * fundstelle, stufe, wortlaut, ausgang }`. Den Ausgang setzt ein spaeterer Kommentar desselben Kopfs
+ * mit der Zeile `Vermerk <vermerkId>: besteht|behoben|verworfen` (Issue #3023); ohne ihn ist er
+ * `null`, der Vermerk offen. Eine Zeile aelterer Form mit der Kennung statt der ID schliesst wie
+ * bisher die offenen Vermerke dieser Kennung davor.
+ *
+ * Kopf und Zeile kann jeder schreiben, der an der Karte kommentieren darf, und die ID ist berechenbar.
+ * Ein Ausgang gilt darum nur aus einem Kommentar, den das Kit nachweislich geschrieben hat (Issue
+ * #3049): `nachweise` sind die Eintraege aus `pruefrundenNachweise` fuer diese Karte. Dasselbe gilt
+ * fuer den Fundkommentar selbst (Issue #3054): Ein fremder Kommentar mit Kennung und Wortlaut ist
+ * kein Vermerk, er erreicht weder Pruefauftrag noch Ersatzkarte. Ohne Nachweise gibt es keinen Vermerk.
+ */
+export function vermerkeLesen(kommentare, baut = null, { nachweise = [] } = {}) {
+  const vermerke = [];
+  const liste = Array.isArray(kommentare) ? kommentare : [];
+  const belegt = Array.isArray(nachweise) ? nachweise : [];
+  for (const [index, kommentar] of liste.entries()) {
+    const body = String(kommentar?.body ?? "").replaceAll("\r", "");
+    if (erkenneMarker(body) !== "vermerkterFund") continue;
+    const zeilen = body.split("\n");
+    // Nur ein Kommentar, den das Kit nachweislich schrieb, ist Vermerk oder Ausgang (Issue #3049, #3054).
+    if (!vermerkNachgewiesen(liste, index, belegt)) continue;
+    const kennung = wertNach(zeilen, "vermerkKennung");
+    if (kennung === null) {
+      ausgangSetzen(vermerke, zeilen);
+      continue;
+    }
+    const grund = zeilen.findIndex((z) => anfaenge("vermerkGrund").includes(z.trim()));
+    vermerke.push({
+      vermerkId: vermerkId(baut, body), kennung, rolle: vermerkRolle(zeilen), fundstelle: wertNach(zeilen, "vermerkFundstelle"), stufe: wertNach(zeilen, "vermerkStufe"),
+      wortlaut: grund === -1 ? "" : zeilen.slice(grund + 1).join("\n").trim(), ausgang: null,
+    });
+  }
+  return vermerke;
+}
+
+/**
+ * Der Kommentar des Ausgangs an der bauenden Karte (Issue #2993, Plan #2669 A12): Kopf `## Vermerkter
+ * Fund`, fuer den PO der Ausgang, in den Einzelheiten die Zeile `Vermerk <vermerkId>: <ausgang>`
+ * (Issue #3023) und bei `behoben` der Commit des Anlaufs, sonst die Fundkarte.
+ */
+export function vermerkAusgangText({ vermerkId: id, ausgang, commit = null, karte = null, sprache = "de" }) {
+  const einzelheiten = [
+    `Vermerk ${id}: ${ausgang}`,
+    ausgang === "behoben" ? t("vermerkErledigt", { commit: commit ?? "?" }) : t("vermerkFundkarte", { karte: karte ?? "?" }),
+  ].join("\n");
+  return meldungBauen({ kopf: markerName("vermerkterFund", sprache), was: t(`vermerkAusgangWas_${ausgang}`), handlungen: [], einzelheiten, ziel: "board" });
+}
+
+/** Die Antwortzeilen `Vermerk <vermerkId>: besteht|behoben` einer Antwort, je ID die letzte. */
+function vermerkAntworten(antwort) {
+  const antworten = new Map();
+  for (const roh of String(antwort ?? "").split(/\r?\n/)) {
+    const zeile = roh.replaceAll(/[`*]/g, "").trim().replace(/^[-+]\s+/, "");
+    const m = ANTWORT_ZEILE.exec(zeile);
+    if (m) antworten.set(m[1].trim(), m[2]);
+  }
+  return antworten;
+}
+
+/** Der Befund aus dem Wortlaut eines Vermerks, gelesen wie die Antwort seiner Rolle; ohne Fundblock `null`. */
+function befundAusWortlaut(name, wortlaut, wurzeln) {
+  const auswertung = name === AUFTRAGSTREUE ? auftragstreueAuswerten(wortlaut, { wurzeln }) : reviewAuswerten(wortlaut, { wurzeln });
+  return auswertung.befunde[0] ?? null;
+}
+
+/**
+ * Die Nachpruefung der vermerkten Funde, die der Auftrag `args.brief` der Rolle `name` nennt (Issue
+ * #2993, Plan #2669 A12): je Vermerk `{ vermerkId, kennung, baut, ausgang }` aus der Antwortzeile seiner ID, ohne sie
+ * `offen`. Mit `mitKarten` wird `besteht` eine Fundkarte mit Verweis auf die bauende Karte (`karte`),
+ * `behoben` ein Kommentar „erledigt“ mit `args.commit` (`commit`); beide schliessen den Vermerk mit
+ * einem Kommentar an der bauenden Karte. Hat ihn schon ein anderes Stueck geschlossen, bleibt es bei
+ * dessen Ausgang. Scheitert das Board, bleibt der Vermerk offen und traegt `grund`. Ohne Vermerk `null`.
+ */
+function vermerkeNachpruefen(name, antwort, args, mitKarten, abhaengigkeiten) {
+  const genannt = [...genannteVermerke(auftragLesen(args.brief)).values()].filter((v) => v.rolle === name);
+  if (genannt.length === 0) return null;
+  const antworten = vermerkAntworten(antwort);
+  return genannt.map((v) => {
+    const ausgang = antworten.get(v.vermerkId) ?? "offen";
+    const eintrag = { vermerkId: v.vermerkId, kennung: v.kennung, baut: v.baut, ausgang };
+    if (ausgang === "offen" || !mitKarten) return eintrag;
+    try {
+      return vermerkBuchen(name, v, eintrag, args, abhaengigkeiten);
+    } catch (err) {
+      if (!(err instanceof BoardError)) throw err;
+      return { ...eintrag, ausgang: "offen", grund: err.message };
+    }
+  });
+}
+
+/** Bucht den Ausgang `eintrag.ausgang` des Vermerks `v` am Board; Rueckgabe der Eintrag des Ergebnisses. */
+function vermerkBuchen(name, v, eintrag, args, abhaengigkeiten) {
+  const board = abhaengigkeiten.board ?? boardAufruf;
+  const sprache = projektSprache(abhaengigkeiten.config ?? {});
+  // Vor jeder Buchung am Board (Issue #3050): Die Karte steht in einem Plan aus `--open-cards` und
+  // traegt den Vermerk mit derselben Rolle. Der Auftrag allein gibt keine Karte frei.
+  const plaene = bauendePlaene(args["open-cards"]);
+  const ziel = board("issue", "get", v.baut);
+  if (!planHerkunft(ziel?.body ?? "").some((plan) => plaene.has(plan))) return { ...eintrag, ausgang: "offen", grund: t("vermerkAusserhalbPlan", { karte: v.baut }) };
+  const nachweise = (abhaengigkeiten.nachweise ?? ((id) => pruefrundenNachweise(nachweisWurzel(), id)))(v.baut);
+  const an = vermerkeLesen(ziel?.comments, v.baut, { nachweise }).filter((x) => x.vermerkId === v.vermerkId && x.rolle === name);
+  if (an.length === 0) return { ...eintrag, ausgang: "offen", grund: t("vermerkNichtAnKarte", { karte: v.baut, vermerk: v.vermerkId }) };
+  if (an.every((x) => x.ausgang !== null)) return { ...eintrag, ausgang: an.at(-1).ausgang };
+  if (eintrag.ausgang === "behoben") {
+    const commit = typeof args.commit === "string" && args.commit !== "" ? args.commit : null;
+    board("issue", "comment", v.baut, "--text", vermerkAusgangText({ vermerkId: v.vermerkId, ausgang: "behoben", commit, sprache }));
+    return { ...eintrag, commit };
+  }
+  const befund = befundAusWortlaut(name, v.wortlaut, abhaengigkeiten.wurzeln ?? []);
+  if (befund === null) return { ...eintrag, ausgang: "offen", grund: t("vermerkOhneFund") };
+  Object.assign(befund, { baut: null, bekannt: null, vermerktAn: { karte: v.baut, ausgang: "besteht" } });
+  const pruefer = typeof args.reviewer === "string" && args.reviewer.trim() !== "" ? args.reviewer.trim() : undefined;
+  const [karte] = rollenKarten(name, [befund], { basis: args.base, pruefer, ...abhaengigkeiten });
+  if (!karte?.id) return { ...eintrag, ausgang: "offen", grund: karte?.grund ?? t("vermerkOhneFund") };
+  board("issue", "comment", v.baut, "--text", vermerkAusgangText({ vermerkId: v.vermerkId, ausgang: "besteht", karte: karte.id, sprache }));
+  return { ...eintrag, karte: String(karte.id) };
+}
+
+/**
+ * Eine Gruppe am Board: ein Vermerk an der bauenden Karte (Issue #2992), ein Kommentar an die offene
+ * Karte desselben Titels (nur die Sicherheitspruefung, Issue #2842) oder eine neue Karte nach check-form.
+ * Der Vermerk ist `{ aktion: "vermerkt", vermerkId, kennung, baut, fund }`; es entsteht keine Fundkarte.
  */
 function gruppeBuchen(gruppe, { basis, board, ermittelt, alle, offen, config, env, sprache, rolle, pruefer, datei }) {
+  const vermerkt = vermerkterFund(gruppe, rolle);
+  if (vermerkt) {
+    const kommentar = vermerkText(vermerkt, { basis, rolle, sprache });
+    board("issue", "comment", vermerkt.baut, "--text", kommentar);
+    return { aktion: "vermerkt", vermerkId: vermerkId(vermerkt.baut, kommentar), kennung: vermerkt.kennung, baut: vermerkt.baut, fund: { schweregrad: vermerkt.schweregrad, kennung: vermerkt.kennung, fundstelle: vermerkt.fundstelle ?? null, titel: vermerkt.titel ?? "" } };
+  }
   const { ids: verursacherIds, zeile: verursacher } = verursacherVon(gruppe, { basis, ermittelt, rolle });
   const vorhanden = rolle.abweisbar ? undefined : offen.find((k) => ohnePraefix(k.title) === gruppe.titel);
   if (vorhanden) {
@@ -885,14 +1362,20 @@ export function securityResult(args, abhaengigkeiten = {}) {
 }
 
 /**
- * `issue-review review-result --file <antwort> [--brief <auftrag>] [--base <anker> --cards] [--reviewer <modell>]`:
+ * `issue-review review-result --file <antwort> [--brief <auftrag>] [--base <anker> --cards] [--reviewer <modell>] [--open-cards <plan>[,<plan>…]]`:
  * Ergebnis und Befunde der Rolle `code-review` als Objekt. Mit `--cards` dazu `karten` und
  * `nichtAngelegt` aus `reviewKarten`, fuer KRITISCH und WICHTIG (Issue #2539, #2841); `--reviewer` nennt das
  * Autor-Modell der Karten. `--brief` ist der Auftrag des Pruefers: Nur eine Fundkarte, die er nennt,
  * nimmt `Bekannt: #N` an; je Befund stehen `bekannt` (Nummer oder `null`) und `abgewiesen` (Issue
- * #2842). Ein Aufruffehler wirft; eine leere oder unlesbare Antwort ist `ausfall` und legt keine Karte an.
+ * #2842). `Baut: #N` nimmt nur ein Aufruf mit `--open-cards` an, den Plaenen getrennt vom Auftrag:
+ * #N muss im Auftrag unter `--- OFFENE KARTEN ---` stehen und mit `--cards` am Board offen in einem
+ * dieser Plaene (Issue #3013). Ein Aufruffehler wirft; eine leere oder unlesbare Antwort ist `ausfall`
+ * und legt keine Karte an. Mit `--cards` misst `fundeMessen` (kit/board/fundmessung.mjs) jeden Fund
+ * KRITISCH und WICHTIG am Commit aus `--commit`, bevor er gebucht wird; gebucht werden nur `bestaetigt`
+ * und `ungemessen`, und `gemessen` nennt je Fund Kennung, Ausgang und Grund (Issue #3257, Plan #3219 E8).
+ * Ohne `--cards` wird nicht gemessen. Asynchron, weil die Messung des Belegs „Test“ eine Sitzung startet.
  */
-export function reviewResult(args, abhaengigkeiten = {}) {
+export async function reviewResult(args, abhaengigkeiten = {}) {
   if (typeof args.file !== "string" || args.file === "") throw new BoardError(t("reviewFileFehlt"));
   const mitKarten = args.cards === true;
   if (mitKarten && (typeof args.base !== "string" || args.base === "")) throw new BoardError(t("reviewBaseFehlt"));
@@ -904,17 +1387,88 @@ export function reviewResult(args, abhaengigkeiten = {}) {
   }
   const wurzeln = abhaengigkeiten.wurzeln ?? repoWurzeln(abhaengigkeiten.cwd ?? process.cwd());
   const auswertung = reviewAuswerten(antwort, { wurzeln });
-  bekanntSetzen(auswertung.befunde, fundkartenAusAuftrag(args.brief));
-  if (!mitKarten || auswertung.ergebnis === "ausfall") return auswertung;
+  const plaene = bauendePlaene(args["open-cards"]);
+  ausAuftragSetzen(auswertung.befunde, args.brief, plaene);
+  if (!mitKarten || auswertung.ergebnis === "ausfall") return mitVermerken(auswertung, "code-review", ohneRollenTeil(antwort, AUFTRAGSTREUE), args, false, { ...abhaengigkeiten, wurzeln });
   const pruefer = typeof args.reviewer === "string" && args.reviewer.trim() !== "" ? args.reviewer.trim() : undefined;
+  // Zwischen Auswertung und Buchung: Gebucht werden nur bestaetigte und ungemessene Funde (Issue #3257, Plan #3219 E8, E9).
+  const { befunde, zuBuchen } = await vorDerBuchungMessen(auswertung.befunde, "code-review", args, abhaengigkeiten, {});
   let gebucht;
   try {
-    gebucht = reviewKarten(auswertung.befunde, { basis: args.base, pruefer, ...abhaengigkeiten });
+    gebucht = reviewKarten(zuBuchen, { basis: args.base, pruefer, plaene, ...abhaengigkeiten });
   } catch (err) {
     if (!(err instanceof BoardError)) throw err;
-    gebucht = nichtGebucht(auswertung.befunde, ROLLEN["code-review"], err);
+    gebucht = nichtGebucht(zuBuchen, ROLLEN["code-review"], err);
   }
-  return kartenAntwort(auswertung, gebucht);
+  const gemessen = { ...auswertung, befunde };
+  return mitVermerken(mitGemessen(kartenAntwort(gemessen, gebucht), befunde, gebucht), "code-review", ohneRollenTeil(antwort, AUFTRAGSTREUE), args, true, { ...abhaengigkeiten, wurzeln });
+}
+
+/** Die Ausgaenge einer Messung, mit denen ein Fund in die Buchung geht (Plan #3219 E8, E9). */
+const GEBUCHTE_AUSGAENGE = new Set(["bestaetigt", "ungemessen"]);
+
+/** `fundeMessen` aus dem Pro-Teil `card-check`; fehlt er, `null`. */
+const fundmessungLaden = () => import("./fundmessung.mjs").then((m) => m.fundeMessen).catch(() => null);
+
+/**
+ * Misst die Funde einer Rolle zwischen Auswertung und Buchung (Issue #3257, Plan #3219 E8): am Commit
+ * `args.commit`, im Repository unter `cwd`, mit dem Stand `stand` fuer das Urteil der Pruefung.
+ * Rueckgabe `{ befunde, zuBuchen }`: alle Funde, ein gemessener mit `messung`, und die, die gebucht
+ * werden — ohne Messung (unter WICHTIG) sowie `bestaetigt` und `ungemessen`. `abhaengigkeiten.messen`
+ * ersetzt `fundeMessen` in Tests; ohne Pro-Teil wird nicht gemessen und gebucht wie zuvor.
+ */
+async function vorDerBuchungMessen(befunde, rolle, args, abhaengigkeiten, stand) {
+  const messen = abhaengigkeiten.messen === undefined ? await fundmessungLaden() : abhaengigkeiten.messen;
+  if (typeof messen !== "function") return { befunde, zuBuchen: befunde };
+  const commit = typeof args.commit === "string" && args.commit !== "" ? args.commit : null;
+  const gemessen = await messen(befunde, {
+    // Installiert wird auf dem Anker des Reviews, nie im gemessenen Commit (Issue #3272).
+    rolle, commit, vertrauensstand: args.base, stand, repoRoot: abhaengigkeiten.cwd ?? process.cwd(), config: abhaengigkeiten.config, env: abhaengigkeiten.env ?? process.env,
+    ...(abhaengigkeiten.testMessen ? { testMessen: abhaengigkeiten.testMessen } : {}),
+    ...(abhaengigkeiten.testLauf ? { testLauf: abhaengigkeiten.testLauf } : {}),
+  });
+  return { befunde: gemessen, zuBuchen: gemessen.filter((b) => !b.messung || GEBUCHTE_AUSGAENGE.has(b.messung.ausgang)) };
+}
+
+/**
+ * Die Antwort mit `gemessen` (Issue #3257): je gemessenem Fund Kennung, Stufe, Ausgang und Grund, ein
+ * bestaetigter mit dem Test seines Belegs, ein gebuchter mit der Nummer seiner Karte. Ein Fund an einer
+ * abgewiesenen Karte (`abgewiesen` aus `kartenAntwort`) traegt `abgewiesen: true` und keine Karte:
+ * Er ist keine Karte zur Behebung (Issue #3278). Zugeordnet wird ueber den Fund selbst (`FUNDE`), nicht
+ * ueber die Kennung: Zwei Funde gleicher Art in einer Datei behalten je ihre Karte (Issue #3279).
+ */
+function mitGemessen(antwort, befunde, gebucht) {
+  const gemessen = befunde.filter((b) => b.messung).map((b) => {
+    const abgewiesen = b.abgewiesen === true;
+    const karte = !abgewiesen && GEBUCHTE_AUSGAENGE.has(b.messung.ausgang) ? gebucht.find((k) => k[FUNDE]?.includes(b) && k.id && k.aktion !== "abgewiesen")?.id : null;
+    return {
+      kennung: b.kennung, schweregrad: b.schweregrad, ausgang: b.messung.ausgang, grund: b.messung.grund,
+      ...(b.messung.test ? { test: b.messung.test } : {}), ...(karte ? { karte: String(karte) } : {}), ...(abgewiesen ? { abgewiesen: true } : {}),
+    };
+  });
+  return { ...antwort, gemessen };
+}
+
+/**
+ * Der Stand fuer das Urteil der Pruefung aus `--check-verdict`, `--check-commit` und `--check-run`, wie
+ * `review-brief` sie bekommt (Issue #3186): `gruen` oder `rot` mit Commit ist ein Urteil, jeder andere
+ * Wert keines; ohne `--check-verdict` liest die Messung die Statusdatei (`pruefungZumStand`).
+ */
+function standAusArgumenten(args) {
+  if (args["check-verdict"] === undefined) return {};
+  const urteil = args["check-verdict"];
+  const commit = args["check-commit"];
+  if (!["gruen", "rot"].includes(urteil) || typeof commit !== "string" || commit === "") return { pruefung: null };
+  return { pruefung: { urteil, commit, adresse: typeof args["check-run"] === "string" ? args["check-run"] : null } };
+}
+
+/**
+ * Die Antwort mit `vermerke`, der Nachpruefung der vermerkten Funde aus dem Auftrag (Issue #2993);
+ * ohne vermerkten Fund im Auftrag unveraendert. Gebucht wird nur mit `mitKarten`.
+ */
+function mitVermerken(antwort, name, text, args, mitKarten, abhaengigkeiten) {
+  const vermerke = vermerkeNachpruefen(name, text, args, mitKarten, abhaengigkeiten);
+  return vermerke === null ? antwort : { ...antwort, vermerke };
 }
 
 /** Je Fund, den die Rolle zur Karte macht, `nicht angelegt` mit dem Grund `err`, wenn schon das Lesen des Boards scheiterte. */
@@ -944,9 +1498,11 @@ const erwarteteKarten = (wert) => (typeof wert === "string" ? wert.split(",").ma
  * `auftragstreueKarten`, fuer KRITISCH und WICHTIG (Issue #2841); ohne `--cards` fasst es das Board nicht an. Mit
  * `--expect-cards` braucht jede genannte Karte ein Ergebnis, sonst ist es ein Ausfall (Issue #2759);
  * die gelesenen Funde stehen dann daneben und werden mit `--cards` trotzdem gebucht (Issue #2778).
- * `--brief` wie bei `review-result` (Issue #2842).
+ * `--brief` und `--open-cards` wie bei `review-result` (Issue #2842, #3013), die Messung vor der Buchung
+ * ebenso (Issue #3257); das Urteil fuer den Beleg „Urteil“ nennen `--check-verdict`, `--check-commit`
+ * und `--check-run` wie bei `review-brief`, ohne sie liest die Messung die Statusdatei.
  */
-export function fidelityResult(args, abhaengigkeiten = {}) {
+export async function fidelityResult(args, abhaengigkeiten = {}) {
   if (typeof args.file !== "string" || args.file === "") throw new BoardError(t("treueFileFehlt"));
   const mitKarten = args.cards === true;
   if (mitKarten && (typeof args.base !== "string" || args.base === "")) throw new BoardError(t("treueBaseFehlt"));
@@ -958,16 +1514,20 @@ export function fidelityResult(args, abhaengigkeiten = {}) {
   }
   const wurzeln = abhaengigkeiten.wurzeln ?? repoWurzeln(abhaengigkeiten.cwd ?? process.cwd());
   const auswertung = auftragstreueAuswerten(antwort, { wurzeln, karten: erwarteteKarten(args["expect-cards"]) });
-  bekanntSetzen(auswertung.befunde, fundkartenAusAuftrag(args.brief));
+  const plaene = bauendePlaene(args["open-cards"]);
+  ausAuftragSetzen(auswertung.befunde, args.brief, plaene);
+  const teil = rollenTeil(antwort, AUFTRAGSTREUE);
   // Ein Teilausfall traegt die gelesenen Funde mit; sie werden trotzdem gebucht (Issue #2778).
-  if (!mitKarten || (auswertung.ergebnis === "ausfall" && auswertung.befunde.length === 0)) return auswertung;
+  if (!mitKarten || (auswertung.ergebnis === "ausfall" && auswertung.befunde.length === 0)) return mitVermerken(auswertung, AUFTRAGSTREUE, teil, args, false, { ...abhaengigkeiten, wurzeln });
   const pruefer = typeof args.reviewer === "string" && args.reviewer.trim() !== "" ? args.reviewer.trim() : undefined;
+  const { befunde, zuBuchen } = await vorDerBuchungMessen(auswertung.befunde, AUFTRAGSTREUE, args, abhaengigkeiten, standAusArgumenten(args));
   let gebucht;
   try {
-    gebucht = auftragstreueKarten(auswertung.befunde, { basis: args.base, pruefer, ...abhaengigkeiten });
+    gebucht = auftragstreueKarten(zuBuchen, { basis: args.base, pruefer, plaene, ...abhaengigkeiten });
   } catch (err) {
     if (!(err instanceof BoardError)) throw err;
-    gebucht = nichtGebucht(auswertung.befunde, ROLLEN.auftragstreue, err);
+    gebucht = nichtGebucht(zuBuchen, ROLLEN.auftragstreue, err);
   }
-  return kartenAntwort(auswertung, gebucht);
+  const gemessen = { ...auswertung, befunde };
+  return mitVermerken(mitGemessen(kartenAntwort(gemessen, gebucht), befunde, gebucht), AUFTRAGSTREUE, teil, args, true, { ...abhaengigkeiten, wurzeln });
 }

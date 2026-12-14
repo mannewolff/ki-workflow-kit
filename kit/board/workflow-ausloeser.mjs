@@ -6,7 +6,8 @@
  * Der Parser stand bis Issue #2464 im Pro-Teil `./doctor.mjs` (Issue #2234, Plan #2231 E1) und
  * ist unveraendert hierher umgezogen: `push sicherung` ist Community und darf keinen Pro-Teil
  * laden (#1814). `doctor.mjs` importiert ihn von hier. Neu sind die Ausloeser, die das Sichern
- * zusaetzlich als Luecke zaehlt: `create` und ein Handstart ohne Zweigbedingung.
+ * zusaetzlich als Luecke zaehlt: `create`, ein Handstart ohne Zweigbedingung und ein
+ * Pull-Request-Ausloeser, der den Zweig nicht als Quellzweig ausschliesst (Issue #3268).
  *
  * Der Teil liest nur Text, er liest keine Datei und ruft kein git; welche Fassung einer Datei
  * gilt, entscheidet der Aufrufer.
@@ -274,6 +275,9 @@ function obersteTeile(ausdruck, op) {
   return teile;
 }
 
+/** Ein Ausdruck ohne die Huelle `${{ … }}`. */
+const ohneHuelle = (bedingung) => bedingung.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim();
+
 /** Ein Vergleich `github.ref == '<wert>'` oder `github.ref_name == '<wert>'`, in beiden Richtungen. */
 const REF_VERGLEICH = /^(?:(github\.ref(?:_name)?)\s*==\s*'([^']*)'|'([^']*)'\s*==\s*(github\.ref(?:_name)?))$/;
 
@@ -283,7 +287,7 @@ const REF_VERGLEICH = /^(?:(github\.ref(?:_name)?)\s*==\s*'([^']*)'|'([^']*)'\s*
  * Oder, eine Verneinung oder ein Vergleich in einer Funktion legt nichts fest.
  */
 function legtZweigFest(bedingung, zweige) {
-  const ausdruck = bedingung.trim().replace(/^\$\{\{([\s\S]*)\}\}$/, "$1").trim();
+  const ausdruck = ohneHuelle(bedingung);
   if (obersteTeile(ausdruck, "||").length > 1) return false;
   return obersteTeile(ausdruck, "&&").some((glied) => {
     const treffer = REF_VERGLEICH.exec(glied);
@@ -292,6 +296,54 @@ function legtZweigFest(bedingung, zweige) {
     const wert = treffer[2] ?? treffer[3];
     return zweige.some((zweig) => wert === (feld === "github.ref" ? `refs/heads/${zweig}` : zweig));
   });
+}
+
+// --- Pull-Request-Ausloeser (Issue #3268) -------------------------------------------------
+//
+// GitHub startet `pull_request` und `pull_request_target` bei jeder Aktualisierung des
+// Quellzweigs eines offenen Pull Requests. Die Filter des Ereignisses (`branches`, `paths`,
+// `types`) betreffen den Zielzweig, die Pfade und die Art; den Quellzweig nimmt keiner aus. Wer
+// einen Pull Request vom Sicherungs- oder Uebertragungszweig anlegt, startet so den Workflow bei
+// jedem weiteren Push dorthin auf ungeprueftem Stand. Ausgenommen ist der Zweig nur, wenn jeder Job
+// eine Bedingung traegt, die ihn als Quellzweig ausschliesst.
+
+/** Die Ereignisse, die bei einer Aktualisierung des Quellzweigs eines Pull Requests starten. */
+const PR_EREIGNISSE = Object.freeze(["pull_request", "pull_request_target"]);
+
+/** Der Quellzweig eines Pull Requests im Ausdruck. */
+const QUELLZWEIG = String.raw`(?:github\.head_ref|github\.event\.pull_request\.head\.ref)`;
+/** `<quellzweig> != '<wert>'`, in beiden Richtungen. */
+const QUELL_UNGLEICH = new RegExp(String.raw`^(?:${QUELLZWEIG}\s*!=\s*'([^']*)'|'([^']*)'\s*!=\s*${QUELLZWEIG})$`);
+/** `!startsWith(<quellzweig>, '<praefix>')`. */
+const QUELL_PRAEFIX = new RegExp(String.raw`^!\s*startsWith\(\s*${QUELLZWEIG}\s*,\s*'([^']*)'\s*\)$`);
+
+/**
+ * Schliesst die Bedingung `zweig` als Quellzweig aus? Das gilt nur fuer ein reines Und auf oberster
+ * Ebene, von dem ein Glied `github.head_ref != '<zweig>'` oder `!startsWith(github.head_ref,
+ * '<praefix>')` mit einem Praefix des Zweigs ist (auch mit `github.event.pull_request.head.ref`).
+ * GitHub vergleicht Zeichenketten ohne Ruecksicht auf Gross- und Kleinschreibung, darum auch hier.
+ */
+function nimmtQuellzweigAus(bedingung, zweig) {
+  const ausdruck = ohneHuelle(bedingung);
+  if (obersteTeile(ausdruck, "||").length > 1) return false;
+  const klein = zweig.toLowerCase();
+  return obersteTeile(ausdruck, "&&").some((glied) => {
+    const ungleich = QUELL_UNGLEICH.exec(glied);
+    if (ungleich) return (ungleich[1] ?? ungleich[2]).toLowerCase() === klein;
+    const praefix = QUELL_PRAEFIX.exec(glied);
+    return praefix !== null && klein.startsWith(praefix[1].toLowerCase());
+  });
+}
+
+/**
+ * Die Pull-Request-Ereignisse der `liste`, die `zweig` als Quellzweig starten koennen: jedes, solange
+ * nicht jeder Job unter `jobs:` den Zweig ausschliesst. Wirft, wenn der Text nicht lesbar ist.
+ */
+function pullRequestOffen(text, liste, zweig) {
+  const offen = PR_EREIGNISSE.filter((ereignis) => liste.includes(ereignis));
+  if (offen.length === 0) return [];
+  const ausgenommen = jobBedingungen(text).every((bedingung) => bedingung !== null && nimmtQuellzweigAus(bedingung, zweig));
+  return ausgenommen ? [] : offen;
 }
 
 /** Wie `handstartOhneZweigbedingung`, wirft aber, wenn der Text nicht lesbar ist. */
@@ -335,6 +387,7 @@ function lueckenVon(text, zweig, zweige) {
   if (erfasst(push, zweig)) luecken.push("push");
   if (liste.includes("create")) luecken.push("create");
   if (handstartOffen(text, zweige)) luecken.push("workflow_dispatch");
+  luecken.push(...pullRequestOffen(text, liste, zweig));
   return luecken;
 }
 
@@ -343,8 +396,11 @@ function lueckenVon(text, zweig, zweige) {
  * koennen (Plan #2461 E2): je `{ datei, text }` aus `dateien` (`text` null heisst unlesbar) und
  * je Luecke ein Eintrag `{ datei, ausloeser }`. Eine Luecke ist ein `push`, der den Zweig erfasst,
  * auch ohne Filter, ein `create`, ein `workflow_dispatch` ohne Zweigbedingung auf `ziele.main`
- * oder `ziele.production` und eine unlesbare Datei (`UNLESBAR`). Jedes andere Ereignis zaehlt
- * nicht.
+ * oder `ziele.production`, ein `pull_request` oder `pull_request_target`, solange nicht jeder Job
+ * den Zweig als Quellzweig ausschliesst (Issue #3268), und eine unlesbare Datei (`UNLESBAR`). Jedes
+ * andere Ereignis zaehlt nicht. Dieselbe Pruefung gilt fuer den Uebertragungszweig `transfer/<pushCheck.branch>-<rechner>`
+ * (Issue #3241, Plan #3219 E3): Auf ihm liegen fertige, aber ungepruefte Karten, und ein
+ * `branches-ignore` nur mit Haupt- und Veroeffentlichungszweig erfasst ihn.
  */
 export function sicherungsLuecken(dateien, zweig, ziele) {
   const zweige = [ziele?.main, ziele?.production].filter(Boolean);

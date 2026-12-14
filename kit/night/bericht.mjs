@@ -34,7 +34,7 @@ import { tmpdir } from "node:os";
 
 import { ZUSTAND, NACHBAR_CHECKS, log, boardRoh, vergleicheText } from "./grundlagen.mjs";
 import { VORBEREITUNG_DATEI, pidAusInhalt, prozessLaeuft, kitStandZeile } from "./kitstand.mjs";
-import { abschnittLesen, leseKarte } from "./abhaengigkeiten.mjs";
+import { abschnittLesen, leseKarte, parseDeps } from "./abhaengigkeiten.mjs";
 import { COLUMN_DEFAULTS } from "../board/grundlagen.mjs";
 import { UMFANG_WERT, paketGroesseMarke } from "../board/geschuetzt.mjs";
 import { meldungBauen } from "../board/meldung.mjs";
@@ -48,6 +48,7 @@ import { endlicheZahl, lesePruefung, paketstufenChecks, runBuildChecksSync,
 // Die Texte an den Menschen liegen unter kit/texte/night-bericht.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-bericht.mjs";
 import { anlassText, integrationZeile, vorbereitungProText } from "./integration.mjs";
+import { nacharbeitZeilen } from "../board/reparatur.mjs";
 
 export { TEXTE };
 
@@ -375,7 +376,7 @@ function pruefSummenzeile(pruefungen) {
  */
 export function pruefBericht(pruefungen, einheiten = [], zielMin = undefined, lauf = null) {
   const zahlen = [...prueflaufZeilen(einheiten, zielMin), ...gleichzeitigZeilen(einheiten, lauf), ...kostenbudgetZeilen(lauf),
-    ...integrationZeilen(lauf), ...sicherungZeilen(lauf), ...kartenpruefungZeilen(einheiten, lauf)];
+    ...integrationZeilen(lauf), ...sicherungZeilen(lauf), ...uebertragungZeilen(lauf), ...kartenpruefungZeilen(einheiten, lauf)];
   if (pruefungen.length === 0) return [t("pruefKeineRunde"), ...zahlen];
   return [t("pruefKopf"), ...pruefungen.flatMap(pruefZeilen), pruefSummenzeile(pruefungen), ...zahlen];
 }
@@ -407,7 +408,25 @@ function kartenpruefungZeilen(einheiten, lauf) {
   return [...zeilen, ...pruefungen.map((p) => t("kartenpruefungZeile", {
     pakete: Array.isArray(p?.pakete) && p.pakete.length > 0 ? p.pakete.map((id) => `#${id}`).join(", ") : t("kartenpruefungOhnePaket"),
     minuten: minutenText(endlicheZahl(p?.dauerMs) ?? 0), kosten: kostenText(p?.kostenUsd), ergebnis: p?.ergebnis ?? t("strich"),
-  }))];
+  })), ...nacharbeitImLauf(pruefungen)];
+}
+
+/**
+ * Die vermeidbare Nacharbeit je Plan des Laufs (Issue #2991, Kriterium 3): je Plan der juengste
+ * Stand aus den Pruefungen des Laufs, denn jede Pruefung zaehlt die Reparaturkarten ihres Plans
+ * neu und vollstaendig. Ohne Zaehlung keine Zeile.
+ */
+function nacharbeitImLauf(pruefungen) {
+  const jePlan = new Map();
+  for (const p of pruefungen) {
+    const n = p?.nacharbeit;
+    if (!Array.isArray(n?.plaene)) continue;
+    for (const plan of n.plaene.map(String)) {
+      jePlan.set(plan, (Array.isArray(n.zaehlung) ? n.zaehlung : []).filter((z) => String(z?.plan) === plan));
+    }
+  }
+  const plaene = [...jePlan.keys()].sort((a, b) => Number(a) - Number(b));
+  return nacharbeitZeilen({ plaene, zaehlung: plaene.flatMap((plan) => jePlan.get(plan)) });
 }
 
 /** Der Verbrauch, an dem der Lauf ueber Ready anhielt (Issue #1949) — nur, wenn er anhielt. */
@@ -437,6 +456,19 @@ function sicherungZeilen(lauf) {
     ? [t("sicherungGesichert", { id: e.id, commit: String(e.commit ?? "").slice(0, 12), zweig: e.zweig })]
     : [t("sicherungGescheitert", { id: e?.id, grund: e?.grund }),
       ...(Array.isArray(e?.luecken) ? e.luecken : []).map((l) => t("sicherungLuecke", l))]))];
+}
+
+/**
+ * Die Uebertragung nach jedem Paket und am Laufende (Issue #3245, Plan #3219, E2): je Start
+ * gestartet oder nicht gestartet mit Grund — nur, wenn der Lauf eine Uebertragung gestartet hat.
+ */
+function uebertragungZeilen(lauf) {
+  const eintraege = Array.isArray(lauf?.uebertragung) ? lauf.uebertragung : [];
+  if (eintraege.length === 0) return [];
+  return [t("uebertragungKopf"), ...eintraege.map((e) => {
+    const ergebnis = e?.gestartet === true ? t("uebertragungGestartet") : t("uebertragungNichtGestartet", { grund: e?.grund ?? t("strich") });
+    return e?.anlass === "paket" ? t("uebertragungPaket", { id: e.id, ergebnis }) : t("uebertragungEnde", { ergebnis });
+  })];
 }
 
 // --- Gleichzeitigkeit im Bericht (Issue #1792, Plan #1404, E15, E20, E22) ---
@@ -779,6 +811,8 @@ const KONTEXT_UEBERSCHRIFT = {
 const ENTSCHEIDUNGEN_KOMMENTAR_UEBERSCHRIFT = ueberschriftZeile("entscheidungen", 3);
 // `### Vorgeschichte` bzw. `### History` im Plan (Issue #1541, Plan #1534).
 const VORGESCHICHTE_UEBERSCHRIFT = ueberschriftZeile("vorgeschichte", 3);
+// `### Gesamtbild` bzw. `### Big picture` am Ende von `## Ziel` (Issue #3005, Plan #2999 E5/E13).
+const GESAMTBILD_UEBERSCHRIFT = ueberschriftZeile("gesamtbild", 3);
 // `## Einarbeitung, Runde N` unter beiden Namen (Issue #1443).
 const istEinarbeitung = (kommentar) => ((m) => m?.sache === "einarbeitungRunde" && /^ \d/.test(m.rest))(leseMarker(kommentar));
 
@@ -812,20 +846,43 @@ function punkteErsterEbene(body, ueberschrift) {
     .filter((z) => !/^keine\.?$/i.test(z));
 }
 
+// Beide Sprachformen des Zeilenanfangs: `- Widerspruch:` (deutsch) und `- Contradiction:`
+// (englische Regel in `en/templates/workflow/big-picture.md`, Issue #3026).
+const WIDERSPRUCH_ZEILE = /^- (?:Widerspruch|Contradiction):/;
+
 /**
- * Die `- Widerspruch:`-Zeilen aus `### Vorgeschichte` des Plans, woertlich (Issue #1541).
+ * Die `- Widerspruch:`-Zeilen (englisch `- Contradiction:`) aus `### Vorgeschichte` des Plans,
+ * woertlich (Issue #1541, #3026).
  * `/techplan` uebernimmt sie aus der Fachlichen Quelle; gelesen wird darum nur der Plan.
  * Der Unterabschnitt endet an der naechsten `##`- oder `###`-Zeile — `abschnittLesen`
  * endet nur an `##` und liefe ueber eine folgende `###`-Ueberschrift hinaus.
+ *
+ * Dieselbe Lesart fuer `### Gesamtbild` (Issue #3005): Uebergeben werden Ueberschrift und
+ * Ende; der Unterabschnitt zum Gesamtbild endet an jeder folgenden Ueberschrift.
  */
-function widerspruchsZeilen(body) {
-  const abschnitt = abschnittLesen(body, VORGESCHICHTE_UEBERSCHRIFT);
+function widerspruchsZeilen(body, ueberschrift = VORGESCHICHTE_UEBERSCHRIFT, endeZeile = /^ {0,3}###\s/) {
+  const abschnitt = abschnittLesen(body, ueberschrift);
   if (!abschnitt) return [];
-  const ende = abschnitt.zeilen.findIndex((z, i) => abschnitt.ausserhalb[i] && /^ {0,3}###\s/.test(z));
+  const ende = abschnitt.zeilen.findIndex((z, i) => abschnitt.ausserhalb[i] && endeZeile.test(z));
   const bis = ende < 0 ? abschnitt.zeilen.length : ende;
   return abschnitt.zeilen.slice(0, bis)
-    .filter((z, i) => abschnitt.ausserhalb[i] && z.startsWith("- Widerspruch:"))
+    .filter((z, i) => abschnitt.ausserhalb[i] && WIDERSPRUCH_ZEILE.test(z))
     .map((z) => z.trimEnd());
+}
+
+/**
+ * Die Bloecke der Widersprueche im Bericht, je mit Leerzeile davor: zuerst die zur
+ * Vorgeschichte (Issue #1541), dann die zum Gesamtbild — Grobspezifikation und
+ * Architekturdokument — unter eigenem Kopf (Issue #3005). Ohne Zeile entfaellt der jeweilige
+ * Kopf, die Zeilenfolge jeder anderen Kette bleibt.
+ */
+function berichtWidersprueche(body) {
+  const z = [];
+  const vorgeschichte = widerspruchsZeilen(body);
+  if (vorgeschichte.length > 0) z.push("", t("widerspruecheKopf"), "", ...vorgeschichte);
+  const gesamtbild = widerspruchsZeilen(body, GESAMTBILD_UEBERSCHRIFT, /^ {0,3}#{3,6}\s/);
+  if (gesamtbild.length > 0) z.push("", t("widerspruecheGesamtbildKopf"), "", ...gesamtbild);
+  return z;
 }
 
 /** Die `Entscheidung:`-Zeilen aus `## Kontext` eines Pakets. */
@@ -1143,6 +1200,8 @@ function berichtStufen(einheit, plan, pakete) {
     : t("keinePakete"));
   const fremd = stufen.pakete?.nichtZuordenbar ?? [];
   if (fremd.length > 0) zeilen.push(t("nichtZuordenbar", { plan: stufen.plan?.id, liste: fremd.map((id) => "#" + id).join(", ") }));
+  // Je Stelle des festgeschriebenen Verhaltens ohne Paket eine Zeile (Issue #2985, Plan #2669 A5).
+  for (const s of stufen.pakete?.festgeschrieben?.ohnePaket ?? []) zeilen.push(t("festgeschriebenOhnePaket", { pfad: s.pfad, art: s.art }));
   // Als letzte Zeile des Blocks (Issue #980): `test/night-bericht-kette.test.mjs` fixiert
   // die Folge bis einschliesslich `- Pakete: …`, und hinten angehaengt bleibt sie gueltig.
   zeilen.push(berichtSitzungsumfangZeile(ids, pakete));
@@ -1206,22 +1265,57 @@ function berichtHaltArten(einheit) {
  * Erkannt wird ein Menschenschritt am Feld `mensch`, das die Kette aus `istMensch` setzt,
  * nicht am Grundtext. Es haengt jedes nicht begonnene Paket daran, dessen unerfuellte
  * Abhaengigkeiten (`unmet`) direkt oder ueber andere nicht begonnene Pakete auf ihn
- * zurueckgehen: Im Anlass hing #1275 nur ueber #1274 an #1273.
+ * zurueckgehen: Im Anlass hing #1275 nur ueber #1274 an #1273. Die Huelle bildet
+ * `amMenschenschritt` (Issue #3334) ueber den `unmet`-Feldern, nicht der Body.
  */
 export function wartendeMenschenschritte(stand) {
-  const nicht = (stand?.nichtBegonnen ?? []).map((e) => ({ ...e, id: String(e.id), unmet: (e.unmet ?? []).map(String) }));
+  const nicht = (stand?.nichtBegonnen ?? []).map((e) => ({ ...e, id: String(e.id), abhaengigkeiten: e.unmet ?? [] }));
   return nicht.filter((e) => e.mensch).map(({ id }) => {
-    const erreicht = new Set([id]);
-    for (let neu = true; neu;) {
-      neu = false;
-      for (const e of nicht) {
-        if (erreicht.has(e.id) || !e.unmet.some((d) => erreicht.has(d))) continue;
-        erreicht.add(e.id);
-        neu = true;
-      }
-    }
-    return { id, haengen: nicht.map((e) => e.id).filter((n) => n !== id && erreicht.has(n)) };
+    const daran = new Set(amMenschenschritt(nicht, id));
+    return { id, haengen: nicht.map((e) => e.id).filter((n) => daran.has(n)) };
   });
+}
+
+/** Die Abhaengigkeiten eines Pakets als Nummern-Texte: ausgewertet mitgegeben, sonst aus `## Abhaengigkeiten` seines Body. */
+function paketAbhaengigkeiten(paket) {
+  const roh = Array.isArray(paket?.abhaengigkeiten) ? paket.abhaengigkeiten : parseDeps(paket?.body ?? "");
+  return roh.map(String);
+}
+
+/**
+ * Die Pakete, die an einem Menschenschritt haengen (Issue #3334, Plan #3331, E3) — die einzige
+ * Quelle fuer diese Zahl: beim Schneiden, beim Warten und am Ende der Kette.
+ *
+ * `pakete` sind die geschnittenen Pakete der Kette, je `{ id, body }` oder mit schon ausgewerteten
+ * `abhaengigkeiten` (Nummern). Gelesen werden nur lokale Verweise (`parseDeps`), eine fremde
+ * Referenz `owner/repo#N` zaehlt nicht. Geliefert werden die Nummern aller Pakete, die direkt oder
+ * ueber andere Pakete der Liste an `menschId` haengen, numerisch sortiert und ohne Doppel; der
+ * Menschenschritt selbst gehoert nie dazu, auch nicht ueber einen Kreis. Rein, ohne Board.
+ */
+export function amMenschenschritt(pakete, menschId) {
+  const liste = (Array.isArray(pakete) ? pakete : []).map((p) => ({ id: String(p.id), deps: paketAbhaengigkeiten(p) }));
+  const mensch = String(menschId);
+  const erreicht = new Set([mensch]);
+  // Jede Runde nimmt mindestens ein Paket auf oder endet: Ein Kreis kann nicht endlos laufen.
+  for (let neu = true; neu;) {
+    neu = false;
+    for (const p of liste) {
+      if (erreicht.has(p.id) || !p.deps.some((d) => erreicht.has(d))) continue;
+      erreicht.add(p.id);
+      neu = true;
+    }
+  }
+  erreicht.delete(mensch);
+  return [...erreicht].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+}
+
+// Die Spalten, in denen ein Menschenschritt offen ist (Plan #3331, E3).
+const MENSCH_OFFEN_SPALTEN = new Set(["backlog", "ready", "in_progress"]);
+
+/** Ist ein Menschenschritt offen? Spalte Backlog, Ready oder In progress — als Spaltenschluessel oder Karte mit `status`. */
+export function menschenschrittOffen(karteOderSpalte) {
+  const spalte = karteOderSpalte && typeof karteOderSpalte === "object" ? karteOderSpalte.status : karteOderSpalte;
+  return MENSCH_OFFEN_SPALTEN.has(spalte);
 }
 
 /**
@@ -1231,7 +1325,8 @@ export function wartendeMenschenschritte(stand) {
  * Zeile (Issue #1281) — dort, wo der Mensch zuerst liest, nicht nur unter `nicht begonnen`.
  */
 function berichtAusgang(einheit, pakete) {
-  const ausgang = anzeige("ausgang", einheit.ausgang);
+  // Der Ausgang `wartet` nennt seine Zahlen gleich in der ersten Zeile (Plan #3331, E4).
+  const ausgang = einheit.ausgang === "wartet" && einheit.amMenschen ? wartetAufDichText(einheit.amMenschen) : anzeige("ausgang", einheit.ausgang);
   const zeilen = [einheit.grund ? t("ausgangGrund", { ausgang, grund: einheit.grund }) : ausgang];
   if (einheit.ziel && einheit.projektgrenze) zeilen.push(t("projektgrenze", { ziel: einheit.ziel }));
   for (const { id, haengen } of wartendeMenschenschritte(einheit.stufen?.umsetzung)) {
@@ -1280,16 +1375,43 @@ function poHalte(einheit, stand, pakete) {
   });
 }
 
-function poMenschenschritte(stand, pakete) {
-  return wartendeMenschenschritte(stand).map(({ id, haengen }) => ({
-    zeile: t("poMensch", { bezeichnung: paketBezeichnung(pakete, id), daran: haengen.length > 0 ? t("poDaranHaengen", { liste: poNummern(haengen) }) : "" }),
+/**
+ * „wartet auf dich: <n> Menschenschritt(e), <m> Pakete hängen daran“ aus `{ ids, haengen }` der
+ * Kette (Plan #3331, E4) — derselbe Wortlaut wie im Laufstand.
+ */
+function wartetAufDichText({ ids = [], haengen = [] } = {}) {
+  const n = ids.length;
+  return t("wartetAufDich", { schritte: t(n === 1 ? "wartetEinSchritt" : "wartetSchritte", { anzahl: n }), daran: wartetDaran(haengen.length) });
+}
+
+/** Der zweite Teil von „wartet auf dich“: wie viele Pakete an den Menschenschritten haengen. */
+function wartetDaran(m) {
+  if (m === 0) return t("wartetNichtsDaran");
+  return t(m === 1 ? "wartetEinPaketDaran" : "wartetPaketeDaran", { anzahl: m });
+}
+
+/** Was an einem Menschenschritt haengt, fuer den PO mit Zahl. */
+function poDaran(haengen) {
+  if (haengen.length === 0) return t("poDaranNichts");
+  return t(haengen.length === 1 ? "poDaranHaengtEine" : "poDaranHaengen", { anzahl: haengen.length, liste: poNummern(haengen) });
+}
+
+/**
+ * Die Menschenschritte fuer den PO: bei einer wartenden Kette die offenen aus ihrem Ausgang
+ * (`einheit.amMenschen.je`, Quelle `amMenschenschritt`), sonst die unter den nicht begonnenen Paketen.
+ */
+function poMenschenschritte(einheit, stand, pakete) {
+  const schritte = einheit.amMenschen?.je ?? wartendeMenschenschritte(stand);
+  return schritte.map(({ id, haengen }) => ({
+    zeile: t("poMensch", { bezeichnung: paketBezeichnung(pakete, id), daran: poDaran(haengen) }),
     handlung: t("poMenschHandlung", { id }),
   }));
 }
 
 /** Die uebrigen nicht begonnenen Pakete; was an einem Menschenschritt haengt, nennt dessen Zeile. */
-function poNichtBegonnen(stand, pakete) {
-  const amMenschen = new Set(wartendeMenschenschritte(stand).flatMap(({ id, haengen }) => [id, ...haengen]));
+function poNichtBegonnen(einheit, stand, pakete) {
+  const schritte = [...wartendeMenschenschritte(stand), ...(einheit.amMenschen?.je ?? [])];
+  const amMenschen = new Set(schritte.flatMap(({ id, haengen }) => [String(id), ...haengen.map(String)]));
   const offen = (stand?.nichtBegonnen ?? []).filter((e) => !amMenschen.has(String(e.id)));
   const gruppe = (eintraege, zeile, handlung) => {
     const ids = eintraege.map((e) => String(e.id));
@@ -1333,11 +1455,12 @@ const poAbschnitt = (kopf, sachen) => (sachen.length > 0 ? [kopf, ...sachen.map(
 function berichtPoTeil(einheit, pakete, sammelmeldung = null) {
   const stand = einheit.stufen?.umsetzung;
   const testbar = (stand?.umgesetzt ?? []).map(eintragId);
-  const wartet = [...poHalte(einheit, stand, pakete), ...poMenschenschritte(stand, pakete), ...poNichtBegonnen(stand, pakete), ...poFreigabe(einheit, stand, pakete)];
+  const wartet = [...poHalte(einheit, stand, pakete), ...poMenschenschritte(einheit, stand, pakete), ...poNichtBegonnen(einheit, stand, pakete), ...poFreigabe(einheit, stand, pakete)];
   const schief = poNichtGeklappt(einheit, stand, pakete);
   return {
     was: [
       testbar.length > 0 ? t("poTestbar", { liste: poBezeichnungen(pakete, testbar) }) : t("poNichtsZumTesten"),
+      einheit.ausgang === "wartet" && einheit.amMenschen ? t("poWartetAufDich", { zeile: wartetAufDichText(einheit.amMenschen) }) : null,
       poAbschnitt(t("poWartetKopf"), wartet),
       poAbschnitt(t("poNichtGeklapptKopf"), schief),
       sammelmeldung ? t("poSammelmeldung", { karte: sammelmeldung }) : null,
@@ -1371,11 +1494,8 @@ export function berichtBauen(einheit, {
   z.push(t("entscheidungenKopf"), "");
   if (entscheidungen.length === 0) z.push(t("keineEntscheidungen"));
   entscheidungen.forEach((e, i) => z.push(`${i + 1}. ${e}`));
-  // Ohne Widerspruch entfaellt der Kopf (Issue #1541): Die Zeilenfolge jeder anderen Kette bleibt.
-  const widersprueche = widerspruchsZeilen(plan?.body);
-  if (widersprueche.length > 0) z.push("", t("widerspruecheKopf"), "", ...widersprueche);
-
   z.push(
+    ...berichtWidersprueche(plan?.body),
     "",
     t("abgelehntKopf"), "", ...berichtAbgelehnt(einarbeitung), "",
     ...berichtAbdeckungKopf(einheit),

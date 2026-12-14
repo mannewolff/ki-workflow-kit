@@ -9,12 +9,16 @@
  * aus `laufen[]` der Zusammenfassung von checks.mjs mit `fund`, `abdruck`, `art`, `handgriff`
  * und `beschreibung` (Issue #2090, #2091), dazu `verursacher[]`.
  *
- *   - Je Pruefung (`cmd`) und Plan eine Karte (A7): Der Plan eines Verursacher-Pakets kommt aus
- *     seiner Zeile `Plan:`; Pakete ohne Plan, und eine Pruefung ohne Paket, ergeben eine Karte
- *     ohne Plan. Mehrere Funde derselben Pruefung stehen in derselben Karte.
+ *   - Je Ursache eine Karte (Issue #2990, Plan #2669, A10, E10): Ursache ist das rote Kommando
+ *     (`cmd`) mit der roten Testdatei, die sein Fund nennt, sonst das Kommando allein. Die Karte
+ *     nennt alle Verursacher und je Plan eine Zeile `Plan: Issue #N`; `--derived-from` steht nur
+ *     bei genau einem Plan (E4). Mehrere Funde derselben Ursache stehen in derselben Karte.
+ *   - Die Integrationslaeufe (Zusammenfassung mit `integration`, Runner mit `jePlan`) bleiben
+ *     je Pruefung und Plan (A7, #1964): Ein Verursacher-Plan kommt aus der Zeile `Plan:` seines
+ *     Pakets, Pakete ohne Plan und eine Pruefung ohne Paket ergeben eine Karte ohne Plan.
  *   - Ein Eintrag mit `art: "umgebung"` wird keine Karte, sondern ein Handgriff.
- *   - Doppelpruefung (A8): Traegt eine Karte dieselbe Zeile `Reparatur: <cmd>` und denselben
- *     Plan, bekommt sie in Backlog, Ready und In progress einen Kommentar mit dem neuen Fund, in
+ *   - Doppelpruefung (A8): Traegt eine Karte dieselbe Ursache in der Zeile `Reparatur:` (je Plan:
+ *     dazu denselben Plan), bekommt sie in Backlog, Ready und In progress einen Kommentar mit dem neuen Fund, in
  *     In review dazu den Zug zurueck nach Backlog (neues GO); erst eine Karte in Done oder keine
  *     ergibt eine neue.
  *   - Aus dem Build-Dienst (A5): Die roten Eintraege liest `getFunde(id, adresse)` des Hosts aus
@@ -27,6 +31,12 @@
  *     Besitzer eines Projekt-Tokens unterscheiden, eine lokale Datei liegt ausserhalb dessen
  *     Reichweite. Eine Karte ohne Eintrag gilt als unbekannt, und es entsteht eine eigene; eine
  *     geaenderte haelt mit `kit:clarify` und Frage an. `issue repair` von Hand fuehrt keine Liste.
+ *   - Wackler (Issue #3138, Plan #3123, E13, E14): Ein Eintrag, der erst bei der Wiederholung gruen
+ *     wurde (`gewackelt`), ergibt eine Karte der Art `wackler` je Kommando und roter Testdatei des
+ *     Erstlaufs, im Backlog und ohne `kit:repair` — das GO gibt der Mensch. Eine offene Karte
+ *     derselben Ursache bekommt einen Kommentar statt einer zweiten. In der Liste des Runners steht
+ *     sie unter der Art `wackler`; die Pruefung je Karte legt nur Eintraege der Art `ursache`
+ *     beiseite, ein spaeteres gruenes Ergebnis erledigt sie also nicht (Fachplan #3091, Kriterium 9).
  *
  * Das Board erreicht dieses Modul allein ueber die Kommandozeile von board.mjs (`issue list |
  * get | create | comment | move`) — dieselben Gates wie fuer jede Karte, und ein Test setzt
@@ -53,6 +63,9 @@ import { TEXTE } from "../texte/board-reparatur.mjs";
 export { TEXTE };
 
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
+
+/** Ein Text in `sprache` statt der Prozesssprache; eine unbekannte Sprache gilt als `de`. */
+const tIn = (sprache, schluessel, werte = {}) => (TEXTE[sprache] ?? TEXTE.de)[schluessel].replaceAll(/\{(\w+)\}/g, (_, name) => String(werte[name]));
 
 const BOARD = join(dirname(fileURLToPath(import.meta.url)), "..", "board.mjs");
 
@@ -131,19 +144,223 @@ export function geaenderteKarteAnhalten(board, karte, ursache) {
   return typeof kommentiert?.then === "function" ? kommentiert.then(label) : label();
 }
 
-/** Die Plannummer aus der ganzen Zeile `Plan: Issue #N` eines Bodys, sonst `null`. */
-function planAus(body) {
-  for (const rest of markerWerte(body, "plan")) {
-    const nummer = /^[^\S\n]*Issue[^\S\n]*#(\d+)[^\S\n]*$/.exec(rest)?.[1];
-    if (nummer) return nummer;
-  }
-  return null;
+/** Die Plannummern aus den ganzen Zeilen `Plan: Issue #N` eines Bodys, ohne Doppelte. */
+function plaeneAus(body) {
+  const nummern = markerWerte(body, "plan").map((rest) => /^[^\S\n]*Issue[^\S\n]*#(\d+)[^\S\n]*$/.exec(rest)?.[1]).filter(Boolean);
+  return [...new Set(nummern)];
 }
 
-/** Die Pruefung aus der Zeile `Reparatur: <cmd>` eines Bodys, sonst `null`. */
+/** Die erste Plannummer eines Bodys, sonst `null`: der Plan eines Pakets. */
+const planAus = (body) => plaeneAus(body)[0] ?? null;
+
+/** Die Ursache aus der Zeile `Reparatur: <cmd>[ — <testdatei>]` eines Bodys, sonst `null`. */
 function pruefungAus(body) {
   const wert = markerWerte(body, "reparatur")[0];
   return wert === undefined ? null : wert.trim();
+}
+
+// --- Die Ursache (Issue #2990, Plan #2669, A10, E10) ---
+
+/** Der Trenner zwischen Kommando und Testdatei in `Reparatur:`, `Ursache:` und im Listenfeld `ursache`. */
+const URSACHE_TRENNER = " — ";
+
+/**
+ * Die rote Testdatei, die ein Fund nennt: der erste Pfad unter `test/`, relativ zur Wurzel, ohne
+ * Zeile und Spalte; sonst `null`. Ein absoluter Pfad oder eine `file://`-Adresse verliert alles
+ * vor `test/`.
+ */
+export function testdateiAus(text) {
+  return testdateienAus(text)[0] ?? null;
+}
+
+/**
+ * Alle roten Testdateien, die ein Fund nennt, je Datei einmal, in der Reihenfolge des Texts (Issue
+ * #3024): dieselbe Regel wie `testdateiAus`, nicht nur der erste Pfad.
+ */
+export function testdateienAus(text) {
+  const dateien = [...String(text ?? "").matchAll(/(?:^|[\s(/'"`])(test\/[^\s:'"`()]+)/gm)].map((m) => m[1]);
+  return [...new Set(dateien)];
+}
+
+/**
+ * Die roten Testdateien eines Eintrags (Issue #3024): die Liste `testdateien`, die checks.mjs aus der
+ * ganzen Ausgabe bestimmt und als Zeile `Rote Testdateien (<cmd>): …` schreibt, sonst die Pfade des
+ * Texts `fund`. Leer, wenn keine Testdatei bekannt ist.
+ */
+export function testdateienDes(eintrag, fund = eintrag?.fund) {
+  const liste = Array.isArray(eintrag?.testdateien) ? eintrag.testdateien.filter((d) => /^test\/\S+$/.test(String(d))) : [];
+  return liste.length > 0 ? [...new Set(liste.map(String))] : testdateienAus(fund);
+}
+
+/** Die Ursache aus Kommando und Testdatei: `<cmd> — <testdatei>`, ohne Testdatei das Kommando allein. */
+export const ursacheVon = (cmd, testdatei) => (testdatei ? `${cmd}${URSACHE_TRENNER}${testdatei}` : cmd);
+
+/** Kommando und Testdatei einer Ursache `<cmd>[ — <testdatei>]`; die Testdatei ist `null`, wenn sie fehlt. */
+export function ursacheZerlegen(ursache) {
+  const wert = String(ursache ?? "");
+  const i = wert.lastIndexOf(URSACHE_TRENNER);
+  const rest = i < 0 ? "" : wert.slice(i + URSACHE_TRENNER.length);
+  return /^test\/\S+$/.test(rest) ? { cmd: wert.slice(0, i), testdatei: rest } : { cmd: wert, testdatei: null };
+}
+
+/**
+ * Ob eine vorhandene Karte mit der Ursache `vorhanden` die Karte der Ursache `gesucht` ist: dieselbe
+ * Ursache, oder eine alte Karte (`alt`, ohne Testdatei) desselben Kommandos (A10).
+ */
+export function gleicheUrsache(vorhanden, gesucht, alt) {
+  if (vorhanden === gesucht) return true;
+  return alt && ursacheZerlegen(vorhanden).testdatei === null && ursacheZerlegen(gesucht).cmd === vorhanden;
+}
+
+// --- Der Fall einer Reparaturkarte (Issue #2991, Plan #2669 A15, Regel `R-repair-cards`) ---
+
+/**
+ * Die fuenf Werte der Zeile `Fall:`, in der Reihenfolge der Zaehlung: Die rote Stelle fehlte im
+ * Plan, stand im Plan ohne Karte, war einer Karte zugeordnet und nicht erledigt, ist nicht
+ * bestimmbar, oder kein Plan der Verursacher aendert das Verhalten bewusst.
+ */
+export const FAELLE = Object.freeze(["fehlt", "ohneKarte", "nichtErledigt", "unbestimmbar", "keinPlan"]);
+
+/** Die Formen von `### Festgeschriebenes Verhalten`, die eine bewusste Verhaltensaenderung nennen. */
+const MIT_AENDERUNG = new Set(["stellen", "keineStelle"]);
+
+/** Ob der Auszug ueberhaupt eine Datei nennt: eine Testdatei oder ein Pfad mit Verzeichnis und Endung. */
+const nenntDatei = (auszug) => testdateiAus(auszug) !== null
+  || auszug.split(/[\s()'"`,:#]+/).some((wort) => wort.includes("/") && /\.[a-z0-9]+$/i.test(wort));
+
+/** Die Karte einer zugeordneten Stelle: die mit `ändern`, sonst die erste. */
+const zustaendigeKarte = (pakete) => String((pakete.find((p) => p.pflicht === "aendern") ?? pakete[0]).id);
+
+/** Der Fall eines Plans mit Verhaltensaenderung: die erste Stelle, deren Pfad der Auszug nennt. */
+function fallDesPlans(plan, stellen, auszug) {
+  const stelle = stellen.find((s) => typeof s?.pfad === "string" && s.pfad !== "" && auszug.includes(s.pfad));
+  if (!stelle) return nenntDatei(auszug) ? { fall: "fehlt", plan } : { fall: "unbestimmbar" };
+  const pakete = Array.isArray(stelle.pakete) ? stelle.pakete : [];
+  return pakete.length === 0 ? { fall: "ohneKarte", plan } : { fall: "nichtErledigt", plan, karte: zustaendigeKarte(pakete) };
+}
+
+/**
+ * Die Faelle einer Ursache (A15). `plaene` je Plan der Verursacher `{ plan, abgleich }`, `abgleich`
+ * die Ausgabe von `issue pinned-coverage <plan>` (`form`, `stellen` mit ihren `pakete`) oder `null`,
+ * wenn sie sich nicht lesen liess. `auszug` ist der Auszug der roten Ausgabe mit dem Wortlaut der
+ * Funde, `verursacher`, ob die Pruefung verursachende Karten kennt. Je Plan mit Verhaltensaenderung
+ * ein Eintrag; ohne einen solchen Plan `keinPlan`, ohne Verursacher `unbestimmbar`. `unbestimmbar`
+ * steht hoechstens einmal.
+ */
+export function fallBestimmen({ plaene = [], auszug = "", verursacher = true } = {}) {
+  if (!verursacher) return [{ fall: "unbestimmbar" }];
+  const text = String(auszug ?? "");
+  const faelle = [];
+  for (const { plan, abgleich } of plaene) {
+    if (abgleich?.form === "keineAenderung") continue;
+    const stellen = Array.isArray(abgleich?.stellen) ? abgleich.stellen : [];
+    const fall = MIT_AENDERUNG.has(abgleich?.form) ? fallDesPlans(String(plan), stellen, text) : { fall: "unbestimmbar" };
+    if (fall.fall !== "unbestimmbar" || !faelle.some((f) => f.fall === "unbestimmbar")) faelle.push(fall);
+  }
+  return faelle.length > 0 ? faelle : [{ fall: "keinPlan" }];
+}
+
+/** Die Zeilen `Fall: <wert>` der Faelle in der Sprache. */
+export function fallZeilen(faelle, sprache = prozessSprache()) {
+  const name = markerName("fall", sprache);
+  return faelle.map((f) => `${name} ${tIn(sprache, "fall_" + f.fall, { plan: f.plan, karte: f.karte })}`);
+}
+
+/** Die Vorlagen der Werte als Ausdruecke, je Sprache und Fall; `{plan}` und `{karte}` werden Zahlen. */
+const FALL_MUSTER = Object.entries(TEXTE).flatMap(([, tabelle]) => FAELLE.map((fall) => {
+  const vorlage = tabelle[`fall_${fall}`];
+  const namen = [...vorlage.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+  const quelle = vorlage.split(/\{\w+\}/).map((teil) => teil.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)).join(String.raw`(\d+)`);
+  return { fall, namen, muster: new RegExp(`^${quelle}$`, "i") };
+}));
+
+/** Die Faelle aus den Zeilen `Fall:` eines Texts, in beiden Sprachen, je `{ fall, plan, karte }`. */
+export function fallLesen(body) {
+  return markerWerte(body, "fall").map((rest) => rest.trim()).flatMap((wert) => {
+    for (const { fall, namen, muster } of FALL_MUSTER) {
+      const treffer = muster.exec(wert);
+      if (!treffer) continue;
+      const werte = Object.fromEntries(namen.map((n, i) => [n, treffer[i + 1]]));
+      return [{ fall, plan: werte.plan ?? null, karte: werte.karte ?? null }];
+    }
+    return [];
+  });
+}
+
+/** Das Urteil `Vermeidbare Nacharbeit: ja|nein` eines Texts, die letzte Zeile gilt; ohne Zeile `null`. */
+export function nacharbeitLesen(body) {
+  const wert = markerWerte(body, "vermeidbareNacharbeit").at(-1);
+  if (wert === undefined) return null;
+  if (/^\s*(ja|yes)\b/i.test(wert)) return true;
+  return /^\s*(nein|no)\b/i.test(wert) ? false : null;
+}
+
+/**
+ * Die Schluessel `[plan, fall]` einer Karte, je einmal: der Plan aus der Zeile `Fall:`, ohne ihn die
+ * Zeilen `Plan:` der Karte; mit `zulaessig` nur diese Plaene.
+ */
+function schluesselDerKarte(body, zulaessig) {
+  const schluessel = new Set();
+  for (const { fall, plan } of fallLesen(body)) {
+    const plaeneDerZeile = plan === null ? plaeneAus(body) : [plan];
+    for (const p of plaeneDerZeile.filter((x) => !zulaessig || zulaessig.has(x))) schluessel.add(JSON.stringify([p, fall]));
+  }
+  return schluessel;
+}
+
+/**
+ * Die Zaehlung der vermeidbaren Nacharbeit (Kriterium 3): je Plan und Fall die Reparaturkarten,
+ * deren Abschlussbericht `Vermeidbare Nacharbeit: ja` traegt. `karten` je `{ body, kommentare }`;
+ * ein Fall ohne Plan zaehlt fuer die Zeilen `Plan:` der Karte. Mit `plaene` nur diese Plaene.
+ * Rueckgabe `[{ plan, fall, anzahl }]`, nach Plan und der Reihenfolge von `FAELLE`.
+ */
+export function nacharbeitZaehlen(karten, plaene = null) {
+  const zulaessig = plaene === null ? null : new Set(plaene.map(String));
+  const zaehler = new Map();
+  for (const karte of karten ?? []) {
+    const bericht = (karte?.kommentare ?? []).map((k) => k?.body ?? "").join("\n");
+    if (nacharbeitLesen(bericht) !== true) continue;
+    for (const schluessel of schluesselDerKarte(karte?.body, zulaessig)) zaehler.set(schluessel, (zaehler.get(schluessel) ?? 0) + 1);
+  }
+  return [...zaehler].map(([schluessel, anzahl]) => {
+    const [plan, fall] = JSON.parse(schluessel);
+    return { plan, fall, anzahl };
+  }).sort((a, b) => Number(a.plan) - Number(b.plan) || FAELLE.indexOf(a.fall) - FAELLE.indexOf(b.fall));
+}
+
+/** Die Kurzform eines Falls fuer die Zaehlung, ohne Karte und Plan. */
+export const fallKurz = (fall, sprache = prozessSprache()) => tIn(sprache, `fallKurz_${fall}`);
+
+/**
+ * Die Zeilen der Zaehlung (Issue #2991, Kriterium 3) fuer den Kommentar `## Kartenprüfung` und den
+ * Laufbericht: je Plan aus `nacharbeit.plaene` eine Zeile mit der Zahl je Fall, ohne Karte mit `ja`
+ * „keine“. Ohne `nacharbeit` keine Zeile.
+ */
+export function nacharbeitZeilen(nacharbeit, sprache = prozessSprache()) {
+  if (!Array.isArray(nacharbeit?.plaene)) return [];
+  const zaehlung = Array.isArray(nacharbeit.zaehlung) ? nacharbeit.zaehlung : [];
+  return nacharbeit.plaene.map((plan) => {
+    const je = zaehlung.filter((z) => String(z.plan) === String(plan)).map((z) => tIn(sprache, "nacharbeitFall", { fall: fallKurz(z.fall, sprache), anzahl: z.anzahl }));
+    return tIn(sprache, "nacharbeitZeile", { plan, faelle: je.length > 0 ? je.join(", ") : tIn(sprache, "nacharbeitKeine") });
+  });
+}
+
+/**
+ * Die Faelle einer Gruppe: je Plan der Abgleich ueber `issue pinned-coverage` (der Leser aus #2985);
+ * scheitert er, gilt der Plan als nicht lesbar. Die Antwort des Boards darf ein Promise sein.
+ */
+async function faelleDerGruppe(board, g) {
+  const plaene = [];
+  for (const plan of g.plaene) {
+    let abgleich = null;
+    try {
+      abgleich = (await board("issue", "pinned-coverage", String(plan))) ?? null;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: je Plan ein Lesezugriff, der Reihe nach
+    } catch {
+      // Ein Plan, der sich nicht abgleichen laesst, ist nicht bestimmbar.
+    }
+    plaene.push({ plan, abgleich });
+  }
+  return fallBestimmen({ plaene, auszug: g.funde.join("\n"), verursacher: g.pakete.length > 0 });
 }
 
 /** Ein Codezaun, laenger als jede Folge von Backticks im Text. */
@@ -177,15 +394,36 @@ function hinweiseVon(verursacher, cmd) {
 }
 
 /**
- * Die Gruppen der Karten (A7): je Pruefung und Plan eine, mit allen Funden, Paketen und
- * Protokollen der Pruefung. `planVon(id)` liefert den Plan eines Pakets oder `null`.
+ * Die Teile `[ursache, plaene, pakete]` eines roten Eintrags: mit `jePlan` einer je Plan seiner
+ * Pakete (ohne Paket einer ohne Plan), sonst einer je roter Testdatei (Issue #3024) mit der Ursache
+ * aus Kommando und Testdatei und allen Plaenen, numerisch sortiert; ohne Testdatei einer mit dem
+ * Kommando allein.
  */
-async function gruppenBilden(rote, verursacher, planVon) {
+function gruppenTeile(eintrag, pakete, nachPlan, jePlan) {
+  if (jePlan) {
+    if (nachPlan.size === 0) return [[eintrag.cmd, [], []]];
+    return [...nachPlan].map(([plan, ids]) => [eintrag.cmd, plan === null ? [] : [plan], ids]);
+  }
+  const plaene = [...nachPlan.keys()].filter((p) => p !== null).sort((a, b) => Number(a) - Number(b));
+  const dateien = testdateienDes(eintrag);
+  return (dateien.length > 0 ? dateien : [null]).map((datei) => [ursacheVon(eintrag.cmd, datei), plaene, pakete]);
+}
+
+/**
+ * Die Gruppen der Karten mit allen Funden, Paketen und Protokollen. Ohne `jePlan` je Ursache eine
+ * (A10): Kommando mit je einer roten Testdatei des Funds (Issue #3024), mit den Paketen und Plaenen aller Verursacher. Mit
+ * `jePlan` je Pruefung und Plan eine wie bisher (A7), fuer die Integrationslaeufe (#1964); die
+ * Testdatei zaehlt dort nicht. `planVon(id)` liefert den Plan eines Pakets oder `null`.
+ */
+async function gruppenBilden(rote, verursacher, planVon, { jePlan = false } = {}) {
   const gruppen = new Map();
-  const gruppe = (cmd, plan, eintrag) => {
-    const schluessel = JSON.stringify([cmd, plan]);
+  const gruppe = (ursache, cmd, plaene, eintrag) => {
+    const schluessel = JSON.stringify([ursache, plaene]);
     if (!gruppen.has(schluessel)) {
-      gruppen.set(schluessel, { cmd, plan, beschreibung: null, funde: [], pakete: [], protokolle: [], hinweise: hinweiseVon(verursacher, cmd) });
+      gruppen.set(schluessel, {
+        ursache, cmd, plaene, plan: plaene.length === 1 ? plaene[0] : null, jePlan,
+        beschreibung: null, funde: [], pakete: [], protokolle: [], hinweise: hinweiseVon(verursacher, cmd),
+      });
     }
     const g = gruppen.get(schluessel);
     g.beschreibung ??= eintrag.beschreibung || null;
@@ -200,9 +438,8 @@ async function gruppenBilden(rote, verursacher, planVon) {
       const plan = await planVon(id);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: teilt den Plan-Cache, parallel holte ein geteilter Plan doppelt
       nachPlan.set(plan, [...(nachPlan.get(plan) ?? []), id]);
     }
-    if (nachPlan.size === 0) nachPlan.set(null, []);
-    for (const [plan, ids] of nachPlan) {
-      const g = gruppe(eintrag.cmd, plan, eintrag);
+    for (const [ursache, plaene, ids] of gruppenTeile(eintrag, pakete, nachPlan, jePlan)) {
+      const g = gruppe(ursache, eintrag.cmd, plaene, eintrag);
       for (const id of ids) if (!g.pakete.includes(id)) g.pakete.push(id);
     }
   }
@@ -234,10 +471,14 @@ export function kartentitelKuerzen(titel, max = KARTENTITEL_MAX) {
   return zeichen.length <= max ? String(titel) : `${zeichen.slice(0, max - 1).join("").trimEnd()}…`;
 }
 
-/** Der Titel der Karte (A7): die Beschreibung der Pruefung, sonst ihr Kommando, gekuerzt (Issue #2498). */
+/**
+ * Der Titel der Karte: die Beschreibung der Pruefung, sonst ihr Kommando, mit der Testdatei der
+ * Ursache, gekuerzt (Issue #2498). Nur je Plan (Integrationslauf) dazu `(Plan #N)` (A10).
+ */
 function titelVon(g) {
-  const was = g.beschreibung || g.cmd;
-  return kartentitelKuerzen(g.plan ? t("titel", { was, plan: g.plan }) : t("titelOhnePlan", { was }));
+  const { testdatei } = ursacheZerlegen(g.ursache);
+  const was = ursacheVon(g.beschreibung || g.cmd, testdatei);
+  return kartentitelKuerzen(g.jePlan && g.plan ? t("titel", { was, plan: g.plan }) : t("titelOhnePlan", { was }));
 }
 
 /**
@@ -249,8 +490,9 @@ function kartenBody(g, sprache, selbst) {
   const einzelheiten = [
     t("kontextEinleitung", { was: g.beschreibung || `\`${g.cmd}\`` }),
     "",
-    `${markerName("reparatur", sprache)} ${g.cmd}`,
-    ...(g.plan ? [`${markerName("plan", sprache)} Issue #${g.plan}`] : []),
+    `${markerName("reparatur", sprache)} ${g.ursache}`,
+    ...g.plaene.map((plan) => `${markerName("plan", sprache)} Issue #${plan}`),
+    ...fallZeilen(g.faelle ?? [], sprache),
     "",
     ...fundZeilen(g),
   ].join("\n");
@@ -292,21 +534,120 @@ function autorModell(env, vorgabe) {
   return [env.KIT_AGENT_MODEL, vorgabe].find((w) => typeof w === "string" && w.trim() !== "")?.trim() ?? "unbekannt";
 }
 
+/** Die Plaene eines Listeneintrags: `plaene`, bei einem alten Eintrag sein `plan` (A10). */
+const plaeneDesEintrags = (e) => (Array.isArray(e.plaene) ? e.plaene.map(String) : [e.plan].filter((p) => p !== null && p !== undefined).map(String));
+
 /**
- * Die Karte am Board, die zu Pruefung und Plan der Gruppe gehoert, und ihre Spalte: zuerst
- * eine nicht erledigte, sonst `null`. Ein Tracker ohne Spalte in der Liste (GitHub liefert nur
- * offene Karten) fragt die Spalte In review eigens ab.
+ * Ob die Karte mit Ursache `ursache`, Plaenen `plaene` und dem Merkmal `alt` zur Gruppe gehoert: je
+ * Plan dieselbe Pruefung mit denselben Plaenen; je Ursache dieselbe Ursache gleich welcher Plaene,
+ * eine alte Karte ohne Testdatei auch fuer jede Ursache desselben Kommandos (A10).
+ */
+function gehoertZurGruppe(g, ursache, plaene, alt) {
+  if (ursache === null || ursache === undefined) return false;
+  if (g.jePlan) return ursacheZerlegen(ursache).cmd === g.cmd && JSON.stringify(plaene) === JSON.stringify(g.plaene);
+  return gleicheUrsache(ursache, g.ursache, alt);
+}
+
+/**
+ * Die Karte am Board, die zur Gruppe gehoert, und ihre Spalte: zuerst eine nicht erledigte, sonst
+ * `null`. Eine Karte mit genau dieser Ursache geht vor einer alten Karte desselben Kommandos; eine
+ * in diesem Aufruf angelegte (`neu`) zaehlt nur mit genau dieser Ursache. Alt ist ohne Liste jede
+ * Karte, die nicht in diesem Aufruf entstand, mit Liste ein Eintrag ohne `plaene`. Ein Tracker ohne
+ * Spalte in der Liste (GitHub liefert nur offene Karten) fragt die Spalte In review eigens ab.
  */
 function vorhandeneKarte(karten, g, imReview, liste) {
-  const eintragVon = (k) => liste.eintrag(k.id, "reparatur");
-  const gehoertDazu = liste
-    ? (k) => eintragVon(k)?.ursache === g.cmd && eintragVon(k)?.plan === g.plan
-    : (k) => pruefungAus(k.body) === g.cmd && planAus(k.body) === g.plan;
-  for (const k of karten.filter(gehoertDazu)) {
+  // Eine Karte zu einem Wackler kennt auch die Reparaturkarte derselben Ursache (Issue #3138).
+  const arten = g.wackler ? ["wackler", "reparatur"] : ["reparatur"];
+  const eintragVon = (k) => arten.map((art) => liste.eintrag(k.id, art)).find(Boolean) ?? null;
+  const merkmale = liste
+    ? (k) => {
+      const e = eintragVon(k);
+      return e ? { ursache: e.ursache, plaene: plaeneDesEintrags(e), alt: !Array.isArray(e.plaene) } : { ursache: null };
+    }
+    : (k) => ({ ursache: pruefungAus(k.body), plaene: plaeneAus(k.body), alt: !k.neu });
+  const passend = (genau) => (k) => {
+    const m = merkmale(k);
+    return genau ? gehoertZurGruppe(g, m.ursache, m.plaene, false) : gehoertZurGruppe(g, m.ursache, m.plaene, m.alt);
+  };
+  const reihenfolge = [...karten.filter(passend(true)), ...karten.filter((k) => !passend(true)(k) && passend(false)(k))];
+  for (const k of reihenfolge) {
     const spalte = k.status ?? (imReview().has(String(k.id)) ? "in_review" : "backlog");
     if (spalte !== "done") return { id: String(k.id), spalte, karte: k, geaendert: Boolean(liste) && herkunftDerKarte(k, eintragVon(k)) === "geaendert" };
   }
   return null;
+}
+
+// --- Die Karte zu einem Wackler (Issue #3138, Plan #3123, E13, E14) ---
+
+/** Die Eintraege, die erst bei der Wiederholung gruen wurden: `gewackelt` an einem nicht roten Eintrag. */
+const wacklerVon = (laufen) => laufen.filter((e) => e?.gewackelt && typeof e.cmd === "string" && e.ergebnis !== "rot");
+
+/**
+ * Die Gruppen der Wackler: je Kommando und roter Testdatei des Erstlaufs eine (E14), ohne Testdatei
+ * eine mit dem Kommando allein; ohne Plan und Verursacher, denn am Stand ist nichts rot.
+ */
+function wacklerGruppen(eintraege) {
+  const gruppen = new Map();
+  for (const e of eintraege) {
+    const dateien = testdateienDes(e.gewackelt, "");
+    for (const datei of dateien.length > 0 ? dateien : [null]) {
+      const ursache = ursacheVon(e.cmd, datei);
+      if (!gruppen.has(ursache)) {
+        gruppen.set(ursache, {
+          ursache, cmd: e.cmd, plaene: [], plan: null, jePlan: false, wackler: true, beschreibung: null,
+          funde: [], pakete: [], protokolle: [], hinweise: [],
+        });
+      }
+      const g = gruppen.get(ursache);
+      if (e.gewackelt.protokoll && !g.protokolle.includes(e.gewackelt.protokoll)) g.protokolle.push(e.gewackelt.protokoll);
+    }
+  }
+  return [...gruppen.values()];
+}
+
+/** Der Titel der Karte zu einem Wackler: Kommando und Testdatei, gekuerzt. */
+const wacklerTitel = (g) => kartentitelKuerzen(t("wacklerTitel", { was: g.ursache }));
+
+/** Die Zeilen zur Ausgabe des ersten Laufs, je Ablage eine. */
+const erstlaufZeilen = (g) => g.protokolle.map((pfad) => t("wacklerErstlauf", { pfad }));
+
+/**
+ * Der Body der Karte zu einem Wackler in den vier Abschnitten (Kriterium 9 des Fachplans #3091):
+ * Die Ursache wird an jeder Stelle der Tests behoben, der Abschlussbericht nennt Suche und Fund.
+ */
+function wacklerBody(g, sprache) {
+  const h = (sache) => `## ${ueberschriftName(sache, sprache)}`;
+  const einzelheiten = [
+    t("wacklerKontext", { cmd: g.cmd }),
+    "",
+    `${markerName("reparatur", sprache)} ${g.ursache}`,
+    ...erstlaufZeilen(g),
+  ].join("\n");
+  return [
+    meldungBauen({ kopf: h("kontext"), was: t("poWacklerWas"), handlungen: [t("poWartetHandlung")], einzelheiten, ziel: "board" }),
+    "",
+    h("aufgabe"),
+    t("wacklerAufgabe", { ursache: g.ursache }),
+    "",
+    h("akzeptanzkriterium"),
+    `- ${t("wacklerAkzeptanzUeberall")}`,
+    `- ${t("wacklerAkzeptanzBericht")}`,
+    "",
+    h("abhaengigkeiten"),
+    t("keine"),
+    "",
+  ].join("\n");
+}
+
+/** Der Kommentar an die offene Karte derselben Ursache, wenn der Wackler erneut auftritt. */
+function wacklerKommentar(g, zurueck) {
+  return [
+    t("wacklerKommentarKopf"),
+    "",
+    t("wacklerKommentarEinleitung", { cmd: g.cmd }),
+    ...(zurueck ? ["", t("kommentarZurueck")] : []),
+    ...(g.protokolle.length > 0 ? ["", ...erstlaufZeilen(g)] : []),
+  ].join("\n");
 }
 
 /** Die Handgriffe der Funde an der Umgebung, je Pruefung und Handgriff einmal. */
@@ -330,43 +671,73 @@ export async function spalteInReview(board, karten) {
   return () => ids;
 }
 
+/** Der Eintrag einer Karte im Ergebnis: Nummer, Pruefung, Ursache, Plaene und der Plan bei genau einem. */
+const kurzVon = (id, g) => ({ id, cmd: g.cmd, ursache: g.ursache, plan: g.plan, plaene: g.plaene });
+
 /**
  * Eine schon vorhandene Karte der Gruppe: Eine fremd geaenderte haelt an (Issue #2321), eine offene
  * bekommt den neuen Fund, eine aus In review dazu den Zug nach Backlog. `true`, wenn damit erledigt.
  */
 async function vorhandeneBehandeln(board, vorhanden, g, ergebnis) {
   if (vorhanden.geaendert) {
-    await geaenderteKarteAnhalten(board, vorhanden.karte, g.cmd);
-    ergebnis.angehalten.push({ id: vorhanden.id, cmd: g.cmd, plan: g.plan });
+    await geaenderteKarteAnhalten(board, vorhanden.karte, g.ursache);
+    ergebnis.angehalten.push(kurzVon(vorhanden.id, g));
     return true;
   }
   if (!OFFEN.has(vorhanden.spalte) && vorhanden.spalte !== "in_review") return false;
   const zurueck = vorhanden.spalte === "in_review";
-  await board("issue", "comment", vorhanden.id, "--text", kommentarText(g, zurueck));
-  ergebnis.kommentiert.push({ id: vorhanden.id, cmd: g.cmd, plan: g.plan });
+  await board("issue", "comment", vorhanden.id, "--text", g.wackler ? wacklerKommentar(g, zurueck) : kommentarText(g, zurueck));
+  ergebnis.kommentiert.push(kurzVon(vorhanden.id, g));
   if (zurueck) {
     await board("issue", "move", vorhanden.id, "backlog");
-    ergebnis.zurueck.push({ id: vorhanden.id, cmd: g.cmd, plan: g.plan });
+    ergebnis.zurueck.push(kurzVon(vorhanden.id, g));
   }
   return true;
 }
 
 /**
+ * Legt die Karte einer Gruppe am Board an: eine Reparaturkarte samt ihren Faellen, bei einem Wackler
+ * die Karte der Art `wackler` (Issue #3138). Mit `liste` kommt sie mit dem Hash ihres Bodys vom Board
+ * unter ihrer Art hinein. Rueckgabe `{ id, titel, body }`.
+ */
+async function karteAnlegen(board, g, { sprache, selbst, modell, liste }) {
+  const titel = g.wackler ? wacklerTitel(g) : titelVon(g);
+  if (!g.wackler) g.faelle = await faelleDerGruppe(board, g);
+  const body = g.wackler ? wacklerBody(g, sprache) : kartenBody(g, sprache, selbst);
+  // E4: Ein Vorfahr nur bei genau einem Plan; mehrere stehen allein im Body.
+  const zusatz = [...(g.plaene.length === 1 ? ["--derived-from", g.plaene[0]] : []), "--author-model", modell];
+  const id = String((await board("issue", "create", "--title", titel, "--body", body, "--art", "task", ...zusatz)).id);
+  if (liste) liste.eintragen({ karte: id, art: g.wackler ? "wackler" : "reparatur", ursache: g.ursache, plaene: g.plaene, hash: bodyHash((await board("issue", "get", id))?.body) });
+  return { id, titel, body };
+}
+
+/**
  * Legt aus der Zusammenfassung `summe` die Reparaturkarten an oder kommentiert die vorhandenen.
- * Rueckgabe `{ angelegt, kommentiert, zurueck, angehalten, handgriffe }`; `angelegt` je Karte
- * `{ id, titel, cmd, plan }`, `kommentiert`, `zurueck` und `angehalten` je Karte `{ id, cmd, plan }`,
+ * Rueckgabe `{ angelegt, kommentiert, zurueck, angehalten, handgriffe, wackler }`; `angelegt` je Karte
+ * `{ id, titel, cmd, ursache, plan, plaene }`, `kommentiert`, `zurueck` und `angehalten` je Karte
+ * `{ id, cmd, ursache, plan, plaene }` (`plan` nur bei genau einem Plan, sonst `null`),
  * `handgriffe` je Fund an der Umgebung `{ cmd, handgriff }`. Ein Fehler des Boards wirft. `selbst`
  * sagt, ob das Kit die neuen Karten ohne GO umsetzt, wie nach einer Vorbereitung; das sagt der Teil
  * fuer den PO. `liste` (`{ eintrag, eintragen }`, Issue #2321) setzt der Runner: Dann zaehlen nur
- * Karten aus der Liste, und jede neue kommt mit dem Hash ihres Bodys vom Board hinein.
+ * Karten aus der Liste, und jede neue kommt mit dem Hash ihres Bodys vom Board hinein. `jePlan`
+ * gruppiert je Pruefung und Plan (A10, die Integrationslaeufe); ohne Angabe gilt es fuer eine
+ * Zusammenfassung von `checks.mjs run --integration` (Feld `integration`). `wackler` traegt dieselben
+ * Listen fuer die Karten zu Eintraegen, die erst bei der Wiederholung gruen wurden (Issue #3138); das
+ * Feld fehlt ohne einen solchen Eintrag.
  */
-export async function reparaturKarten(summe, { board = boardAufruf(process.cwd()), env = process.env, autor = null, sprache = prozessSprache(), selbst = false, liste = null } = {}) {
+export async function reparaturKarten(summe, { board = boardAufruf(process.cwd()), env = process.env, autor = null, sprache = prozessSprache(), selbst = false, liste = null, jePlan = null } = {}) {
   const laufen = Array.isArray(summe?.laufen) ? summe.laufen : [];
   const verursacher = Array.isArray(summe?.verursacher) ? summe.verursacher : [];
   const rot = laufen.filter((e) => e?.ergebnis === "rot" && typeof e.cmd === "string");
-  const ergebnis = { angelegt: [], kommentiert: [], zurueck: [], ...(liste ? { angehalten: [] } : {}), handgriffe: handgriffeVon(rot) };
+  const wackler = wacklerVon(laufen);
+  // Die Karten der Wackler stehen getrennt (Issue #3138): Der Runner setzt `angelegt` und
+  // `kommentiert` als Reparaturen um, eine Karte zu einem Wackler wartet auf das GO des Menschen.
+  const ergebnis = {
+    angelegt: [], kommentiert: [], zurueck: [], ...(liste ? { angehalten: [] } : {}), handgriffe: handgriffeVon(rot),
+    ...(wackler.length > 0 ? { wackler: { angelegt: [], kommentiert: [], zurueck: [], ...(liste ? { angehalten: [] } : {}) } } : {}),
+  };
   const projekt = rot.filter((e) => e.art !== "umgebung");
-  if (projekt.length === 0) return ergebnis;
+  if (projekt.length === 0 && wackler.length === 0) return ergebnis;
 
   const plaene = new Map();
   const planVon = async (id) => {
@@ -381,22 +752,21 @@ export async function reparaturKarten(summe, { board = boardAufruf(process.cwd()
     }
     return plaene.get(id);
   };
-  const gruppen = await gruppenBilden(projekt, verursacher, planVon);
+  const gruppen = [
+    ...await gruppenBilden(projekt, verursacher, planVon, { jePlan: jePlan ?? Boolean(summe?.integration) }),
+    ...wacklerGruppen(wackler),
+  ];
   const karten = (await board("issue", "list")) ?? [];
   const imReview = await spalteInReview(board, karten);
   const modell = autorModell(env, autor);
 
   for (const g of gruppen) {
+    const ziel = g.wackler ? ergebnis.wackler : ergebnis;
     const vorhanden = vorhandeneKarte(karten, g, imReview, liste);
-    if (vorhanden && await vorhandeneBehandeln(board, vorhanden, g, ergebnis)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Kommentar vor dem Zug, Board-Schreibzugriffe in fester Reihenfolge
-    const titel = titelVon(g);
-    const body = kartenBody(g, sprache, selbst);
-    const zusatz = [...(g.plan ? ["--derived-from", g.plan] : []), "--author-model", modell];
-    const neu = await board("issue", "create", "--title", titel, "--body", body, "--art", "task", ...zusatz);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die naechste Gruppe prueft die eben angelegte Karte als vorhanden
-    const id = String(neu.id);
-    if (liste) liste.eintragen({ karte: id, art: "reparatur", ursache: g.cmd, plan: g.plan, hash: bodyHash((await board("issue", "get", id))?.body) });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: gehasht wird der Stand am Board, gleich nach dem Anlegen
-    karten.push({ id, body, status: "backlog" });
-    ergebnis.angelegt.push({ id, titel, cmd: g.cmd, plan: g.plan });
+    if (vorhanden && await vorhandeneBehandeln(board, vorhanden, g, ziel)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Kommentar vor dem Zug, Board-Schreibzugriffe in fester Reihenfolge
+    const { titel, ...neu } = await karteAnlegen(board, g, { sprache, selbst, modell, liste });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die naechste Gruppe prueft die eben angelegte Karte als vorhanden
+    karten.push({ ...neu, status: "backlog", neu: true });
+    ziel.angelegt.push({ titel, ...kurzVon(neu.id, g) });
   }
   return ergebnis;
 }

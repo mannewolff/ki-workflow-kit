@@ -12,7 +12,7 @@ Whatever is not marked as Pro belongs to Community.
 **Pro.** **Remote operation** means: the kit runs at the provider, not at the customer. It is set with `hosting.mode: "provider"` in the config of the project; without this setting nothing in this chapter applies, and every other rule stays as it is. The work of the AI — clarifying an idea, grooming, review, planning, implementation, check per card and publishing — runs on a machine of the provider ("data centre") that cannot be reached from outside. The customer has only the control centre in the browser and the app. **The board is the only connection:** the data centre polls the control centre with the token of the project and writes back there; app and control centre read and write only cards, labels and comments. Every dialog that otherwise runs in a session on the human's machine is, in remote operation, a dialog via comments on the card (rule `R-board-dialog`), and the customer gives every approval by a button on the board (rule `R-remote-approval`). The path of an idea, the answers to questions and the approvals to implement and to publish are given by the human only, here as well.
 
 ## Dialog via the board
-<!-- de: a9806795b655 -->
+<!-- de: 0387ed5e7bc9 -->
 
 <!-- rule: R-board-dialog -->
 
@@ -34,7 +34,7 @@ Whatever is not marked as Pro belongs to Community.
 
 <!-- rule: R-board-dialog-mode -->
 
-**Pro.** **Board dialog mode.** `/triage`, `/groom` and `/resolve-halt` know, besides the conversation in a session, a second mode, recognisable by `KIT_DIALOG=board`. Part 1 writes the list of points, posts the question as a comment and ends — the session does not wait for the answer. Part 2 reads the comment `## Answer`, writes answers, lane and note, and takes the chosen path as after the yes in the conversation; `/resolve-halt` writes the customer's decision via `app decide`. Only with `KIT_DIALOG=board` does the rejection reason "unattended" drop away for these commands; without the variable it stays. A session waiting for an answer could not be told apart from a failure by the runner; in board dialog none waits.
+**Pro.** **Board dialog mode.** `/triage`, `/groom` and `/resolve-halt` know, besides the conversation in a session, a second mode, recognisable by `KIT_DIALOG=board`. Part 1 writes the list of points, posts the question as a comment and ends — the session does not wait for the answer. Part 2 reads the comment `## Answer`, writes answers, lane and note, and takes the chosen path as after the yes in the conversation; `/resolve-halt` writes the customer's decision via `app decide`. In board dialog `app decide` and `app continue` write to the board themselves, under the kit's login; there is no app here to write for them. Only with `KIT_DIALOG=board` does the rejection reason "unattended" drop away for these commands; without the variable it stays. A session waiting for an answer could not be told apart from a failure by the runner; in board dialog none waits.
 
 ## Pacer in remote operation
 <!-- de: 4f036c33a870 -->

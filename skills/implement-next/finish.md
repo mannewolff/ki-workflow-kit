@@ -43,12 +43,63 @@ Laufs, interaktiv sonst der Mensch. Im Block
 `ausgelassen: <Kommando> → keine Datei des Pakets`; der Block geht weiter wortgetreu in
 den Bericht.
 
+**Festgeschriebene Stellen der Karte** (Regel `R-pinned-behavior`). Mit Kartennummer
+liest der Abschluss die Zeilen `Festgeschrieben: <Pfad> — <ändern|läuft mit> — <was>`
+aus dem `## Kontext` der Karte: zuerst aus `.claude/berichte/<id>.festgeschrieben.json`,
+die `issue brief <id>` in Schritt 0 geschrieben hat, sonst von der Karte am Board. Die
+Session übergibt dafür nichts und liest die Zeilen schon beim Implementieren: Eine Stelle
+mit `ändern` passt sie an, eine mit `läuft mit` darf sie unverändert lassen. Jeder genannte
+Test läuft beim Abschluss mit, auch einer, der sonst wartet oder zu einer späteren Stufe
+gehört; für Texte und Verweise laufen die Tests mit, die sie laden oder nennen. Im Block
+`Fuer den Abschlussbericht:` steht das als `Festgeschrieben, mitgelaufen: <pfad>`. Rot ist
+der Abschluss mit `Festgeschrieben, unverändert: <pfad>` (eine Datei mit `ändern` ist
+unverändert — die Session passt sie an und faehrt denselben Aufruf erneut),
+`Festgeschrieben, kein Prüfkommando: <pfad>` (der Test gehört zu keinem Prüfkommando) oder
+`Festgeschrieben: nicht gelesen: <grund>` (weder Datei noch Karte lesbar). Die Zeilen gehen
+wortgetreu in den Bericht wie der übrige Block. `--finish` ohne Kartennummer liest keine
+Zeilen.
+
 Ein roter Lauf verhindert den Commit, wie bisher jeder rote Pflichtcheck.
 
 Eine Hinweis-Pruefung haelt dagegen nie an: Sie endet gruen und schreibt ihre Funde als
 `hinweis: <Datei und Grund>` in den Block `Fuer den Abschlussbericht:`. Die
 `hinweis:`-Zeilen gehen wortgetreu in den Berichtsteil Tests und Checks mit und halten die Fertigmeldung nicht an —
 kein Fix im selben Paket, keine Rueckfrage, kein Halt (Issue #1156).
+
+**Nach einem Wackler: die Karte zum Test** (Regel `R-repair-test-cause`). Steht im Block
+`Fuer den Abschlussbericht:` eine Zeile `Gewackelt: <Kommando> → erst rot, dann gruen` aus
+diesem Lauf — nicht die Form `(früherer Lauf vom …)` —, ruft die Sitzung danach als eigenen
+Aufruf allein in der Zeile
+
+```bash
+node .claude/kit/board.mjs issue repair --summary .claude/checks-summary.json
+```
+
+auf. Das legt je Kommando und roter Testdatei des Erstlaufs eine Karte der Art `wackler` im
+Backlog an, ohne `kit:repair` — das GO gibt der Mensch —, oder kommentiert die offene Karte
+derselben Ursache. Die Ausgabe nennt sie unter `wackler`; jede steht im Bericht unter
+`### Hinweise`. Ein Fehlschlag steht dort ebenso und hält den Abschluss nicht an: Der Lauf ist
+grün, und das Paket geht wie gewohnt nach In review.
+
+**Reparatur am Test: die Ursache überall beheben** (Regel `R-repair-test-cause`). Trägt die
+Karte im `## Kontext` eine Zeile `Reparatur:` und liegt ihre Ursache im Test statt im
+Gebauten — die Karte ist von der Art `wackler` (Titel `Wackler:`), oder die Behebung ändert
+nur Dateien unter `test/` —, sucht die Sitzung dieselbe Ursache in allen Tests, nicht nur in
+der roten Datei, und behebt jede Fundstelle. Der Abschlussbericht trägt dann den
+Unterabschnitt `### Ursache im Test`:
+
+```
+### Ursache im Test
+Gesucht nach: <Suchmuster, etwa `Date.now(` unter test/>
+Gefunden:
+- `<Datei>` — <was behoben wurde>
+```
+
+Je Fundstelle eine Zeile unter `Gefunden:`, die rote eingeschlossen; ohne weitere Fundstelle
+steht dort die rote allein. Fehlt der Abschnitt, weist `issue report` den Bericht ab und
+nennt, was fehlt; die Karte bleibt, wo sie ist. Belegt wird die Suche, ob wirklich jede
+Stelle behoben ist, bleibt Urteil der Sitzung und des Reviews. Für eine Reparatur am
+Gebauten ändert sich nichts.
 
 Das Kommando nennt in seiner Ausgabe die **gelaufenen und die ausgelassenen**
 Pruefungen, jeweils mit Grund. Beides gehoert in den Abschlussbericht (Schritt 6):
@@ -80,7 +131,7 @@ Refs #N
 Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"
 ```
 
-Nur explizit veränderte Dateien stagen — kein `git add -A` oder `git add .`. Nennt der Bericht `Format-Fix: … → ausgefuehrt`, gehören alle vom Fix geänderten Dateien (`git status`) in denselben Commit und in den Abschlussbericht.
+Nur explizit veränderte Dateien stagen — kein `git add -A` oder `git add .`. Nennt der Bericht `Format-Fix: … → ausgefuehrt`, gehören alle vom Fix geänderten Dateien (`git status`) in denselben Commit und in den Abschlussbericht. Nennt er `Richtiggestellt: <Prüfung> — <Dateien>`, hat das Kit eine Prüfung mit `fixCommand` beim Abschluss selbst richtiggestellt (Issue #3136): Die Zeile steht wortgetreu im Abschlussbericht, und die genannten Dateien gehen in denselben Commit.
 
 **Kein `Closes`/`Fixes`/`Resolves #N` im Commit.** Diese Keywords schließen das Issue automatisch, sobald der Commit auf den Default-Branch gelangt (`push`/Merge), und die Board-Automation zieht geschlossene Issues sofort nach *Done* — noch bevor der Mensch testen konnte. `Refs #N` verlinkt das Issue, ohne es zu schließen. Das Schließen (→ Done) macht ausschließlich der Mensch nach seinem Test.
 
@@ -100,6 +151,8 @@ node .claude/kit/board.mjs issue report <id> --author-model "<Modell der Sitzung
 ```
 
 **Maskierung:** Ein `'` im Bericht wird als `'\''` geschrieben — das ist die einzige Regel, alles andere steht im Bericht, wie es ist.
+
+**Den Prüfblock setzt das Kit ein** (Issue #3401). Unter `### Tests und Checks` steht die Zeile `[[checks]]` allein; `issue report` ersetzt sie durch den Block `Fuer den Abschlussbericht:` des letzten `checks.mjs run --finish <kartennummer>`, den der Lauf unter `.claude/berichte/<id>.checks.md` abgelegt hat, und räumt die Datei nach der Ablage. Die Sitzung schreibt den Block nicht ab; sie liest ihn weiter in der Ausgabe von `checks.mjs run`, etwa wegen einer Zeile `Gewackelt:`, `Richtiggestellt:` oder `Format-Fix:`. Fehlt die Datei, weist `issue report` ab und nennt den Aufruf `checks.mjs run --finish <id>`; die Karte bleibt. Ohne die Zeile gilt der Bericht, wie er ist.
 
 **Über 6.000 Zeichen** geht der Bericht in nummerierten Stücken, jedes ein **eigener** Werkzeugaufruf, weil die Grenze je Aufruf gilt. Ein Stück berührt das Board nicht, und eine Wiederholung überschreibt es:
 
@@ -135,23 +188,39 @@ Format des Abschlussberichts:
 - `DateiTest.java` — was getestet wird
 
 ### Tests und Checks
-<die Zeilen aus dem Block `Fuer den Abschlussbericht:` der Ausgabe von `checks.mjs run`, wortgetreu, nicht umformuliert oder gekuerzt:>
+[[checks]]
+- Szenario „<Titel>“ → Test <Testname>   (je Szenario, das das Paket aus dem Fachplan uebernommen hat; schreibt die Sitzung selbst)
+<fuer `[[checks]]` setzt `issue report` den Block `Fuer den Abschlussbericht:` des letzten `checks.mjs run --finish <kartennummer>` wortgetreu ein; er traegt diese Zeilen, die Sitzung schreibt sie nicht ab:>
 - Wartezeit: <s> s, zusammen <s> s in <n> Laeufen fuer Karte #<n>   (ohne Kartennummer: Wartezeit: <s> s)
-- Teillauf: nur die zuletzt roten Pruefungen   (nur nach einem roten Teillauf)
+- Laeufe: <v> voll (<s> s), <t> teilweise (<s> s), <k> vorab; vorab gelaufen: <Kommandos>; behalten: <m>   (mit Kartennummer, direkt unter der Wartezeit)
+- Teillauf: nur die zuletzt roten Pruefungen   (nur nach einem roten Teillauf ohne `--finish`)
+- Teillauf: <n> gelaufen, <m> behalten   (nach einer Korrektur mit `--finish`)
 - gelaufen: <Kommando> → <Ergebnis>, <Dauer> — <Grund>
+- behalten: <Kommando> → gruen aus Lauf <Zeitpunkt>, <Dauer> — <Grund>   (je Pruefung, die ihr gruenes Ergebnis ohne erneuten Lauf behalten hat)
 - hinweis: <Datei und Grund>   (je Fund einer Hinweis-Pruefung, direkt unter ihrer Zeile)
 - ausgelassen: <Kommando> → <Grund>
 - teilweise: <Kommando> → <n> von <m> Tests   (ein Testkommando, das beim Abschluss nur die Tests des Pakets gefahren hat)
 - ausgelassen: <Kommando> → wartet auf den Integrationslauf
 - ausgelassen: <Kommando> → keine Datei des Pakets
+- Festgeschrieben, mitgelaufen: <pfad>   (je Zeile `Festgeschrieben:` der Karte; rot: `Festgeschrieben, unverändert:`, `Festgeschrieben, kein Prüfkommando:`, `Festgeschrieben: nicht gelesen:`)
 - bei `leeresPaket`: keine Pruefung, weil nichts veraendert wurde
-- Szenario „<Titel>“ → Test <Testname>   (je Szenario, das das Paket aus dem Fachplan uebernommen hat)
 
 ### Hinweise
 - <verbleibende Risiken, offene Punkte, manuelle Folgeschritte>
+Vermeidbare Nacharbeit: ja|nein — <Satz>   (nur bei einer Reparaturkarte, am Zeilenanfang ohne Listenstrich)
 
 ### Entscheidungen
 - E1: <Frage>. Gewählt: … Verworfen: … Grund: … Rückbau: …
 ```
 
 `### Entscheidungen` entfaellt, wenn es nichts zu entscheiden gab; sonst traegt der Block die Eintraege im Format aus Regel `R-decision-format`.
+
+**Reparaturkarte: vermeidbare Nacharbeit.** Trägt die Karte im
+`## Kontext` eine Zeile `Reparatur: <cmd>` oder `Ursache: <cmd>`, steht im Bericht die
+Zeile `Vermeidbare Nacharbeit: ja|nein — <Satz>` am Zeilenanfang unter `### Hinweise`. `ja` heißt: Die rote
+Stelle schrieb ein Verhalten fest, das ein Plan bewusst geändert hat — sie hätte in
+`### Festgeschriebenes Verhalten` des Plans stehen oder von einem Paket erledigt werden
+können; die Zeile `Fall:` der Karte sagt, welcher Fall vorliegt. `nein` heißt: ein Fehler,
+den kein Plan absehen konnte. Der Satz begründet das Urteil; es gehört der Session, die
+repariert. Der Kommentar `## Kartenprüfung` und der Laufbericht zählen die Karten mit `ja`.
+Eine Karte ohne diese Zeilen trägt keine solche Zeile.

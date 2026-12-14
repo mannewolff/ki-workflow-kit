@@ -31,7 +31,7 @@ Binding process for AI-assisted software development in this project. Based on t
 ---
 
 ## Task without a skill → chapter
-<!-- de: 160e8bab24a0 -->
+<!-- de: 8f224c733a39 -->
 
 <!-- rule: R-chapter-by-task -->
 
@@ -41,6 +41,7 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 |------|---------|------|
 | Implement and complete a work package, start check commands or read their result, write the completion report | `implementation` | 2, 3 |
 | Create an issue or document or read its form, title prefixes | `documents` | 2, 3 |
+| Work out a requirement, plan, packages, `[Task]` or idea: read project outline and architecture document | `big-picture` | 2, 3 |
 | Publish or deliver: mandatory checks and their stages, strictness, worktree of steps 7 and 8 | `release` | 2 |
 | Start an unattended run or read its state: modes, chain, timeout abort, stuck check, run state | `runner` | 2 |
 | Goal of a chain, preparation of the publication, check per card, check run | `run-goals` | 2 |
@@ -51,15 +52,15 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 ---
 
 ## The three stop points (never automated)
-<!-- de: 1883c1b20912 -->
+<!-- de: 590c14a2e151 -->
 
 <!-- rule: R-stop-go -->
 
-1. **GO (step 4):** move the issue to Ready. Claude waits. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. A second exception applies in Pro projects: a repair card with the label `kit:repair` that the repair loop created from a red result of the check per card is moved to Ready by the runner itself and implemented without a GO, even when nobody has started a run; it fixes only a finding of that check, every other card of the same plan stays blocked, and after a green re-check it stands in In review (loop: "Unattended operation (optional)", paragraph on the check per card). The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on (`goal:implementation`, `goal:push-prepared`); both only take effect together with `kit:night`. The next push (step 7) takes the decisions of the run along. In remote operation the customer gives the GO by a button on the board (chapter `remote-operation`, rule `R-remote-approval`).
+1. **GO (step 4):** move the issue to Ready. Claude waits. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. A second exception applies in Pro projects: a repair card with the label `kit:repair` that the repair loop created from a red result of the check per card is moved to Ready by the runner itself and implemented without a GO, even when nobody has started a run; it fixes only a finding of that check, every other card of the same plan stays blocked, and after a green re-check it stands in In review (loop: "Unattended operation (optional)", paragraph on the check per card). A third applies in Pro in the publish run: it fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`). The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on (`goal:implementation`, `goal:push-prepared`); both only take effect together with `kit:night`. The next push (step 7) takes the decisions of the run along. In remote operation the customer gives the GO by a button on the board (chapter `remote-operation`, rule `R-remote-approval`).
 
 <!-- rule: R-stop-push -->
 
-2. **Push (step 7):** trigger phrase `push main`. Claude does not push autonomously. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase. **Pro.** The typed phrase `push main unattended` releases the state that is checked green at the end of the publish run, including its repairs; this is no fourth stop point (chapter `publish-run`).
+2. **Push (step 7):** trigger phrase `push main`. Claude does not push autonomously. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase. **Pro.** The typed phrase `push main unattended` releases the state that is checked green at the end of the publish run, including repairs, on the pacer computer together with the confirmation on the board (chapter `publish-confirmation`); no fourth stop point (chapter `publish-run`).
 
 <!-- rule: R-stop-merge -->
 
@@ -126,7 +127,7 @@ Only a question from this class halts, and every halt carries exactly one questi
 ---
 
 ## Messages to the PO
-<!-- de: bf1cacd72348 -->
+<!-- de: b8f792ac2acd -->
 
 <!-- rule: R-po-messages -->
 
@@ -155,7 +156,7 @@ Recommendation: <number of the option and reason>
 
 <!-- rule: R-halt-without-recommendation -->
 
-If the session cannot recommend anything, the line `No recommendation: <one sentence on why there is none>` stands in place of `Recommendation:`; a recommendation is not forced. The technical reasoning — what was measured, which limit, which place — stands separately below the separator line `### Details for support`. A session does not write the halt by hand but with `node .claude/kit/board.mjs issue stop-question <id> --file <json>`: the command checks form and wording and writes the comment.
+If the session cannot recommend anything, the line `No recommendation: <one sentence on why there is none>` stands in place of `Recommendation:`. The technical reasoning — what was measured, which limit, which place — stands separately below the separator line `### Details for support`. A session does not write the halt by hand but with `node .claude/kit/board.mjs issue stop-question <id> --file <json>`: the command checks form and wording and writes the comment.
 
 <!-- rule: R-follow-up-sentence -->
 
@@ -172,7 +173,7 @@ If the session cannot recommend anything, the line `No recommendation: <one sent
 ---
 
 ## Messages from the human
-<!-- de: 7b409c827a02 -->
+<!-- de: 71fe083460c4 -->
 
 <!-- rule: R-message-definition -->
 
@@ -188,7 +189,7 @@ Message taken over, unverified — <scope>. Consequence: <one sentence; "No chan
 
 <!-- rule: R-message-reach -->
 
-The scope is either "applies until you give the all-clear" (a temporary state) or "applies to this conversation" (a fact). The system makes the distinction; the human marks nothing. Because the assumption stands in the answer, a misclassification is visible at once and can be corrected in three words.
+The scope is either "applies until you give the all-clear" (a temporary state) or "applies to this conversation" (a fact). The system makes the distinction; the human marks nothing. Thus a misclassification is visible at once and can be corrected in three words.
 
 <!-- rule: R-message-consequence -->
 
@@ -216,16 +217,16 @@ The scope is either "applies until you give the all-clear" (a temporary state) o
 
 <!-- rule: R-message-recognition -->
 
-A message is recognised by its content; whoever wants to be unambiguous writes "Message:" in front. That is explicitly not a mandatory marker.
+A message is recognised by its content; whoever wants to be unambiguous writes "Message:" in front; that is not mandatory.
 
 ---
 
 ## Three lanes
-<!-- de: ec420a46534c -->
+<!-- de: b5ff8f135c3b -->
 
 <!-- rule: R-lane-1 -->
 
-**Lane 1 — Small change** (direct; no plan/issue/GO): exactly one file / one asset / one config; no Flyway migration; no new/changed endpoint; no data model; ≤ 1 module; no security-relevant logic → implement directly, one commit, no push without trigger. **This commit, too, requires a green `node .claude/kit/checks.mjs run` on the state to be committed** — the commit gate is mechanical and knows no lane. The same applies to every commit by hand. What the gate does not achieve — `--no-verify` and the fresh clone without an installer run — stands under "Git workflow (strictly binding)".
+**Lane 1 — Small change** (direct; no plan/issue/GO): exactly one file / one asset / one config; no Flyway migration; no new/changed endpoint; no data model; ≤ 1 module; no security-relevant logic → implement directly, one commit, no push without trigger. **This commit, too, also one by hand, requires a green `node .claude/kit/checks.mjs run` on the state to be committed** — the commit gate is mechanical and knows no lane. What the gate does not achieve (`--no-verify`, fresh clone) is stated in rule `R-commit-gate-limits`.
 
 <!-- rule: R-lane-2 -->
 
@@ -245,11 +246,11 @@ A message is recognised by its content; whoever wants to be unambiguous writes "
 
 <!-- rule: R-lane-scope-not-decisive -->
 
-Scope alone therefore no longer decides: a change to twelve files without weighing is lane 3, an architecture change to a single file with several defensible cuts is lane 2.
+Scope alone does not decide: a change to twelve files without weighing is lane 3, an architecture change to a single file with several defensible cuts is lane 2.
 
 <!-- rule: R-lane-meta-rule -->
 
-**Meta rule:** before starting every new task, name the lane out loud ("This is lane 1/2/3, I …"); when in doubt lane 2 — that also covers the unclear need for weighing.
+**Meta rule:** before starting every new task, name the lane out loud ("This is lane 1/2/3, I …"); when in doubt lane 2.
 
 ---
 
@@ -346,9 +347,9 @@ A file in the repo would make the working tree unclean, and on that the runner s
 Four rules that apply independently of the review stage and carry the frame of the process — meant is the review stage (`reviewStages`), not the stage of a mandatory check (`stage`) and not the stage of the chain. They quote sentences from the core and its chapters, the places name their identifiers; a proposal that overrides one of them is no change of detail but a change of the design — and with that a question of the stop class.
 
 ### W1 — The three stop points stay human `[Urteil]`
-<!-- de: e53ede71f1ac -->
+<!-- de: ac2a07041422 -->
 
-GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. `push main unattended` only releases the green final state of the publish run, with the addition `merge production` also the start of `/merge-production`; the human merges the pull request. `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`, rule `R-publish-run`.
+GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. The publish run fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`). `push main unattended` only releases the green final state of the publish run, with the addition `merge production` also the start of `/merge-production`; the human merges the pull request. `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`, rule `R-publish-run`, rule `R-publish-run-findings`.
 
 ### W2 — The Git workflow is strictly binding `[Urteil]`
 <!-- de: 605461e5c6ae -->

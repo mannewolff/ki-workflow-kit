@@ -24,7 +24,8 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, appendFileSync } from "node:fs";
+import { existsSync, readFileSync, appendFileSync, statSync, openSync, fstatSync, readSync, closeSync, constants as fsKonstanten } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { nodeBinaer } from "./node-pfad.mjs";
 import { pathToFileURL } from "node:url";
@@ -1347,6 +1348,12 @@ export function paketWahl({ body, einstellung, erlaubteModelle, laufModell }) {
 /**
  * `night.stufen` und `night.stufenRegel`, frisch von Platte (Issue #711, Plan #707, E19).
  *
+ * Von welcher Platte, sagt der Aufrufer (Issue #2988, Plan #2669, E5): Der Lauf gibt
+ * `laufConfigQuelle()` mit, im Kit-Repo also die gemeinsame Datei des Kit-Stands — eine geaenderte
+ * Stufe wirkt dort ab dem naechsten Lauf, wie jede andere gemeinsame Einstellung. Ohne Kit-Stand ist es
+ * die Datei der Hauptkopie, und das frische Lesen bleibt. `lokalVon` nennt das Verzeichnis der
+ * persoenlichen Dateien, die Hauptkopie.
+ *
  * Nur diese beiden Felder: Alles andere bleibt beim Stand des Laufbeginns, weil ein Lauf,
  * der mittendrin sein Label, seine Checks oder seinen Tracker wechselt, nicht mehr
  * derselbe Lauf waere. Die Stufen dagegen sollen wirken, sobald sie jemand aendert — sonst
@@ -1356,11 +1363,11 @@ export function paketWahl({ body, einstellung, erlaubteModelle, laufModell }) {
  * `grund` sagt es. Reine Funktion ueber Pfad und Startstand, damit dieser Fall ohne einen
  * kaputten Lauf pruefbar ist.
  */
-export function frischeStufenFelder(configPfad, stand) {
+export function frischeStufenFelder(configPfad, stand, { lokalVon = null } = {}) {
   const vomStart = (grund) => ({ stufen: stand?.night?.stufen, stufenRegel: stand?.night?.stufenRegel, grund });
   if (!configPfad) return vomStart(null);
   try {
-    const frisch = ladeConfigMitOverrides(configPfad);
+    const frisch = ladeConfigMitOverrides(configPfad, { lokalVon });
     return { stufen: frisch?.night?.stufen, stufenRegel: frisch?.night?.stufenRegel, grund: null };
   } catch (err) {
     return vomStart(t("einstellungNichtFrisch", { fehler: err.message }));
@@ -1405,17 +1412,89 @@ export const SESSION_ABHAENGIGKEITEN = Object.freeze({
   fingerabdruck: arbeitskopieFingerabdruck,
 });
 
+// Bis zu dieser Groesse geht der Inhalt einer Datei in den Fingerabdruck ein, darueber Groesse und
+// Zeitstempel: Ein grosses, nicht ignoriertes Erzeugnis soll nicht jede Minute ganz gelesen werden.
+const FINGERABDRUCK_INHALT_BYTES = 8 * 1024 * 1024;
+
+// Oeffnet ohne zu warten (Issue #2975): Eine Named Pipe ohne Schreiber blockiert so das Oeffnen
+// nicht, und ein Geraet wird nicht zum steuernden Terminal. Ohne die Konstanten (Windows) bleibt 0.
+const OEFFNEN_OHNE_WARTEN = fsKonstanten.O_RDONLY | (fsKonstanten.O_NONBLOCK ?? 0) | (fsKonstanten.O_NOCTTY ?? 0);
+const LESE_HAPPEN_BYTES = 64 * 1024;
+
 /**
- * Der Fingerabdruck des Stands einer Arbeitskopie (Issue #2886, Plan #2858, E5): `HEAD` und
- * `git status --porcelain`. Aendert er sich, arbeitet die Sitzung, auch ohne ein Wort auszugeben.
- * Scheitert git, ist der Abdruck leer — er aendert sich dann nie, und allein die Ausgabe zaehlt.
+ * Der Abdruck einer offenen Datei (Issue #2950): ihr Inhalt als SHA-256, bei grossen Dateien Groesse
+ * und Zeitstempel in Nanosekunden; eine geloeschte oder unlesbare Datei ergibt `-`.
+ *
+ * Der Pfad gehoert der ueberwachten Sitzung und kann zwischen zwei Zugriffen ein anderes Objekt
+ * treffen (Issue #2975): Eine zunaechst regulaere Datei, gegen eine Named Pipe getauscht, liesse ein
+ * zweites Oeffnen am Pfad haengen und mit ihm die Ereignisschleife samt den Weckern der
+ * Haengeueberwachung. Deshalb wird der Pfad genau einmal geoeffnet, ohne zu warten; Art und Groesse
+ * kommen aus demselben Dateideskriptor, und gelesen wird darueber, hoechstens bis zur Grenze. Die
+ * Pruefung am Pfad davor erspart nur das Oeffnen einer schon erkennbaren Pipe oder eines Geraets.
+ */
+function dateiAbdruck(pfad) {
+  let fd = null;
+  try {
+    const vorab = statSync(pfad, { bigint: true });
+    if (!vorab.isFile()) return `art ${vorab.mode}`;
+    fd = openSync(pfad, OEFFNEN_OHNE_WARTEN);
+    const st = fstatSync(fd, { bigint: true });
+    if (!st.isFile()) return `art ${st.mode}`;
+    const gross = () => `gross ${st.size} ${st.mtimeNs} ${st.ctimeNs}`;
+    if (st.size > BigInt(FINGERABDRUCK_INHALT_BYTES)) return gross();
+    const hash = createHash("sha256");
+    const puffer = Buffer.alloc(LESE_HAPPEN_BYTES);
+    let gelesen = 0;
+    for (;;) {
+      const n = readSync(fd, puffer, 0, puffer.length, null);
+      if (n === 0) break;
+      gelesen += n;
+      if (gelesen > FINGERABDRUCK_INHALT_BYTES) return gross();
+      hash.update(puffer.subarray(0, n));
+    }
+    return hash.digest("hex");
+  } catch {
+    return "-";
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* schon zu */ }
+    }
+  }
+}
+
+/**
+ * Die Pfade aus `git status --porcelain -z`: je Eintrag `XY pfad`, bei Umbenennung und Kopie folgt
+ * der alte Pfad als eigener Eintrag — er wird uebersprungen, der neue zaehlt.
+ */
+function statusPfade(statusZ) {
+  const teile = statusZ.split("\0");
+  const pfade = [];
+  for (let i = 0; i < teile.length; i += 1) {
+    const eintrag = teile[i];
+    if (eintrag.length < 4) continue;
+    pfade.push(eintrag.slice(3));
+    if (/[RC]/.test(eintrag.slice(0, 2))) i += 1;
+  }
+  return pfade;
+}
+
+/**
+ * Der Fingerabdruck des Stands einer Arbeitskopie (Issue #2886, Plan #2858, E5): `HEAD`,
+ * `git status --porcelain` und je offener Datei ihr Inhalt (Issue #2950). Die Statuszeile allein
+ * bleibt gleich, wenn eine Sitzung eine schon geaenderte Datei weiter bearbeitet; erst der Inhalt
+ * zeigt diesen Fortschritt. Neue Dateien zaehlen einzeln, auch in einem neuen Ordner. Aendert sich
+ * der Abdruck, arbeitet die Sitzung, auch ohne ein Wort auszugeben. Scheitert git, ist der Abdruck
+ * leer — er aendert sich dann nie, und allein die Ausgabe zaehlt.
  */
 export function arbeitskopieFingerabdruck(cwd) {
   const git = (args) => {
-    const res = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: 30_000 });
+    const res = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
     return res.error || res.status !== 0 ? "" : res.stdout;
   };
-  return `${git(["rev-parse", "HEAD"])}\n${git(["status", "--porcelain"])}`;
+  const status = git(["status", "--porcelain", "-z", "--untracked-files=all"]);
+  const wurzel = status ? git(["rev-parse", "--show-toplevel"]).trim() : "";
+  const inhalte = wurzel ? statusPfade(status).map((p) => `${p} ${dateiAbdruck(join(wurzel, p))}`).join("\n") : "";
+  return `${git(["rev-parse", "HEAD"])}\n${status}\n${inhalte}`;
 }
 
 // Die Vorgabe von `checkLimits.silenceMin` (Plan #2858, E5), dieselbe wie in kit/checks.mjs.
@@ -1426,9 +1505,12 @@ const FINGERABDRUCK_TAKT_MS = 60_000;
 /**
  * Die Stille, nach der eine Sitzung als haengend gilt (Issue #2886, Plan #2858, E5):
  * `checkLimits.silenceMin` in Minuten, Bruchteile erlaubt; ohne gueltige Zahl die Vorgabe.
+ * Gelesen wird die normalisierte Einstellung, wie der Runner sie in `ZUSTAND.config` haelt:
+ * `normalisiereConfig` macht aus `checkLimits.silenceMin` den Namen `pruefGrenzen.stilleMin`
+ * (Issue #2949).
  */
 export function sitzungsStilleMs(config) {
-  const min = Number(config?.checkLimits?.silenceMin);
+  const min = Number(config?.pruefGrenzen?.stilleMin);
   return (Number.isFinite(min) && min > 0 ? min : STILLE_VORGABE_MIN) * 60_000;
 }
 
@@ -2589,7 +2671,17 @@ export function verifyChecksForSalvage(_cfg, karte, abh = {}) {
   }
   const formatFixCmd = formatFixAusNachweis();
   if (formatFixCmd !== null) log(t("formatFixGruen"));
-  return { ok: true, output: lauf.output, formatFixCmd, rotesKommando: null };
+  // Das Richtigstellen (Issue #3136) laeuft wie das Nachformatieren allein in `checks.mjs run`.
+  return { ok: true, output: lauf.output, formatFixCmd, richtiggestellt: richtiggestelltAusNachweis(), rotesKommando: null };
+}
+
+/** Die Zusammenfassung des letzten `checks.mjs run` in diesem Verzeichnis oder `null`. */
+function nachweisLesen() {
+  try {
+    return JSON.parse(readFileSync(zusammenfassungPfad(process.cwd()), "utf-8"));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -2597,12 +2689,18 @@ export function verifyChecksForSalvage(_cfg, karte, abh = {}) {
  * hat (Issue #1672) — aus dem Feld `formatFix` der Zusammenfassung, sonst `null`.
  */
 function formatFixAusNachweis() {
-  try {
-    const { formatFix } = JSON.parse(readFileSync(zusammenfassungPfad(process.cwd()), "utf-8"));
-    return formatFix?.gereicht === true && typeof formatFix.cmd === "string" ? formatFix.cmd : null;
-  } catch {
-    return null;
-  }
+  const formatFix = nachweisLesen()?.formatFix;
+  return formatFix?.gereicht === true && typeof formatFix.cmd === "string" ? formatFix.cmd : null;
+}
+
+/**
+ * Die Pruefungen, die `checks.mjs run` beim Abschluss richtiggestellt hat (Issue #3136, Plan
+ * #3123, E9) — die Eintraege von `richtiggestellt` mit `gereicht`, sonst eine leere Liste.
+ */
+function richtiggestelltAusNachweis() {
+  const liste = nachweisLesen()?.richtiggestellt;
+  if (!Array.isArray(liste)) return [];
+  return liste.filter((r) => r?.gereicht === true && typeof r.cmd === "string" && Array.isArray(r.dateien));
 }
 
 // Baut den Prompt der Salvage-Session. Kernpunkt: die Checks sind bereits extern
@@ -2615,7 +2713,7 @@ function formatFixAusNachweis() {
 // Karte danach in In review, waehrend Arbeit im Baum lag. Das Board meldete Erfolg,
 // der Lauf meldete Fehlschlag, und auf main lag ein roter Stand. Wer nicht committen
 // kann, soll die Karte gar nicht erst bewegen.
-export function salvagePrompt(issueId, checksOutput, formatFixCmd) {
+export function salvagePrompt(issueId, checksOutput, formatFixCmd, richtiggestellt = []) {
   const tail = (checksOutput || "").trim().split("\n").slice(-15).join("\n");
   return [
     `Die Pflicht-Checks (buildChecks) dieses Projekts wurden soeben EXTERN ausgefuehrt und sind GRUEN.`,
@@ -2651,6 +2749,14 @@ export function salvagePrompt(issueId, checksOutput, formatFixCmd) {
       `WICHTIG: Die Checks waren zunaechst rot; danach lief automatisch das Format-Kommando`,
       `"${formatFixCmd}" und erst dann wurden sie gruen. Die dadurch entstandenen`,
       `Formatierungsaenderungen gehoeren MIT in denselben Commit und in den Abschlussbericht.`,
+    ] : []),
+    // Dasselbe fuer das Richtigstellen (Issue #3136, Plan #3123, E9): Die Dateien, die ein
+    // `fixCommand` richtiggestellt hat, gehen in den Commit der Karte wie beim Format-Fix.
+    ...(richtiggestellt.length > 0 ? [
+      ``,
+      `WICHTIG: Beim Abschluss hat das Kit Pruefungen selbst richtiggestellt. Die so geaenderten`,
+      `Dateien gehoeren MIT in denselben Commit, und diese Zeilen stehen wortgetreu im Abschlussbericht:`,
+      ...richtiggestellt.map((r) => `Richtiggestellt: ${r.cmd} — ${r.dateien.length > 0 ? r.dateien.join(", ") : "keine Datei geaendert"}`),
     ] : []),
     ``,
     // Woher die Zeilen stammen, steht dabei (Issue #919): Im Vorfall vom 2026-09-24
@@ -3225,7 +3331,9 @@ async function runVorflugSession(args, prompt, abh = {}) {
 }
 
 /**
- * Faehrt den Vorflug und liefert `{ sessionStartbar, grund, reviewers, tracker }`.
+ * Faehrt den Vorflug und liefert `{ sessionStartbar, grund, reviewers, tracker }`, bei fehlendem
+ * claude zusaetzlich `klasse: "umgebung"` (Issue #2973), ebenso bei einem nicht startbaren (`EACCES`,
+ * Issue #2997).
  *
  * Der Fehlerpfad der Session selbst ist ein eigener Befund und kein stiller Ausfall: Kann
  * der Runner die Vorflug-Session gar nicht erzeugen oder endet sie ohne auswertbaren Block,
@@ -3238,15 +3346,21 @@ export async function reviewerVorflug(args, reviewers, trackerId, abh = {}) {
   const kommandos = reviewers.filter((r) => r.kind === "command");
   const { res, timeoutMs } = await runVorflugSession(args, vorflugPrompt(kommandos, trackerId), abh);
 
-  const gescheitert = (grund) => ({
+  // `klasse` traegt die Fehlerklasse des Abbruchs (Issue #2973): Ein fehlendes claude liegt an der
+  // Umgebung des Rechners, nicht an einer Karte; der Taktgeber liest sie aus dem Ergebnisstand.
+  const gescheitert = (grund, klasse = undefined) => ({
     sessionStartbar: false,
     grund,
+    ...(klasse ? { klasse } : {}),
     reviewers: reviewers.map((r) => ({ name: r.name, kind: r.kind, umgebung: UMGEBUNG_SESSION, verfuegbar: false, grund })),
     tracker: { erreichbar: false, umgebung: UMGEBUNG_SESSION, geprueft: null, grund },
   });
 
   if (res.error?.code === "ETIMEDOUT") return gescheitert(t("vorflugZeitlimit", { ms: timeoutMs }));
-  if (res.error?.code === "ENOENT") return gescheitert(t("claudeFehlt"));
+  if (res.error?.code === "ENOENT") return gescheitert(t("claudeFehlt"), "umgebung");
+  // Ein claude ohne Ausfuehrungsrecht oder ein Verzeichnis dieses Namens (Issue #2997) liegt ebenso
+  // am Rechner, nicht an einer Karte.
+  if (res.error?.code === "EACCES") return gescheitert(res.error.message, "umgebung");
   if (res.error) return gescheitert(res.error.message);
 
   // Im Strom steht der Befund im Text des result-Ereignisses; ohne Strom (Test-Fakes, eine

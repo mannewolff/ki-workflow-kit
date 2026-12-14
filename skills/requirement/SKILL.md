@@ -7,10 +7,10 @@ user-invocable: true
 
 # Fachplan
 
-Kapitel interaktiv: documents, reviews
-Kapitel unbeaufsichtigt: documents, reviews
+Kapitel interaktiv: documents, reviews, big-picture
+Kapitel unbeaufsichtigt: documents, reviews, big-picture
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews, big-picture`.
 
 Werkzeug neben dem Prozess, vor Schritt 2 (`/techplan`): Eine rohe Anforderung (diktiert, aus einer Mail, aus dem Chat) wird in ein **fachliches Issue** überführt — die Diskussionsgrundlage für den Product Owner. Fachliche Issues beschreiben das Was und Warum, nie das Wie. Sie werden gegroomt, nie implementiert. Die PO-Schleife ist **opt-in**: Wer keinen PO hat, überspringt diesen Skill und ruft direkt `/techplan` auf.
 
@@ -26,7 +26,7 @@ Zwei Karten sind ein zulässiger Eingang, und die Nummer kommt als Argument: `/r
 
 ## Ablauf
 ### 1. Anforderung fachlich verdichten
-Extrahiere aus der Anforderung die fachliche Substanz. Frage nach, wenn Ziel oder Nutzen unklar sind — aber kläre nur Fachliches, keine Technik.
+Extrahiere aus der Anforderung die fachliche Substanz. Frage nach, wenn Ziel oder Nutzen unklar sind — aber kläre nur Fachliches, keine Technik. **Gesamtbild.** Vor dem ersten Vorschlag ruft die Sitzung `node .claude/kit/board.mjs overview`, liest die vorhandenen Dokumente und verfährt nach Regel `R-big-picture`; der Block steht als Unterabschnitt `### Gesamtbild` am Ende von `## Ziel`.
 
 ### 2. Genau ein fachliches Issue anlegen
 Titel: `<Titel>` ohne Präfix — `--art requirement` an `issue check-form` und `issue create` stellt das Präfix `[Requirement]` voran; an ihm erkennen alle anderen Skills und der Runner fachliche Issues. Body im Story-Format mit fünf Abschnitten; außer `history` ist `false`, steht dazu `## Vorgeschichte` zwischen `## Nicht-Ziele` und `## Offene Fragen an den PO`, gesucht und geschrieben nach Regel `R-history`:

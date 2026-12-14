@@ -25,6 +25,23 @@ Was nicht als Pro gekennzeichnet ist, gehört zu Community.
 
 **Ohne `--finish` faehrt jeder Lauf den heutigen Umfang** — ein Prueflauf von Hand, das Commit-Gate, die Nachpruefung des Runners; wer die Achse nicht setzt, merkt von ihr ebenso nichts. Haelt der Lauf vor dem Veroeffentlichen an, nennt er von sich aus die Karten, deren Aenderung die rote Pruefung beruehrt; die Reparatur ist eine **neue Karte** — die genannte Karte wandert nicht aus „In review" zurueck.
 
+<!-- rule: R-completion-keeps-green -->
+
+**Nach einer Korrektur behaelt der Abschluss gruene Ergebnisse.** Mit `--finish` laufen nach einer Korrektur die Pruefungen erneut, die rot waren oder nicht gestartet sind, und die, deren Bereich sich seit ihrem letzten gruenen Ergebnis geaendert hat; jede andere behaelt ihr gruenes Ergebnis. Eine Pruefung mit `always` oder ohne Bereich laeuft nach jeder Korrektur erneut. Alles laeuft, wenn die Korrektur selbst eine Datei ohne Muster beruehrt, der Anker nicht aufloesbar ist oder die Importe nicht erhebbar sind; die Regel ist nicht abschaltbar. Der Aufruf nach einer Korrektur ist ein einziger Durchgang, danach folgt kein voller Lauf; `--fresh` behaelt nichts und faehrt alles. Der Nachweis nennt je Pruefung den Lauf, aus dem ihr Ergebnis stammt; ein Rot wird nie behalten. `Wartezeit` zaehlt jeden Aufruf, auch Uebernahmen; `Laeufe` zaehlt nur Aufrufe, die Pruefungen gefahren haben. Ohne `--finish` faehrt ein Lauf nach Rot weiter zuerst die zuletzt roten Pruefungen und dann alles.
+
+
+<!-- rule: R-completion-self-fix -->
+
+**Der Abschluss stellt richtig, was ein Werkzeug richtigstellen kann.** Traegt ein Eintrag von `buildChecks` ein `fixCommand` und ist seine Pruefung beim Abschluss einer Karte rot, laeuft das Kommando einmal, der gepruefte Stand wird neu aufgenommen wie nach dem Format-Fix (`formatFixCommand`), und die Pruefung laeuft erneut. Wird sie gruen, steht im Block `Fuer den Abschlussbericht:` die Zeile `Richtiggestellt: <Pruefung> — <Dateien>`, und die geaenderten Dateien gehoeren in den Commit der Karte; bleibt sie rot, bleibt der Abschluss rot. Im Build-Dienst laeuft ein `fixCommand` nie, dort steht der Stand fest. Einen veralteten Stempel der englischen Fassung setzt das Kit nie selbst.
+
+<!-- rule: R-completion-environment -->
+
+**Der Abschluss gleicht die Hauptversion von Node ab, wo das eingeschaltet ist.** Ist `nodeVersionMatch` eingeschaltet und weicht die Hauptversion von Node auf diesem Rechner von der einer Pruefmaschine ab, wird der Abschluss einer Karte nicht gruen: Er nennt beide Versionen und die Handlung, Node auf die Hauptversion der Pruefmaschine zu bringen. Ist die Version einer Pruefmaschine nicht zu ermitteln, nennt der Abschluss das und wird deshalb nicht rot. Ausgeschaltet (Vorgabe) aendert sich nichts. Den Lauf des Runners beendet dieselbe Abweichung vor der ersten Karte (Regel `R-halt-groups`, Gruppe 6).
+
+<!-- rule: R-repair-test-cause -->
+
+**Ein Test, der erst bei der Wiederholung gruen wird, bekommt eine Karte, und eine Reparatur am Test belegt ihre Suche.** Wird ein Test erst bei der Wiederholung auf unveraendertem Stand gruen, entsteht ueber `issue repair` eine Karte der Art `wackler` im Backlog; das GO gibt der Mensch, und ein spaeteres gruenes Ergebnis legt sie nicht beiseite. Eine Reparaturkarte dieser Art oder eine, deren Commit nur Dateien unter `test/` aendert, behebt die Ursache an jeder Stelle der Tests, nicht nur an der roten, und ist erst fertig, wenn ihr Abschlussbericht den Unterabschnitt `### Ursache im Test` mit den Zeilen `Gesucht nach:` und `Gefunden:` traegt; `issue report` weist den Bericht sonst ab.
+
 ---
 
 ## Abschlussbericht-Format
@@ -36,7 +53,7 @@ Was nicht als Pro gekennzeichnet ist, gehört zu Community.
 - `Datei` — kurze Beschreibung der Wirkung
 
 ### Tests und Checks
-- <Zeilen aus dem Block `Fuer den Abschlussbericht:` von `checks.mjs run`, wortgetreu: zuerst `Wartezeit: <s> s, zusammen <s> s in <n> Laeufen fuer Karte #<n>` (ohne Kartennummer `Wartezeit: <s> s`), nach einem roten Teillauf `Teillauf: nur die zuletzt roten Pruefungen`, dann `gelaufen: <Kommando> → <Ergebnis>, <Dauer> — <Grund>`, nach einer gewackelten Pruefung direkt darunter `Gewackelt: <Kommando> → erst rot, dann gruen`, bzw. `ausgelassen: <Kommando> → <Grund>`, darunter `ausgelassen: <Kommando> → wartet auf den Integrationslauf` und `ausgelassen: <Kommando> → keine Datei des Pakets`, nach einem Testkommando, das beim Abschluss nur die Tests des Pakets gefahren hat, `teilweise: <Kommando> → <n> von <m> Tests`; danach je Szenario, das das Paket aus dem Fachplan uebernommen hat, `- Szenario „<Titel>“ → Test <Testname>`>
+- <Zeilen aus dem Block `Fuer den Abschlussbericht:` von `checks.mjs run`, wortgetreu: zuerst `Wartezeit: <s> s, zusammen <s> s in <n> Laeufen fuer Karte #<n>` (ohne Kartennummer `Wartezeit: <s> s`), mit Kartennummer darunter `Laeufe: <v> voll (<s> s), <t> teilweise (<s> s), <k> vorab; vorab gelaufen: <Kommandos>; behalten: <m>`, nach einem roten Teillauf ohne `--finish` `Teillauf: nur die zuletzt roten Pruefungen`, nach einer Korrektur mit `--finish` `Teillauf: <n> gelaufen, <m> behalten`, dann `gelaufen: <Kommando> → <Ergebnis>, <Dauer> — <Grund>`, je behaltener Pruefung `behalten: <Kommando> → gruen aus Lauf <Zeitpunkt>, <Dauer> — <Grund>`, nach einer gewackelten Pruefung direkt darunter `Gewackelt: <Kommando> → erst rot, dann gruen`, bzw. `ausgelassen: <Kommando> → <Grund>`, darunter `ausgelassen: <Kommando> → wartet auf den Integrationslauf` und `ausgelassen: <Kommando> → keine Datei des Pakets`, nach einem Testkommando, das beim Abschluss nur die Tests des Pakets gefahren hat, `teilweise: <Kommando> → <n> von <m> Tests`; danach je Szenario, das das Paket aus dem Fachplan uebernommen hat, `- Szenario „<Titel>“ → Test <Testname>`>
 
 ### Hinweise
 - <Restrisiken, offene Punkte, manuelle Folgeschritte>

@@ -5,8 +5,8 @@
 **Pro.** Gilt, wenn Schritt 1 im Feld `"pushPruefung"` ein Objekt mit `"ort": "buildDienst"`
 meldet, ohne das Argument `full` und außerhalb des Notfallwegs (Plan #2145, E12; Kriterium 3 der
 fachlichen Quelle #2142). Die Prüfung je Karte hat jeden fertigen Stand schon im Build-Dienst
-geprüft, samt Sicherheitsprüfung; `push main` prüft hier nichts mehr selbst und startet nichts, außer im Zweig für
-`grund: "ohne-karte"` unten — kein Worktree, kein Prüflauf, kein Commit. Es schiebt genau den Commit, den der Build-Dienst grün
+geprüft, samt Sicherheitsprüfung; `push main` prüft hier nichts mehr selbst und startet nichts,
+außer in den Zweigen für `grund: "volle-pruefung-steht-aus"` und `grund: "ohne-karte"` unten — kein Worktree, kein Prüflauf, kein Commit. Es schiebt genau den Commit, den der Build-Dienst grün
 geprüft hat, oder nennt, warum es das nicht kann. Die Schritte 1 und 2 oben laufen vorher, die
 Schritte 3 bis 9 entfallen; dieser Weg zählt seine eigenen, `Schritt k von 4`.
 
@@ -26,12 +26,23 @@ node .claude/kit/worktree.mjs publish-state
 
 Das Kommando holt `origin` selbst und meldet als JSON `ergebnis`, `commit`, `zweig` (der eigene
 Prüfzweig dieses Rechners), `karten`, `jobs`, `adresse`, `sicherheit`, `codeReview`, `kitStand`, `handgriff`,
-`ursache`, `grund`, `ungeprueftOhneKarte`, `naechsterSchritt` und `meldung`. Im Kit-Repo steht davor eine Zeile `Kit-Stand:` mit Commit und
+`ursache`, `grund`, `wartend`, `ungeprueftOhneKarte`, `herkunft`, `abdeckung`, `einrichtungsfehler`, `wiederholung`,
+`entscheidung`, `pruefstandZeilen`, `naechsterSchritt` und `meldung`. Im Kit-Repo steht davor eine Zeile `Kit-Stand:` mit Commit und
 Herkunft; der Skill gibt sie unverändert weiter, denn mit diesem Stand des Kits arbeitet der Lauf
 (Plan #2145, E16). Dann nennt er in einer Zeile das `ergebnis` mit den Karten aus `karten` und
 darunter die Zeile zum Code-Review: das `ergebnis` aus `codeReview` mit seinem `grund`, danach
 die Zusammenfassung `zeile` unverändert (Plan #2533, E9, E10). Ist `codeReview` `null`, entfällt
-sie; `vor-push` heißt, das Code-Review läuft erst in Schritt 2 (Plan #2837, E11). Gehandelt wird allein nach `ergebnis`:
+sie; `vor-push` heißt, das Code-Review läuft erst in Schritt 2 (Plan #2837, E11). Darunter folgen die
+Zeilen aus `pruefstandZeilen` unverändert, je Zeile eine (Plan #3056, E6 bis E9; Kriterien 4, 5, 6 und 9
+der fachlichen Quelle #2787): je Prüfung der Lauf der Herkunft (`Herkunft:`, ein behaltenes Ergebnis mit
+`(behalten)`), setzt sich die Testabdeckung aus mehreren Läufen zusammen, die Zahl der Läufe und ihre
+Prüfungen (`Testabdeckung zusammengesetzt aus …`), ein Fehler an der Einrichtung einer Prüfung
+(`Einrichtungsfehler:`, mit der Reparaturkarte, wenn das Kit ihn selbst korrigiert) und eine Wiederholung
+ohne Urteil (`Wiederholung:`); bei `laeuft` stattdessen, was neu läuft, was behält und die erwartete
+Dauer, die Gesamtdauer als `(unvollständig)` gekennzeichnet, wenn einer Prüfung die Dauer fehlt. Ist die
+Liste leer, entfällt der Block. Die Zeilen stehen bei den Angaben, nicht im Teil für den PO: Den
+Einrichtungsfehler sagt dort `meldung` in Alltagssprache, ohne Verweis an den Support (Regel `R-wording`).
+Gehandelt wird allein nach `ergebnis`:
 
 - **`gruen`** — der Build-Dienst hat `commit` grün geprüft, `commit` enthält jeden lokalen Commit
   und den Kopf jedes fremden Prüfzweigs und folgt als Fast-Forward auf `origin/<mainBranch>`.
@@ -39,7 +50,7 @@ sie; `vor-push` heißt, das Code-Review läuft erst in Schritt 2 (Plan #2837, E1
 - **`rot`** — der Skill nennt die roten Prüfungen aus `ursache`, je rotem Job den Namen aus
   `jobs` und die `adresse` (fehlt sie: „keine Adresse“).
 - **`laeuft`** — der Skill meldet, dass die Prüfung noch läuft, mit `ursache`, und gibt nichts
-  frei; er wartet nicht, außer im Zweig für `grund: "ohne-karte"` unten.
+  frei; er wartet nicht, außer in den Zweigen für `grund: "volle-pruefung-steht-aus"` und `grund: "ohne-karte"` unten.
 - **`nicht-geprueft`**, **`konflikt`** und **`unvollstaendig`** — der Skill nennt `ursache`, bei
   einem Fund an der Umgebung dazu `handgriff`.
 - **`nicht-lesbar`** — das Ergebnis der Prüfung ließ sich gerade nicht abrufen, weil `git fetch`
@@ -79,6 +90,25 @@ Teil für den PO, darunter die Einzelheiten für den Support mit `ursache`, den 
 `adresse` und `naechsterSchritt`; was die Punkte oben nennen, steht damit schon dort und wird nicht
 wiederholt (Plan #2238, A9).
 
+**Volle Prüfung steht aus (`grund: "volle-pruefung-steht-aus"`).** Trägt ein `nicht-geprueft` oder
+`unvollstaendig` diesen Grund, warten fertige Karten auf die volle Prüfung (Plan #3219, E6, E7;
+Kriterien 5 und 12 der fachlichen Quelle #3217). Das ist kein Fehler und keine Warnung: Der Skill
+nennt den Stand „noch nicht voll geprüft“ mit den Karten aus `wartend.karten` und startet die volle
+Prüfung ohne Rückfrage, in der Hauptkopie `node .claude/kit/night.mjs --card-check --again` als
+eigenen Aufruf allein in der Zeile, mit großzügigem Zeitrahmen. Dazu sagt er: „Die volle Prüfung
+läuft jetzt, voraussichtliche Dauer: <dauer>.“ `<dauer>` ist `wartend.dauer` aus `publish-state`,
+dieselbe Schätzung, die er bei `laeuft` zeigt; ohne Wert steht dort „Dauer noch unbekannt“. Danach
+fragt er `node .claude/kit/worktree.mjs publish-state` ab, je Abfrage ein eigener Aufruf allein in
+der Zeile, bis `ergebnis` nicht mehr `laeuft` ist; er endet nicht, solange die Prüfung läuft. Ist es
+dann `gruen`, geht es weiter wie bei `gruen` mit Schritt 2 und veröffentlicht. Bei `rot` nennt er die
+roten Prüfungen wie oben und endet mit `naechsterSchritt`; die Reparaturkarten legt die Prüfung je
+Karte wie heute an. Bei jedem anderen Ergebnis handelt er nach dessen Punkt oben und endet.
+`delivery end` läuft in diesem Zweig erst mit dem neuen Ergebnis; der Start zählt nicht als eigener
+Anlauf. Die Frist des Code-Reviews zählt dann ab dem grünen Urteil, nicht ab `code delivery begin`;
+ein zweiter Aufruf von `code delivery begin` entfällt. Im Fernbetrieb startet der Skill ebenso wie von Hand; die Freigabe am Board holt er danach bei
+`gruen` wie oben. Mit gesetztem `KIT_AGENT_MODEL` außerhalb des Fernbetriebs startet er nichts und
+endet wie heute; der Weg ohne Menschen ist der Veröffentlichungslauf (`push main unattended`).
+
 **Wartende Änderung ohne Karte (`grund: "ohne-karte"`).** Trägt ein `nicht-geprueft` oder
 `unvollstaendig` dazu `grund: "ohne-karte"`, ist jeder ungeprüfte Commit ohne Karte (Plan #2503,
 E12; Kriterium 3 der fachlichen Quelle #2473). Der Skill nennt je Commit aus `ungeprueftOhneKarte`
@@ -104,7 +134,7 @@ node .claude/kit/board.mjs code delivery end --base origin/<mainBranch> --commit
 ```
 
 Bei jedem anderen `ergebnis` als `gruen` endet der Lauf mit `naechsterSchritt` als letzter
-Zeile — ohne Push, ohne `attempt`, ohne eigene Prüfung und ohne Start, außer im Zweig für `grund: "ohne-karte"` oben. Ein solches `push main`
+Zeile — ohne Push, ohne `attempt`, ohne eigene Prüfung und ohne Start, außer in den Zweigen für `grund: "volle-pruefung-steht-aus"` und `grund: "ohne-karte"` oben. Ein solches `push main`
 zählt nicht als Anlauf (Kriterium 6 der fachlichen Quelle #2130). Eine erneute Prüfung desselben
 Stands löst der Mensch aus; `naechsterSchritt` nennt dann
 `node .claude/kit/night.mjs --card-check --again`, bei `nicht-lesbar` dagegen
@@ -130,8 +160,9 @@ Hauptkopie, als eigener Aufruf allein in der Zeile, `<commit>` ist der volle Wer
 node .claude/kit/worktree.mjs code-review-run --commit <commit>
 ```
 
-Seine Frist ist die Restzeit bis 10 Minuten nach `code delivery begin`, abzüglich einer Minute für
-den Push; das rechnet das Kommando. Zeile, Einträge, Halt bei `rot`, das Ende ohne Push ohne
+Seine Frist ist die Restzeit bis `checkLimits.codeReviewMin` (Vorgabe 30 Minuten) nach
+`code delivery begin`, nach einer hier gestarteten vollen Prüfung nach deren grünem Urteil für den
+Commit, abzüglich einer Minute für den Push; das rechnet das Kommando. Zeile, Einträge, Halt bei `rot`, das Ende ohne Push ohne
 Menschen und der Vermerk gelten wie in `code-review.md` (Plan #2858, E10): Kein `ja` bei `gemeldet`
 oder einem Ausfall des Code-Reviews; beides geht als Eintrag in die Sammelmeldung, und der Push
 geht weiter. Nur bei `rot`, einem Fund KRITISCH der Art Sicherheit oder ohne erkennbare Art, fragt
@@ -155,7 +186,8 @@ node .claude/kit/worktree.mjs push --commit <commit> --to main
 ```
 
 Der Push geht ohne Worktree, ohne Prüflauf und ohne Commit: Hinaus geht genau der Commit, den der
-Build-Dienst geprüft hat, bei erreichbarem Code-Host in höchstens 10 Minuten und im ersten Anlauf.
+Build-Dienst geprüft hat, bei erreichbarem Code-Host innerhalb der Frist `checkLimits.codeReviewMin`
+(Vorgabe 30 Minuten) und im ersten Anlauf.
 Den Schutz des Hauptzweigs prüft der Code-Host am Commit selbst (#1346). **Kein `--force`.** Wird
 der Push abgewiesen, ist `origin` seit `publish-state` weitergelaufen: Der Skill hält den Anlauf mit
 `--result aborted --reason "<Meldung>"` fest und endet; ein neues `push main` liest den Stand neu.

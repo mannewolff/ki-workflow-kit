@@ -107,7 +107,8 @@
  * bleibt `rot` und traegt `wiederholt: true`. Einen dritten Ergebniswert gibt es nicht:
  * Gate und Runner lesen allein `ergebnis !== "gruen"`. Die Stufe allein loest nichts aus —
  * der Job des Build-Dienstes faehrt `--stage push` ohne den Schalter und wiederholt nicht,
- * und jeder Lauf waehrend der Umsetzung laeuft wie bisher genau einmal.
+ * und jeder Lauf waehrend der Umsetzung laeuft wie bisher genau einmal. Eine Pruefung mit
+ * `retry: false` wird nie wiederholt (Issue #3399): Ihr Rot ist kein Wackler.
  *
  * Der HOTFIX (Issue #2051, Plan #2038, E1, E2) faehrt `run --stage push --hotfix`: Jede
  * Pruefung mit `deferOnHotfix: true` bleibt mit dem Grund „nach der Auslieferung" aus, das Feld
@@ -126,7 +127,7 @@
  * `nichtBeimAbschluss` noch `guete` traegt) am Schalter statt an jedem Aufruf.
  *
  * Aufruf im Projekt-Root:  node .claude/kit/checks.mjs plan [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--hotfix] [--part <i>/<n>] [--in <pfad>]
- *                          node .claude/kit/checks.mjs run  [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <pfad>] [--coverage-dir <pfad>] [--in <pfad>]
+ *                          node .claude/kit/checks.mjs run  [--since <ref>] [--stage <s>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <pfad>] [--coverage-dir <pfad>] [--baseline <pfad>] [--baseline-not-green] [--baseline-out <datei>] [--decide-only <datei>] [--decision <datei>] [--in <pfad>]
  *                          node .claude/kit/checks.mjs run  --only <cmd> [--since <ref>] [--fresh] [--retry] [--in <pfad>]
  *                          node .claude/kit/checks.mjs areas
  *
@@ -170,6 +171,11 @@ const strengeModul = await import(new URL("./board/strenge.mjs", import.meta.url
 // abgefangen wie der Normalisierer: Fehlt board/arbeitskopie.mjs, liest `settingsEnv` nur die Wurzel.
 const arbeitskopie = await import(new URL("./board/arbeitskopie.mjs", import.meta.url).href).catch(() => null);
 
+// Die Erkennung des Kinds aus dem Kit-Stand aus dem Board-Teil grundlagen (Issue #2988, Plan #2669, A8),
+// abgefangen wie der Normalisierer: Fehlt der Teil, liest checks.mjs die Datei seiner Wurzel.
+const boardGrundlagen = await import(new URL("./board/grundlagen.mjs", import.meta.url).href).catch(() => null);
+const DIESE_DATEI = fileURLToPath(import.meta.url);
+
 /** Der Text zu `schluessel` aus `TEXTE` in der Sprache des Prozesses; ohne Register deutsch. */
 function t(schluessel, werte = {}) {
   if (namen) return namen.text(TEXTE, schluessel, werte);
@@ -182,11 +188,16 @@ const spracheJetzt = () => (namen ? namen.prozessSprache() : "de");
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.4.0";
+const KIT_VERSION = "6.5.0";
 
 // Die Variablen, die der Runner seinen Sessions setzt (Issue #1282), aus dem Blatt-Modul
 // neben session.mjs. Fehlt der Nachbar, bleibt die Umgebung, wie sie ist.
 const { ohneLaufVariablen = (env) => ({ ...env }) } = await import("./night/laufvariablen.mjs").catch(() => ({}));
+
+// Die feste Liste der fehlenden Ausstattung (Issue #3132, Plan #3123, E8). Fehlt der Nachbar, erkennt
+// der Lauf keine Zeile `Fehlende Ausstattung:`, und jede rote Testdatei bleibt Ursache.
+// Ohne das Modul gilt jedes Programm als vorhanden: Dann wird keine Testdatei zur fehlenden Ausstattung (Issue #3188).
+const { ausstattungJeTestdatei = () => [], imPfad = () => true } = await import("./checks/ausstattung.mjs").catch(() => ({}));
 
 // --- Aufrufumgebung ----------------------------------------------------------
 
@@ -214,6 +225,14 @@ const aufStderr = (text) => (umgebung.stderr ? umgebung.stderr(text) : process.s
 // und innerhalb einer Session der letzte. Eine Session darf `run` mehrfach fahren
 // (rot, Fix, erneut), daraus entsteht bewusst keine Historie.
 const SUMMARY_DATEI = ".claude/checks-summary.json";
+
+// Die Grundlage je Karte (Issue #3040, Plan #3036, E5): die Zusammenfassung des letzten Laufs mit
+// `--finish`, neben der Zusammenfassung und hinter derselben Ignore-Regel. Fester Name ohne
+// Kartennummer — die Karte steht im Feld `karte`. Nur ein Lauf mit `--finish` schreibt sie; ein
+// Lauf mit `--area` oder ohne `--finish` laesst sie stehen, damit der naechste Abschluss gegen
+// den letzten Abschluss misst und nicht gegen einen Bereichslauf mitten in der Arbeit.
+// SYNC: kit/board/arbeitskopie.mjs nimmt die Datei im Rest-Guard des Runners aus.
+const GRUNDLAGE_DATEI = ".claude/checks-grundlage.json";
 
 // Das Ausfuehrungsprotokoll (Issue #785, Plan #782, E17) — die Zaehleinheit, die der
 // Zusammenfassung daneben fehlt.
@@ -273,6 +292,11 @@ const WARTEND_PRAEFIX = ".claude/vorhaben-wartend-";
  */
 export function zusammenfassungPfad(root = wurzel()) {
   return join(root, ...SUMMARY_DATEI.split("/"));
+}
+
+/** Der Pfad der Grundlage je Karte (Issue #3040): neben der Zusammenfassung. */
+export function grundlagePfad(root = wurzel()) {
+  return join(root, ...GRUNDLAGE_DATEI.split("/"));
 }
 
 /**
@@ -465,8 +489,11 @@ export const TEXTE = Object.freeze({
     unbekannterWertAbschluss: "Unbekannter Wert {wert} fuer nichtBeimAbschluss bei Pruefung '{cmd}'. Erwartet: {erwartet}.",
     unbekannterWertArt: "Unbekannter Wert {wert} fuer art bei Pruefung '{cmd}'. Erwartet: {erwartet}.",
     unbekannterWertVorab: "Unbekannter Wert {wert} fuer vorab bei Pruefung '{cmd}'. Erwartet: true, false.",
+    unbekannterWertRetry: "Unbekannter Wert {wert} fuer retry bei Pruefung '{cmd}'. Erwartet: true, false.",
     vorabUndGleichzeitig: "Die Pruefung '{cmd}' traegt vorab und gleichzeitig — sie laeuft entweder vor der gleichzeitigen Phase oder in ihr.",
     unbekannterWertDeferOnHotfix: "Unbekannter Wert {wert} fuer deferOnHotfix bei Pruefung '{cmd}'. Erwartet: true, false.",
+    unbekannterWertNurTexte: "Unbekannter Wert {wert} fuer textOnly bei Pruefung '{cmd}'. Erwartet: true, false.",
+    unbekannterWertFixCommand: "Unbekannter Wert {wert} fuer fixCommand bei Pruefung '{cmd}'. Erwartet: ein nicht leeres Kommando.",
     unbekannterWertGewicht: "Unbekannter Wert {wert} fuer weight bei Pruefung '{cmd}'. Erwartet: eine ganze Zahl ab 1.",
     teilUngueltig: "Ungueltiger Wert '{wert}' fuer --part. Erwartet: <i>/<n> aus ganzen Zahlen mit 1 <= i <= n, etwa 2/4.",
     keineBereiche: "keine",
@@ -489,6 +516,7 @@ export const TEXTE = Object.freeze({
     ohneMusterEine: "voller Umfang: {liste} trifft kein Muster",
     ohneMusterMehrere: "voller Umfang: {liste} treffen kein Muster",
     nurBlobs: "{dateien}: nur Blobs und Stempel",
+    gitignoreInstaller: "nur vom Installer geschriebene Zeilen",
     gitDiffGescheitert: "git diff gegen '{basis}' schlug fehl: {grund}",
     gitStatusGescheitert: "git status schlug fehl: {grund}",
     bereichEiner: "Bereich {namen}",
@@ -497,6 +525,59 @@ export const TEXTE = Object.freeze({
     nichtZugeordnet: "nicht zugeordnet",
     beruehrt: "{bereiche} beruehrt",
     unberuehrt: "{bereiche} unberuehrt{blobs}",
+    behaltenKeineGrundlage: "keine Grundlage eines Abschlusses",
+    behaltenAndereKarte: "Grundlage einer anderen Karte ({karte})",
+    behaltenAndereAuswahl: "Grundlage aus einer anderen Auswahl oder einem abgebrochenen Lauf",
+    behaltenAnkerUnbekannt: "Anker '{basis}' nicht aufloesbar",
+    behaltenKeinErgebnis: "kein Ergebnis in der Grundlage",
+    behaltenNichtGruen: "kein gruenes Ergebnis ({ergebnis})",
+    behaltenAndereZeile: "andere Befehlszeile als im Lauf des Ergebnisses",
+    behaltenStandUnbekannt: "Stand des Laufs {lauf} unbekannt",
+    behaltenUnveraendert: "Stand seit dem Lauf {lauf} unveraendert",
+    behaltenSeit: "{grund} seit dem Lauf {lauf}",
+    behaltenStart: "Abschluss nach einer Korrektur: {anzahl} Pruefung(en) behalten ihr gruenes Ergebnis, ein Durchgang ueber die uebrigen",
+    behaltenZeile: "behalten: {cmd} — {grund}",
+    grundlageOhneWert: "{schalter} ohne Pfad: Erwartet wird die Datei oder das Verzeichnis der Grundlage.",
+    grundlageNurPush: "--baseline, --baseline-out, --decide-only und --decision gelten nur fuer 'run' mit --stage push, nicht mit {stufe}: Die Grundlage traegt den Prueflauf vor dem Veroeffentlichen, die Stufe merge prueft jedes Mal den ganzen Stand.",
+    grundlageMitBereich: "--baseline, --baseline-out, --decide-only und --decision nicht mit --area: Die Grundlage gilt fuer den ganzen Prueflauf, nicht fuer einen Bereich.",
+    grundlageNurRun: "--baseline, --baseline-out, --decide-only und --decision gelten nur fuer 'run': 'plan' faehrt keine Pruefung.",
+    grundlageFehlt: "keine Grundlage unter {pfad}",
+    grundlageUnlesbar: "Grundlage {pfad} unlesbar ({grund})",
+    grundlageKeineForm: "keine Grundlage eines Prueflaufs",
+    grundlageUneinheitlich: "Grundlagen in {pfad} uneinheitlich ({feld})",
+    grundlageGanzGruen: "Grundlage ganz gruen: Fuer die naechste Karte laeuft der ganze Prueflauf",
+    grundlageAndereAuswahl: "Grundlage aus einer anderen Auswahl ({feld})",
+    grundlageHauptzweig: "Hauptzweig hat sich bewegt ({alt} -> {neu})",
+    grundlageUmgebung: "andere Laufzeitumgebung ({alt} -> {neu})",
+    grundlageGemeinsam: "gemeinsame Einstellung geaendert (noCheck, checkLimits, Strenge oder Mutationsmarke), betrifft alle Pruefungen",
+    grundlageFrisch: "--fresh: nichts wird behalten",
+    grundlageEintrag: "Eintrag in buildChecks geaendert",
+    grundlageBereichGeaendert: "Muster von {bereiche} in checkAreas geaendert",
+    grundlageAlles: "Grundlage: alles laeuft — {grund}",
+    grundlageStart: "Prueflauf nach einer Korrektur: {anzahl} Pruefung(en) behalten ihr gruenes Ergebnis aus der Grundlage, ein Durchgang ueber die uebrigen",
+    grundlageGeschrieben: "Grundlage geschrieben: {pfad}",
+    grundlageNichtGeschrieben: "Warnung: Grundlage nicht geschrieben ({pfad}: {grund}) — der naechste Prueflauf faehrt alles.",
+    entscheidungBehalten: "Behalten: {cmd} — Lauf {lauf}",
+    entscheidungBehaltenDatei: "Behalten: {cmd} — Lauf vom {zeitpunkt}, Commit {commit}",
+    grundlageHerkunftOhneCommit: "Herkunft ohne Zeitpunkt und Commit (Lauf {lauf})",
+    entscheidungNeu: "Läuft neu: {cmd} — {grund} — erwartet {dauer}",
+    entscheidungNeuOhneDauer: "Läuft neu: {cmd} — {grund} — Dauer noch unbekannt",
+    entscheidungWiederholung: "Wiederholung: {grund}",
+    entscheidungSumme: "Erwartete Dauer: {dauer}",
+    entscheidungSummeUnvollstaendig: "Erwartete Dauer: {dauer} (unvollständig)",
+    entscheidungVoll: "Voller Prüflauf verlangt (Nachricht des Commits)",
+    entscheidungGeschrieben: "Entscheidung geschrieben: {pfad}",
+    entscheidungNichtGeschrieben: "Entscheidung nicht geschrieben ({pfad}: {grund})",
+    entscheidungUebernommen: "Entscheidung übernommen: {pfad}",
+    entscheidungNichtUebernommen: "Entscheidung nicht übernommen: {grund} — alles läuft",
+    entscheidungFehlt: "keine Entscheidung unter {pfad}",
+    entscheidungUnlesbar: "Entscheidung {pfad} unlesbar ({grund})",
+    entscheidungAndererCommit: "Entscheidung gilt für Commit {alt}, geprüft wird {neu}",
+    entscheidungAndererStand: "Entscheidung gilt für einen anderen Stand der Dateien: {dateien}",
+    entscheidungAndereEinstellungen: "Entscheidung gilt für andere Einstellungen",
+    entscheidungOhneGrundlage: "--decide-only verlangt --baseline: Entschieden wird aus der Grundlage des vorigen Prüflaufs.",
+    nichtGruenOhneGrundlage: "--baseline-not-green verlangt --baseline: Es sagt, dass der Prüflauf dieser Grundlage insgesamt nicht grün war.",
+    entscheidungNurAllein: "--decide-only nicht mit --decision, --baseline-out oder --part: Es entscheidet einmal für den ganzen Prüflauf und fährt keine Prüfung.",
     grundGueteVeroeffentlichung: "Guetemessung: laeuft vor dem Veroeffentlichen immer",
     grundGueteAbschluss: "Abschlusslauf: Guetemessung braucht die vollstaendige Testmenge",
     grundStufeSpaeter: "Stufe {stufe}, gefahren wird {gefahren}",
@@ -522,7 +603,8 @@ export const TEXTE = Object.freeze({
     gitLsFilesGescheitert: "git ls-files schlug fehl: {grund}",
     bremseVersuche: "{versuche}{marke}; es laeuft keine Pruefung mehr (Exit 3).",
     zusammenfassung: "Zusammenfassung: {pfad}",
-    letzterVersuch: "Letzter erlaubter Versuch: {cmd} ist {versuche}-mal gleich gescheitert ({fehler}) — der naechste Aufruf faehrt nichts und endet mit Exit 3.",
+    grenzeErreicht: "Grenze erreicht: {cmd} ist {versuche}-mal gleich gescheitert ({fehler}) — der naechste Aufruf faehrt nichts und endet mit Exit 3.",
+    nochEinVersuch: "Noch ein Versuch: {cmd} ist {versuche}-mal gleich gescheitert ({fehler}) — scheitert der naechste Lauf auf geaendertem Stand genauso, faehrt danach kein Aufruf mehr.",
     festgefahrenHinweis: "Hinweis: festgefahren an {cmd} — {versuche}-mal gleich gescheitert ({fehler})",
     standUnlesbar: "Der Stand von '{pfad}' liess sich nicht lesen: {grund}",
     hashObjectGescheitert: "git hash-object schlug fehl: {grund}",
@@ -544,9 +626,20 @@ export const TEXTE = Object.freeze({
     berichtGelaufen: "gelaufen: {cmd} → {ergebnis}, {dauer}{zusatz} — {grund}",
     berichtAusgelassen: "ausgelassen: {cmd} → {grund}",
     berichtTeilweise: "teilweise: {cmd} → {n} von {m} Tests",
+    // Die festgeschriebenen Stellen der Karte beim Abschluss (Issue #2986, Plan #2669 A6, A16).
+    grundFestgeschrieben: "Festgeschrieben: {tests}",
+    festgeschriebenMitgelaufen: "Festgeschrieben, mitgelaufen: {pfad}",
+    festgeschriebenMitgelaufenUeber: "Festgeschrieben, mitgelaufen: {pfad} (über {tests})",
+    festgeschriebenMitgelaufenOhneTest: "Festgeschrieben, mitgelaufen: {pfad} (kein Test lädt oder nennt die Datei)",
+    festgeschriebenUnveraendert: "Festgeschrieben, unverändert: {pfad}",
+    festgeschriebenKeinKommando: "Festgeschrieben, kein Prüfkommando: {pfad}",
+    festgeschriebenNichtGelesen: "Festgeschrieben: nicht gelesen: {grund}",
+    festgeschriebenGrundAblage: "die Ablage {pfad} ist unlesbar ({fehler})",
+    festgeschriebenGrundBoard: "keine Ablage {pfad}, und die Karte #{karte} ist am Board nicht lesbar ({fehler})",
     berichtHinweis: "hinweis: {text}",
     keinePruefung: "keine Pruefung, weil nichts veraendert wurde",
     gewackelt: "Gewackelt: {cmd} → erst rot, dann gruen{erstlauf}",
+    gewackeltTestdateien: " — rote Testdateien: {dateien}",
     gewackeltFrueher: "Gewackelt: {cmd} → erst rot, dann gruen (früherer Lauf vom {zeitpunkt})",
     ausgabeErstlauf: " — Ausgabe des ersten Laufs: {pfad}",
     ausgabe: " — Ausgabe: {pfad}",
@@ -561,6 +654,11 @@ export const TEXTE = Object.freeze({
     ausgabeNichtAbgelegt: "Hinweis: Ausgabe nicht abgelegt ({pfad}): {grund}",
     wartezeit: "Wartezeit: {dauer}",
     wartezeitKarte: "{lauf}, zusammen {summe} in {laeufe} Laeufen fuer Karte #{karte}",
+    // Die Laeufe der Karte und die Zeilen nach einer Korrektur (Issue #3044, Plan #3036, E10, E13).
+    laeufeKarte: "Laeufe: {voll} voll ({vollDauer}), {teilweise} teilweise ({teilweiseDauer}), {vorab} vorab; vorab gelaufen: {kommandos}; behalten: {behalten}",
+    laeufeKeine: "keine",
+    teillaufBehalten: "Teillauf: {gelaufen} gelaufen, {behalten} behalten",
+    berichtBehalten: "behalten: {cmd} → gruen aus Lauf {lauf}, {dauer} — {grund}",
     zusammenfassungNichtGeschrieben: "Zusammenfassung konnte nicht geschrieben werden ({pfad}): {grund}",
     dauerTabelleNichtGeschrieben: "Warnung: --summary-file '{pfad}': Tabelle der Dauern nicht geschrieben: {grund}",
     dauerTabellePfadLeer: "leerer Pfad",
@@ -570,6 +668,12 @@ export const TEXTE = Object.freeze({
     dauerTabelleSumme: "Summe",
     abdeckungOhneWert: "--coverage-dir ohne Pfad: Erwartet wird das Verzeichnis fuer die lcov-Dateien.",
     abdeckungNurRun: "--coverage-dir gilt nur fuer 'run': 'plan' faehrt keine Pruefung und misst keine Abdeckung.",
+    messdatenOhneAblage: "keine Messdaten des vorigen Laufs (ohne --baseline)",
+    messdatenFehlt: "keine Messdatei im vorigen Lauf",
+    messdatenAndererLauf: "Messdatei aus Lauf {quelle}, nicht aus Lauf {lauf}",
+    messdatenUnverwertbar: "Messdatei des vorigen Laufs unverwertbar",
+    messdatenLeer: "Messdatei ohne Datensatz nach dem Entfernen geänderter Dateien",
+    messdatenNichtKopiert: "Messdatei nicht kopiert ({grund})",
     teillauf: "Teillauf: nur die zuletzt roten Pruefungen",
     teilLeer: "Teil {teil}: leer, keine Pruefung in diesem Teil",
     mutationInTeil: "Mutationstest: {cmd} → in Teil {teil}",
@@ -588,7 +692,10 @@ export const TEXTE = Object.freeze({
     commitOhneKarte: "Commit ohne Karte {shas}",
     verursacherZeile: "Verursacher ({cmd}): {text}",
     fundZeile: "Fund ({cmd}): {text}",
+    testdateienZeile: "Rote Testdateien ({cmd}): {text}",
     umgebungZeile: "Umgebung ({cmd}): {text}",
+    ausstattungZeile: "Fehlende Ausstattung ({cmd}): {testdatei} — {programm}",
+    handgriffAusstattung: "Auf der Pruefmaschine fehlt {programme}: installieren, dann erneut pruefen",
     keineWeitere: "keine weitere Pruefung",
     stufeZusaetzlich: "Stufe {stufe}: zusaetzlich zur Paketstufe laeuft {liste}",
     ausgelassenVorab: "ausgelassen: {cmd} — {grund}",
@@ -600,6 +707,12 @@ export const TEXTE = Object.freeze({
     formatFixAusgefuehrt: "Format-Fix: {cmd} → ausgefuehrt",
     formatFixNichtGereicht: "Format-Fix lief und hat nicht gereicht",
     formatFixArbeitsbaum: "Der Arbeitsbaum ist veraendert — die vom Format-Fix geaenderten Dateien (git status) gehoeren in den Commit",
+    richtigstellenStart: "Richtigstellen: {cmd} rot — {fix} laeuft einmal, danach prueft der Lauf erneut",
+    richtiggestellt: "Richtiggestellt: {cmd} — {dateien}",
+    richtigstellenKeineDatei: "keine Datei geaendert",
+    richtigstellenNichtGereicht: "Richtigstellen reichte nicht: {cmd} — {fix} lief, die Pruefung blieb rot; erster Lauf: {erst}, zweiter Lauf: {zweit}",
+    richtigstellenLaufOhneAblage: "rot, Ausgabe nicht abgelegt",
+    richtigstellenArbeitsbaum: "Die richtiggestellten Dateien gehoeren in denselben Commit wie die Arbeit der Karte",
     mutationAngekuendigt: "danach einmal der Mutationstest {cmd}, nur berichtet",
     mutationStart: "Mutationstest — laeuft einmal, nur berichtet, haelt nicht an",
     mutationZeile: "Mutationstest: {cmd} → {ergebnis} ({wie}), {dauer} — nur berichtet, haelt nicht an",
@@ -679,6 +792,16 @@ export const TEXTE = Object.freeze({
     integrationGepushtOhneWert: "--pushed ohne Commit. Erwartet: --pushed <commit>",
     integrationGepushtUnbekannt: "'{commit}' ist kein Commit in diesem Repository — {datei} bleibt unveraendert.",
     unbekannterBefehl: "Unbekannter Befehl: '{befehl}'. Erwartet: plan, run, integration oder areas",
+    fundTestOhneDatei: "finding-test verlangt --file <datei>.",
+    fundTestAbgewiesen: "finding-test: '{datei}' abgewiesen — {grund}. Nichts ausgefuehrt, kein Nachweis.",
+    fundTestNachweis: "Nachweis: {pfad} — {grund}",
+    fundGrundPunkte: "der Pfad enthaelt '..'",
+    fundGrundOrdner: "die Datei liegt nicht direkt im Ablageordner {ablage}",
+    fundGrundName: "der Name ist keiner, den das Kit vergibt",
+    fundGrundAblage: "der Ablageordner {ablage} fehlt oder ist ein Verweis",
+    fundGrundFehlt: "die Datei fehlt",
+    fundGrundVerweis: "die Datei ist ein Verweis oder keine gewoehnliche Datei",
+    fundGrundVeraendert: "der Ablageordner hat sich waehrend des Tests veraendert",
     altname: "unbekannt: '{name}' — englischer Name: '{englisch}'",
   }),
   en: Object.freeze({
@@ -691,8 +814,11 @@ export const TEXTE = Object.freeze({
     unbekannterWertAbschluss: "Unknown value {wert} for notAtCompletion on check '{cmd}'. Expected: {erwartet}.",
     unbekannterWertArt: "Unknown value {wert} for kind on check '{cmd}'. Expected: {erwartet}.",
     unbekannterWertVorab: "Unknown value {wert} for upfront on check '{cmd}'. Expected: true, false.",
+    unbekannterWertRetry: "Unknown value {wert} for retry on check '{cmd}'. Expected: true, false.",
     vorabUndGleichzeitig: "The check '{cmd}' carries upfront and concurrent — it runs either before the concurrent phase or in it.",
     unbekannterWertDeferOnHotfix: "Unknown value {wert} for deferOnHotfix on check '{cmd}'. Expected: true, false.",
+    unbekannterWertNurTexte: "Unknown value {wert} for textOnly on check '{cmd}'. Expected: true, false.",
+    unbekannterWertFixCommand: "Unknown value {wert} for fixCommand on check '{cmd}'. Expected: a non-empty command.",
     unbekannterWertGewicht: "Unknown value {wert} for weight on check '{cmd}'. Expected: a whole number from 1.",
     teilUngueltig: "Invalid value '{wert}' for --part. Expected: <i>/<n> of whole numbers with 1 <= i <= n, for instance 2/4.",
     keineBereiche: "none",
@@ -715,6 +841,7 @@ export const TEXTE = Object.freeze({
     ohneMusterEine: "full scope: {liste} matches no pattern",
     ohneMusterMehrere: "full scope: {liste} match no pattern",
     nurBlobs: "{dateien}: blobs and stamps only",
+    gitignoreInstaller: "only lines written by the installer",
     gitDiffGescheitert: "git diff against '{basis}' failed: {grund}",
     gitStatusGescheitert: "git status failed: {grund}",
     bereichEiner: "area {namen}",
@@ -723,6 +850,59 @@ export const TEXTE = Object.freeze({
     nichtZugeordnet: "not assigned",
     beruehrt: "{bereiche} touched",
     unberuehrt: "{bereiche} untouched{blobs}",
+    behaltenKeineGrundlage: "no basis from a completion",
+    behaltenAndereKarte: "basis of another card ({karte})",
+    behaltenAndereAuswahl: "basis from another selection or an aborted run",
+    behaltenAnkerUnbekannt: "anchor '{basis}' cannot be resolved",
+    behaltenKeinErgebnis: "no result in the basis",
+    behaltenNichtGruen: "no green result ({ergebnis})",
+    behaltenAndereZeile: "different command line than in the run of the result",
+    behaltenStandUnbekannt: "state of run {lauf} unknown",
+    behaltenUnveraendert: "state unchanged since run {lauf}",
+    behaltenSeit: "{grund} since run {lauf}",
+    behaltenStart: "Completion after a correction: {anzahl} check(s) keep their green result, one pass over the rest",
+    behaltenZeile: "kept: {cmd} — {grund}",
+    grundlageOhneWert: "{schalter} without a path: expected is the file or directory of the baseline.",
+    grundlageNurPush: "--baseline, --baseline-out, --decide-only and --decision apply only to 'run' with --stage push, not with {stufe}: the baseline carries the check run before publishing, the merge stage checks the whole state every time.",
+    grundlageMitBereich: "--baseline, --baseline-out, --decide-only and --decision not with --area: the baseline applies to the whole check run, not to one area.",
+    grundlageNurRun: "--baseline, --baseline-out, --decide-only and --decision apply only to 'run': 'plan' runs no check.",
+    grundlageFehlt: "no baseline at {pfad}",
+    grundlageUnlesbar: "baseline {pfad} unreadable ({grund})",
+    grundlageKeineForm: "not the baseline of a check run",
+    grundlageUneinheitlich: "baselines in {pfad} inconsistent ({feld})",
+    grundlageGanzGruen: "baseline entirely green: for the next card the whole check run runs",
+    grundlageAndereAuswahl: "baseline from another selection ({feld})",
+    grundlageHauptzweig: "main branch has moved ({alt} -> {neu})",
+    grundlageUmgebung: "different runtime environment ({alt} -> {neu})",
+    grundlageGemeinsam: "shared setting changed (noCheck, checkLimits, strictness or mutation mark), affects all checks",
+    grundlageFrisch: "--fresh: nothing is kept",
+    grundlageEintrag: "entry in buildChecks changed",
+    grundlageBereichGeaendert: "patterns of {bereiche} in checkAreas changed",
+    grundlageAlles: "Baseline: everything runs — {grund}",
+    grundlageStart: "Check run after a correction: {anzahl} check(s) keep their green result from the baseline, one pass over the rest",
+    grundlageGeschrieben: "Baseline written: {pfad}",
+    grundlageNichtGeschrieben: "Warning: baseline not written ({pfad}: {grund}) — the next check run runs everything.",
+    entscheidungBehalten: "Kept: {cmd} — run {lauf}",
+    entscheidungBehaltenDatei: "Kept: {cmd} — run of {zeitpunkt}, commit {commit}",
+    grundlageHerkunftOhneCommit: "origin without time and commit (run {lauf})",
+    entscheidungNeu: "Runs again: {cmd} — {grund} — expected {dauer}",
+    entscheidungNeuOhneDauer: "Runs again: {cmd} — {grund} — duration not yet known",
+    entscheidungWiederholung: "Repeat: {grund}",
+    entscheidungSumme: "Expected duration: {dauer}",
+    entscheidungSummeUnvollstaendig: "Expected duration: {dauer} (incomplete)",
+    entscheidungVoll: "Full check run requested (commit message)",
+    entscheidungGeschrieben: "Decision written: {pfad}",
+    entscheidungNichtGeschrieben: "Decision not written ({pfad}: {grund})",
+    entscheidungUebernommen: "Decision taken over: {pfad}",
+    entscheidungNichtUebernommen: "Decision not taken over: {grund} — everything runs",
+    entscheidungFehlt: "no decision at {pfad}",
+    entscheidungUnlesbar: "decision {pfad} unreadable ({grund})",
+    entscheidungAndererCommit: "decision applies to commit {alt}, checked is {neu}",
+    entscheidungAndererStand: "decision applies to another state of the files: {dateien}",
+    entscheidungAndereEinstellungen: "decision applies to other settings",
+    entscheidungOhneGrundlage: "--decide-only requires --baseline: the decision is taken from the baseline of the previous check run.",
+    nichtGruenOhneGrundlage: "--baseline-not-green requires --baseline: it says that the check run of this baseline was not green as a whole.",
+    entscheidungNurAllein: "--decide-only not with --decision, --baseline-out or --part: it decides once for the whole check run and runs no check.",
     grundGueteVeroeffentlichung: "quality measurement: always runs before the release",
     grundGueteAbschluss: "completion run: the quality measurement needs the full test set",
     grundStufeSpaeter: "stage {stufe}, running {gefahren}",
@@ -748,7 +928,8 @@ export const TEXTE = Object.freeze({
     gitLsFilesGescheitert: "git ls-files failed: {grund}",
     bremseVersuche: "{versuche}{marke}: failed the same way {versuche} times; no check runs any more (exit 3).",
     zusammenfassung: "Summary: {pfad}",
-    letzterVersuch: "Last allowed attempt: {cmd} failed the same way {versuche} times ({fehler}) — the next call runs nothing and ends with exit 3.",
+    grenzeErreicht: "Limit reached: {cmd} failed the same way {versuche} times ({fehler}) — the next call runs nothing and ends with exit 3.",
+    nochEinVersuch: "One attempt left: {cmd} failed the same way {versuche} times ({fehler}) — if the next run on a changed state fails the same way, no call runs after it.",
     festgefahrenHinweis: "Note: stuck at {cmd} — failed the same way {versuche} times ({fehler})",
     standUnlesbar: "The state of '{pfad}' could not be read: {grund}",
     hashObjectGescheitert: "git hash-object failed: {grund}",
@@ -768,9 +949,19 @@ export const TEXTE = Object.freeze({
     berichtGelaufen: "ran: {cmd} → {ergebnis}, {dauer}{zusatz} — {grund}",
     berichtAusgelassen: "skipped: {cmd} → {grund}",
     berichtTeilweise: "partial: {cmd} → {n} of {m} tests",
+    grundFestgeschrieben: "Pinned: {tests}",
+    festgeschriebenMitgelaufen: "Pinned, ran along: {pfad}",
+    festgeschriebenMitgelaufenUeber: "Pinned, ran along: {pfad} (via {tests})",
+    festgeschriebenMitgelaufenOhneTest: "Pinned, ran along: {pfad} (no test loads or names the file)",
+    festgeschriebenUnveraendert: "Pinned, unchanged: {pfad}",
+    festgeschriebenKeinKommando: "Pinned, no check command: {pfad}",
+    festgeschriebenNichtGelesen: "Pinned: not read: {grund}",
+    festgeschriebenGrundAblage: "the file {pfad} is unreadable ({fehler})",
+    festgeschriebenGrundBoard: "no file {pfad}, and the card #{karte} is not readable on the board ({fehler})",
     berichtHinweis: "note: {text}",
     keinePruefung: "no check, because nothing was changed",
     gewackelt: "Flaky: {cmd} → red first, then green{erstlauf}",
+    gewackeltTestdateien: " — red test files: {dateien}",
     gewackeltFrueher: "Flaky: {cmd} → red first, then green (earlier run of {zeitpunkt})",
     ausgabeErstlauf: " — output of the first run: {pfad}",
     ausgabe: " — output: {pfad}",
@@ -785,6 +976,10 @@ export const TEXTE = Object.freeze({
     ausgabeNichtAbgelegt: "Note: output not stored ({pfad}): {grund}",
     wartezeit: "Wait time: {dauer}",
     wartezeitKarte: "{lauf}, together {summe} in {laeufe} runs for card #{karte}",
+    laeufeKarte: "Runs: {voll} full ({vollDauer}), {teilweise} partial ({teilweiseDauer}), {vorab} up front; ran up front: {kommandos}; kept: {behalten}",
+    laeufeKeine: "none",
+    teillaufBehalten: "Partial run: {gelaufen} ran, {behalten} kept",
+    berichtBehalten: "kept: {cmd} → green from run {lauf}, {dauer} — {grund}",
     zusammenfassungNichtGeschrieben: "The summary could not be written ({pfad}): {grund}",
     dauerTabelleNichtGeschrieben: "Warning: --summary-file '{pfad}': table of durations not written: {grund}",
     dauerTabellePfadLeer: "empty path",
@@ -794,6 +989,12 @@ export const TEXTE = Object.freeze({
     dauerTabelleSumme: "Total",
     abdeckungOhneWert: "--coverage-dir without a path: expected is the directory for the lcov files.",
     abdeckungNurRun: "--coverage-dir applies only to 'run': 'plan' runs no check and measures no coverage.",
+    messdatenOhneAblage: "no coverage data of the previous run (without --baseline)",
+    messdatenFehlt: "no coverage file in the previous run",
+    messdatenAndererLauf: "coverage file from run {quelle}, not from run {lauf}",
+    messdatenUnverwertbar: "coverage file of the previous run unusable",
+    messdatenLeer: "coverage file without a record after removing changed files",
+    messdatenNichtKopiert: "coverage file not copied ({grund})",
     teillauf: "Partial run: only the checks red last time",
     teilLeer: "Part {teil}: empty, no check in this part",
     mutationInTeil: "Mutation test: {cmd} → in part {teil}",
@@ -812,7 +1013,10 @@ export const TEXTE = Object.freeze({
     commitOhneKarte: "commit without card {shas}",
     verursacherZeile: "Causers ({cmd}): {text}",
     fundZeile: "Finding ({cmd}): {text}",
+    testdateienZeile: "Red test files ({cmd}): {text}",
     umgebungZeile: "Environment ({cmd}): {text}",
+    ausstattungZeile: "Missing equipment ({cmd}): {testdatei} — {programm}",
+    handgriffAusstattung: "{programme} is missing on the check machine: install it, then check again",
     keineWeitere: "no further check",
     stufeZusaetzlich: "Stage {stufe}: in addition to the package stage runs {liste}",
     ausgelassenVorab: "skipped: {cmd} — {grund}",
@@ -824,6 +1028,12 @@ export const TEXTE = Object.freeze({
     formatFixAusgefuehrt: "Format fix: {cmd} → executed",
     formatFixNichtGereicht: "Format fix ran and was not enough",
     formatFixArbeitsbaum: "The working tree has changed — the files changed by the format fix (git status) belong in the commit",
+    richtigstellenStart: "Correction: {cmd} red — {fix} runs once, then the run checks again",
+    richtiggestellt: "Corrected: {cmd} — {dateien}",
+    richtigstellenKeineDatei: "no file changed",
+    richtigstellenNichtGereicht: "Correction was not enough: {cmd} — {fix} ran, the check stayed red; first run: {erst}, second run: {zweit}",
+    richtigstellenLaufOhneAblage: "red, output not stored",
+    richtigstellenArbeitsbaum: "The corrected files belong in the same commit as the work of the card",
     mutationAngekuendigt: "then once the mutation test {cmd}, reported only",
     mutationStart: "mutation test — runs once, reported only, does not stop",
     mutationZeile: "Mutation test: {cmd} → {ergebnis} ({wie}), {dauer} — reported only, does not stop",
@@ -903,6 +1113,16 @@ export const TEXTE = Object.freeze({
     integrationGepushtOhneWert: "--pushed without a commit. Expected: --pushed <commit>",
     integrationGepushtUnbekannt: "'{commit}' is no commit in this repository — {datei} stays unchanged.",
     unbekannterBefehl: "Unknown command: '{befehl}'. Expected: plan, run, integration or areas",
+    fundTestOhneDatei: "finding-test needs --file <file>.",
+    fundTestAbgewiesen: "finding-test: '{datei}' rejected — {grund}. Nothing executed, no proof.",
+    fundTestNachweis: "Proof: {pfad} — {grund}",
+    fundGrundPunkte: "the path contains '..'",
+    fundGrundOrdner: "the file is not directly in the storage folder {ablage}",
+    fundGrundName: "the name is not one the kit assigns",
+    fundGrundAblage: "the storage folder {ablage} is missing or a link",
+    fundGrundFehlt: "the file is missing",
+    fundGrundVerweis: "the file is a link or not a regular file",
+    fundGrundVeraendert: "the storage folder changed during the test",
     altname: "unknown: '{name}' — English name: '{englisch}'",
   }),
 });
@@ -923,7 +1143,7 @@ const AUSLOESER_HILFE = "bereiche | ohne-bereich | ohne-zuordnung | veroeffentli
 const HILFE = `checks.mjs (claude-workflow-kit v{version}) — due checks
 
   node checks.mjs plan [--since <ref>] [--stage <stage>] [--area <name>] [--finish [n]] [--hotfix] [--part <i>/<n>] [--in <path>]
-  node checks.mjs run  [--since <ref>] [--stage <stage>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <path>] [--coverage-dir <path>] [--in <path>]
+  node checks.mjs run  [--since <ref>] [--stage <stage>] [--area <name>] [--finish [n]] [--retry] [--fresh] [--hotfix] [--catch-up] [--part <i>/<n>] [--summary-file <path>] [--coverage-dir <path>] [--baseline <path>] [--baseline-not-green] [--baseline-out <file>] [--decide-only <file>] [--decision <file>] [--in <path>]
   node checks.mjs run  --release-only --release-stage <minor|major> --since <base> [--in <path>]
   node checks.mjs run  --integration [--in <path>]
   node checks.mjs run  --only <cmd> [--since <ref>] [--fresh] [--retry] [--in <path>]
@@ -933,19 +1153,28 @@ const HILFE = `checks.mjs (claude-workflow-kit v{version}) — due checks
   node checks.mjs areas compare [--json]
   node checks.mjs release-only [--base <sha>] [--head <sha>] [--merge-ref <ref>] [--json]
   node checks.mjs release-only --decide [--json]
+  node checks.mjs finding-test --file <file>
 
 plan  Prints as JSON which buildChecks must run after the current work package
-      and which may be skipped — every decision with its reason. Nothing is
-      executed.
+      and which may be skipped — every decision with its reason. The field
+      'vorphase' names the checks that 'run' executes before all others.
+      Nothing is executed.
 run   Executes exactly this selection in phases and writes the summary
       to {zusammenfassung}. First the checks marked 'upfront' run one after
-      another in config order; after a red there no further check starts.
+      another in config order, all of them to the end even after a red, so
+      that every finding of this phase is known at once; after a red there no
+      further phase starts.
       Then the checks marked 'concurrent' run side by side, at most
       {gleichzeitigEnv} at a time (default {gleichzeitigVorgabe};
       1 runs them one after another; measured in issue #1119: fastest with 2
-      and the only stable value). This phase runs to its end so that every red
-      one is known; its output stands as one closed block per check in config
-      order, and the report line marks the duration with '({nebenMarke})'.
+      and the only stable value). They start in the order of their last
+      measured duration in {ausfuehrungen}, the longest first: the last green
+      line without a partial run counts; checks without such a line start
+      before all measured ones, ties and unmeasured checks in config order;
+      without the file the config order applies. This phase runs to its end so
+      that every red one is known; its output stands as one closed block per
+      check in config order, and the report line marks the duration with
+      '({nebenMarke})'.
       Then the remaining checks run one after another in config order and stop
       at the first red check; after a red in an earlier phase they do not start.
       At --stage push and with --integration no phase stops at a red check:
@@ -964,10 +1193,12 @@ run   Executes exactly this selection in phases and writes the summary
       otherwise the first error line, without timestamps, durations, temporary
       paths and random values. The field 'festgefahren' of the summary counts
       per command the identically failed real runs in a row; green or another
-      fingerprint resets the sequence, an adopted result does not count.
+      fingerprint resets the sequence, an adopted result does not count, nor
+      does a run on an unchanged state.
       From night.stuckAfter identical failures (default {festgefahrenVorgabe})
       on, the check counts as stuck. Unattended (KIT_AGENT_MODEL set) the run
-      announces this as the last allowed attempt, and the next call runs
+      announces one attempt before the limit that one attempt is left, on
+      stderr and in the report; at the limit the next call runs
       nothing more, even with --fresh: it prints
       '{festgefahrenMarke} <command> — <error>', leaves the previous summary as
       it is, adds only 'festgefahren.ausgeloest' and ends with exit 3.
@@ -1012,12 +1243,12 @@ run   Executes exactly this selection in phases and writes the summary
       With --finish or --retry every red check is repeated exactly once on the
       same state, immediately and before the phase stops; the output says so.
       Red then green is a flaky check: result 'gruen', field 'gewackelt'
-      ({ erstDauerMs, protokoll }), the output of the first run under
+      ({ erstDauerMs, protokoll, testdateien }), the output of the first run under
       {protokollOrdner}/ with the suffix '-erstlauf', and a line in the report
       that names the command and the output of the first run. Red and red
       stays red: result 'rot', field 'wiederholt'. 'dauerMs' is the sum of
-      both runs; the brake counts the pair as one attempt. Hint checks are
-      never repeated. Partial run and full run each repeat at most once.
+      both runs; the brake counts the pair as one attempt. Hint checks and
+      checks with 'retry': false are never repeated. Partial run and full run each repeat at most once.
       With --finish <n> the summary keeps the flaky checks of the card (field
       'gewackeltKarte': [{ cmd, zeitpunkt, karte }]), carried on over the runs
       of the same card and started anew for another card; without a card
@@ -1032,7 +1263,12 @@ run   Executes exactly this selection in phases and writes the summary
       clock of this run from the call to the result (field 'wartezeitMs';
       'dauerGesamtMs' stays the sum of the single durations), and with
       --finish <n> the total of all runs of the same card (field
-      'wartezeitKarte'); an adopted run counts as a run without time. Unattended,
+      'wartezeitKarte'); an adopted run counts as a run without time. With
+      --finish <n> the line below counts the calls of the card (field
+      'laeufeKarte'): full without a kept result, partial with at least one,
+      up front when the call ended red before the concurrent phase; an adopted
+      run does not count. After a correction each kept check stands with its
+      own line and the run its result comes from. Unattended,
       the total starts anew with every session, because the runner discards
       the summary before every round; the total over sessions comes from the
       run report. If a check takes longer than {obergrenzeMs} ms, its line
@@ -1128,6 +1364,18 @@ release-only
       origin/<mainBranch>. Exit code 0 only for the short path; the reason
       names the first missing condition; --json prints kurzweg, grund and
       gestuetztAuf { commit, zeitpunkt, adresse }.
+finding-test
+      Runs the test of a finding's evidence (issue #3254): only a file
+      directly in {fundAblage} under a name the kit assigns ({fundMuster}),
+      no '..', no link; anything else is rejected without running anything.
+      Runs findingMeasurement.testCommand with {file} replaced by exactly
+      this path as one argument, without a shell, with a deadline of its own
+      ({fundFristEnv}, default {fundFristS} s) after which the test and its
+      process group are ended. Writes a proof next to the file
+      (<file>{nachweisEndung}: geladen, zusicherungGescheitert, exit, dauerMs,
+      grund) and nothing else. Without the setting it runs nothing, and the
+      proof names the missing setting as its reason. Exit code 0 when the
+      proof stands.
 
   --since <ref>   Anchor against which the changes are determined (default HEAD).
                   If the anchor cannot be resolved — an empty value too —,
@@ -1224,7 +1472,60 @@ release-only
                   names every selected 'node --test' check with index, command,
                   result ({abdeckungErgebnisse}), file and
                   whether it is usable: at least one 'SF:' block closed by
-                  'end_of_record'. A missing or empty value aborts.
+                  'end_of_record', and the run id as 'lauf'. With --baseline or
+                  --decision the run keeps green results: per kept check it
+                  copies the coverage file of the previous run from the
+                  directory of --baseline (every {vollstaendig} in it, matched
+                  by command, not by index), drops the records of files changed
+                  since the run of origin and notes 'behalten' and 'herkunft'
+                  (run, dropped files). Without a usable file the check runs
+                  again. A missing or empty value aborts.
+  --baseline-out <file>
+                  Only for 'run' with --stage push: after the run, writes the
+                  baseline of the run to <file> — per check result, duration
+                  and run of origin, the file fingerprints of the state with a
+                  second fingerprint per file without blob and stamp lines, the
+                  fingerprint of each check's entry in buildChecks and of the
+                  shared settings, major version of Node and platform, the
+                  state of the main branch and the run id (GITHUB_RUN_ID,
+                  CI_PIPELINE_ID, else the time of the run).
+  --baseline <path>
+                  Only for 'run' with --stage push: reads the baseline of the
+                  previous run of the same check branch, a file or all *.json
+                  of a directory merged, and keeps per check a green result
+                  whose area is unchanged since its run; a kept result keeps
+                  the run of its origin. Everything runs when the baseline was
+                  entirely green, is missing or unreadable, the main branch has
+                  moved, the runtime environment differs, a shared setting for
+                  all changed, a file without area or unknown imports are
+                  touched, or --fresh is typed. Not with --area; --stage merge
+                  and any stage other than push abort.
+                  Before the run it prints the decision as fixed lines:
+                  'Repeat: <reason>' from a line 'Wiederholung: <reason>' of the
+                  top commit message, per check 'Kept: <check> — run <id>' or
+                  'Runs again: <check> — <reason> — expected <duration>' (or
+                  'duration not yet known'), and 'Expected duration: <sum>',
+                  marked '(incomplete)' when a duration is missing. A line
+                  'Voller Prüflauf: verlangt' in the top commit message runs
+                  everything.
+  --baseline-not-green
+                  Only with --baseline: the check run of the baseline was not
+                  green as a whole although every check in it is, for example
+                  because only a separate code analysis job failed. An entirely
+                  green baseline then does not run everything; each check is
+                  decided by its area as after any other correction.
+  --decide-only <file>
+                  Only with --baseline and --stage push: takes the decision
+                  only, prints its fixed lines, writes it to <file> together
+                  with the commit it applies to, and runs no check. Not with
+                  --decision, --baseline-out or --part.
+  --decision <file>
+                  Only with --stage push, also with --part: takes over the
+                  decision of --decide-only, runs only its checks that run
+                  again and carries the kept ones with their origin in the
+                  result and in --baseline-out. If the file is unreadable,
+                  applies to another commit or was taken under another Node
+                  major version or platform, everything runs.
   --release-only  Only for 'run', with --release-stage <minor|major> and
                   --since <base>: the local proof before the release commit.
                   It runs release.publishCommands of the config at <base> in a
@@ -1255,6 +1556,7 @@ publishing and stays out of the completion run, plus
 of these areas is touched directly, as well as
 'concurrent': true — the check runs in the first phase next to others, as well as
 'upfront': true — the check runs before the concurrent phase, as well as
+'retry': false — a red check is not repeated with --finish or --retry, as well as
 'deferOnHotfix': true — with --hotfix the check runs after delivery, as well as
 'weight': <whole number from 1> — the weight with --part instead of the count of
 test files, as well as
@@ -1308,6 +1610,13 @@ function hilfe() {
     integrationObergrenze: `checkLimits.publishMin (default ${INTEGRATION_OBERGRENZE_MS / 60_000} minutes)`,
     vollstaendig: VOLLSTAENDIG_DATEI,
     abdeckungErgebnisse: ABDECKUNG_ERGEBNISSE.join(", "),
+    fundAblage: FUND_ABLAGE,
+    fundMuster: FUND_DATEINAME.source,
+    fundFristEnv: FUND_TEST_FRIST_ENV,
+    fundFristS: FUND_TEST_FRIST_MS / 1_000,
+    nachweisEndung: NACHWEIS_ENDUNG,
+    // Der Platzhalter der Einstellung steht woertlich in der Hilfe.
+    file: "{file}",
   };
   return HILFE.replaceAll(/\{([A-Za-z_]\w*)\}/g, (_, name) => String(werte[name]));
 }
@@ -1411,10 +1720,19 @@ function ladeConfig({ ohneDateiLeer = false } = {}) {
     fail(t("keineConfig", { wurzel: wurzel() }));
   }
   try {
-    return normalisiereConfig(JSON.parse(readFileSync(pfad, "utf-8"))).config;
+    return normalisiereConfig(JSON.parse(readFileSync(configQuelle(pfad), "utf-8"))).config;
   } catch (err) {
     return fail(t("configKeinJson", { grund: err.message }));
   }
+}
+
+/**
+ * Die gemeinsame Datei, aus der `ladeConfig` statt `pfad` liest (Issue #2988, Plan #2669, A8): Laeuft
+ * diese Datei aus dem Kit-Stand und ist die Wurzel die Hauptkopie, die des Stands; in einer Arbeitskopie
+ * bleibt es die eigene, sie ist Pruefgegenstand.
+ */
+function configQuelle(pfad) {
+  return boardGrundlagen?.standConfigFuer(DIESE_DATEI, pfad, umgebungsVariablen()) ?? pfad;
 }
 
 /** Die Hoechstlaenge der Beschreibung einer Pruefung, wie `maxLength` im Schema (Issue #2091). */
@@ -1480,6 +1798,9 @@ function normalisiere(check) {
   if (objekt.deferOnHotfix !== undefined && typeof objekt.deferOnHotfix !== "boolean") {
     fail(t("unbekannterWertDeferOnHotfix", { wert: JSON.stringify(objekt.deferOnHotfix), cmd: objekt.cmd }));
   }
+  pruefeNurTexte(objekt);
+  pruefeRetry(objekt);
+  pruefeFixKommando(objekt);
   pruefeGewicht(objekt);
   // `beschreibung` (Issue #2091, Plan #2087, A9) ist eine Anzeige, kein Steuerwert: Ein Text
   // ueber BESCHREIBUNG_MAX Zeichen oder ein Wert, der kein Text ist, bricht nicht ab, sondern
@@ -1492,6 +1813,35 @@ function normalisiere(check) {
     ...ohneUngueltigeBeschreibung(objekt),
     stufe: objekt.stufe ?? STUFEN[0], nichtBeimAbschluss, abschlussBereiche, gleichzeitig: objekt.gleichzeitig === true,
   };
+}
+
+/**
+ * `nurTexte` (Config `textOnly`, Issue #3135, Plan #3123, E1) mit derselben Haltung wie
+ * `deferOnHotfix`: Ein "ja" liesse eine Pruefung still als Textleser gelten oder nicht. Das Feld
+ * bleibt, wie es steht; gelesen wird es allein von `vollstaendigSchreiben` fuer `tools/abdeckung.mjs`.
+ */
+function pruefeNurTexte(objekt) {
+  if (objekt.nurTexte === undefined || typeof objekt.nurTexte === "boolean") return;
+  fail(t("unbekannterWertNurTexte", { wert: JSON.stringify(objekt.nurTexte), cmd: objekt.cmd }));
+}
+
+/**
+ * `retry` (Issue #3399) mit derselben Haltung wie `vorab`: Ein "nein" liesse die Pruefung still
+ * weiter wiederholen. Das Feld bleibt, wie es steht; gelesen wird es allein von `run`.
+ */
+function pruefeRetry(objekt) {
+  if (objekt.retry === undefined || typeof objekt.retry === "boolean") return;
+  fail(t("unbekannterWertRetry", { wert: JSON.stringify(objekt.retry), cmd: objekt.cmd }));
+}
+
+/**
+ * `fixCommand` (Issue #3136, Plan #3123, E9): ein nicht leeres Kommando, sonst bricht der Lauf ab —
+ * ein vertippter Wert liesse die Pruefung still ohne Richtigstellen rot werden. Das Feld bleibt,
+ * wie es steht; gelesen wird es allein von `richtigstellKommandos` beim Abschluss einer Karte.
+ */
+function pruefeFixKommando(objekt) {
+  if (objekt.fixCommand === undefined || (typeof objekt.fixCommand === "string" && objekt.fixCommand.trim() !== "")) return;
+  fail(t("unbekannterWertFixCommand", { wert: JSON.stringify(objekt.fixCommand), cmd: objekt.cmd }));
 }
 
 /**
@@ -2103,18 +2453,101 @@ function nurBlobsDatei(zeilen) {
   const ziel = kopf.find((zeile) => zeile.startsWith("+++ b/"));
   if (!ziel) return null;
   const pfad = ziel.slice("+++ b/".length);
-  const geaendert = zeilen
-    .slice(kopfEnde)
-    .filter((zeile) => !zeile.startsWith("@@") && (zeile.startsWith("+") || zeile.startsWith("-")));
-  if (geaendert.length === 0) return null;
-  return geaendert.every((zeile) => istBlobOderStempel(pfad, zeile.slice(1))) ? pfad : null;
+  return nurBlobsZeilen(pfad, zeilen.slice(kopfEnde)) ? pfad : null;
 }
 
-function ankerAufloesen(refText) {
+/**
+ * Ob die Hunks eines Diffs von `pfad` (`zeilen` ab dem ersten `@@`) mindestens eine geaenderte
+ * Zeile tragen und jede davon ein Blob oder ein Stempel ist (Issue #1178, #1521, #3040).
+ */
+function nurBlobsZeilen(pfad, zeilen) {
+  const geaendert = zeilen
+    .filter((zeile) => !zeile.startsWith("@@") && (zeile.startsWith("+") || zeile.startsWith("-")));
+  if (geaendert.length === 0) return false;
+  return geaendert.every((zeile) => istBlobOderStempel(pfad, zeile.slice(1)));
+}
+
+// SYNC (Issue #3323): jede Zeile, die install.mjs in die .gitignore des Projekts schreibt, in
+// beiden Sprachen — die Kopfzeilen `gitignoreKopf1`, `gitignoreKopf2` und `gitignoreSkripteKopf`
+// aus `TEXTE`, die Regeln `GITIGNORE_BLOCK_REGELN` des `.claude`-Blocks und je Skript aus kit/bin
+// die Zeile `/<name>` (`ensureSkripteGitignore`). Wer dort eine Zeile aendert, aendert sie hier
+// mit; test/checks-gitignore-installer.test.mjs haelt beide gleich. Fehlt hier eine Zeile, irrt
+// die Auswahl nur zu mehr Pruefung.
+// Exportiert als Vertragswerte: Die deutschen Kopfzeilen sind keine Meldungen, sondern der Wortlaut
+// des Installers (test/checks-texte-en.test.mjs nimmt sie darum vom Texthelfer aus).
+export const INSTALLER_GITIGNORE_ZEILEN = Object.freeze([
+  "# claude-workflow-kit (Issue #208): workflow.config.json gehoert ins Repo,",
+  "# alles andere unter .claude/ ist lokaler Zustand.",
+  "# claude-workflow-kit (Issue #208): workflow.config.json belongs in the repo,",
+  "# everything else under .claude/ is local state.",
+  "# claude-workflow-kit (Issue #1854): Skripte im Projektordner, vom Installer erzeugt.",
+  "# claude-workflow-kit (Issue #1854): scripts in the project folder, created by the installer.",
+  ".claude/*",
+  "!.claude/workflow.config.json",
+  "!.claude/settings.json",
+  "!.claude/settings.local.vorlage.json",
+  ".claude/workflow.config.local.json",
+  ".claude/settings.local.json",
+  ".claude/board-meta-cache.json",
+  ".claude/wegmarken.tsv",
+  ".claude/ausfuehrungen.tsv",
+  ".claude/bewegungen.tsv",
+  ".claude/befunde.tsv",
+  ".claude/befunde-vorschlaege.json",
+  ".claude/sitzung-meldung.json",
+  ".claude/berichte/",
+  ...["chain", "check", "checkrun", "doctor", "pacer", "publish-run", "runner", "update-all", "update"]
+    .map((name) => `/${name}.sh`),
+]);
+const INSTALLER_GITIGNORE_MENGE = new Set(INSTALLER_GITIGNORE_ZEILEN);
+
+/**
+ * Ob `zeile` eine Zeile ist, die der Installer selbst in die .gitignore schreibt (Issue #3323).
+ * Eine Leerzeile schreibt er nie: Sie zaehlt als Zeile des Projekts.
+ */
+export function istInstallerGitignoreZeile(zeile) {
+  return INSTALLER_GITIGNORE_MENGE.has(zeile.replace(/\r$/, ""));
+}
+
+const GITIGNORE_DATEI = ".gitignore";
+
+/**
+ * Ob an der .gitignore im Projektstamm seit dem Anker nur Installer-Zeilen geaendert sind
+ * (Issue #3323) — dasselbe Muster wie `nurBlobsGeaendert`: Gilt nur, wenn die Datei an beiden
+ * Enden einen Stand hat und JEDE geaenderte Zeile, hinzugefuegt oder entfernt, eine
+ * Installer-Zeile ist. Im Zweifel — kein Diff, ein Fehler, eine neue oder geloeschte Datei —
+ * `false`, und die Datei zaehlt wie bisher.
+ */
+function gitignoreNurInstaller(basis, geaendert) {
+  if (!geaendert.includes(GITIGNORE_DATEI)) return false;
+  const diff = git("diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0", basis, "--", `:(top,literal)${GITIGNORE_DATEI}`);
+  if (diff.status !== 0) return false;
+  const zeilen = diff.stdout.split(/\r?\n/);
+  const kopfEnde = zeilen.findIndex((zeile) => zeile.startsWith("@@"));
+  if (kopfEnde < 0) return false;
+  const kopf = new Set(zeilen.slice(0, kopfEnde));
+  if (kopf.has("--- /dev/null") || kopf.has("+++ /dev/null")) return false;
+  const geaenderteZeilen = zeilen.slice(kopfEnde)
+    .filter((zeile) => !zeile.startsWith("@@") && (zeile.startsWith("+") || zeile.startsWith("-")));
+  return geaenderteZeilen.length > 0 && geaenderteZeilen.every((zeile) => istInstallerGitignoreZeile(zeile.slice(1)));
+}
+
+/**
+ * Die Freistellungen aus `ohnePruefung`, vorn ergaenzt um die .gitignore, wenn an ihr nur
+ * Installer-Zeilen geaendert sind (Issue #3323). Als Freistellung, damit der Vorrang von
+ * `checkAreas` aus `zuordnen` auch fuer sie gilt.
+ */
+function freistellungenMitInstaller(ohnePruefung, basis, geaendert) {
+  const freistellungen = freistellungenVorbereiten(ohnePruefung);
+  if (!gitignoreNurInstaller(basis, geaendert)) return freistellungen;
+  return [{ regex: /^\.gitignore$/, grund: t("gitignoreInstaller") }, ...freistellungen];
+}
+
+function ankerAufloesen(refText, root = undefined) {
   // Der leere Wert wird gar nicht erst gefragt: Er ist die Spur einer
   // fehlgeschlagenen merge-base-Substitution und gilt als nicht aufloesbar.
   if (refText === "") return null;
-  const res = git("rev-parse", "--verify", "--short", `${refText}^{commit}`);
+  const res = gitIn(root, "rev-parse", "--verify", "--short", `${refText}^{commit}`);
   const basis = res.stdout.trim();
   return res.status === 0 && basis ? basis : null;
 }
@@ -2330,6 +2763,18 @@ function bauen({ basis, stufe, geaendert = [], bereiche = [], ohneZuordnung = []
  * Die Hinweise haengen an der Config und nicht am Diff; darum stehen sie in jedem Weg der
  * Auswahl, auch beim leeren Paket.
  */
+/**
+ * Die Auswahl mit dem Feld `vorphase` (Issue #3045, Plan #3036 E11): die Kommandos aus `laufen`,
+ * die `run` vor allen anderen faehrt — mit `vorab` gekennzeichnet oder ein Beleg von
+ * `--release-only`, wie in der Vorphase von `run` —, in der Reihenfolge von `laufen`. Ohne eine
+ * solche Pruefung fehlt das Feld, und die Ausgabe bleibt, wie sie war.
+ */
+function vorphaseNennen(auswahl) {
+  const vorab = new Set((ladeConfig().buildChecks ?? []).map((c) => normalisiere(c)).filter((c) => c.vorab === true).map((c) => c.cmd));
+  const vorphase = (auswahl.laufen ?? []).filter((e) => vorab.has(e.cmd) || e.beleg).map((e) => e.cmd);
+  return vorphase.length > 0 ? { ...auswahl, vorphase } : auswahl;
+}
+
 function planen(args) {
   const auswahl = args.releaseOnly === true ? releaseAuswahl(args) : auswahlPlanen(args);
   const config = ladeConfig();
@@ -2346,6 +2791,11 @@ function planen(args) {
   // Die Tests beim Abschluss (Issue #1980): Die Teile unter `checks/` kommen erst hier und
   // dynamisch dazu, darum ist nur dieser Weg ein Promise.
   let gewaehlt = auswahl[TESTWAHL] ? testsWaehlen(auswahl, config) : auswahl;
+  // Die festgeschriebenen Stellen der Karte (Issue #2986, Plan #2669 A6, A16): nur mit
+  // Kartennummer, nach der Wahl nach Tests, damit die genannten Tests zu ihrer Teilzeile kommen.
+  if (auswahl.abschluss === true && args.karte !== undefined) {
+    gewaehlt = Promise.resolve(gewaehlt).then((a) => festgeschriebenEinsetzen(a, config, args.karte));
+  }
   // Erst auswaehlen, dann teilen (Issue #2188, Plan #2176, E10): `--part` sieht die Auswahl der
   // Stufe samt `--hotfix` und behaelt nur ihren Teil.
   if (args.teil !== undefined) {
@@ -2477,6 +2927,19 @@ function dateienEinsetzen(auswahl, config) {
 const TESTWAHL = Symbol("testwahl");
 
 /**
+ * Die Testdateien einer Teilzeile (Issue #2986): Mit ihnen kommen die festgeschriebenen Tests der
+ * Karte zur Teilzeile hinzu. Ein Symbol, damit sie in keiner Zusammenfassung erscheinen.
+ */
+const TESTDATEIEN = Symbol("testdateien");
+
+/**
+ * Die Zeilen des Node-Abgleichs (Issue #3137) in der Projektsprache, einmal gebildet fuer die
+ * Ausgabe vor dem ersten Kommando und den Abschlussbericht. Ein Symbol, damit sie nicht neben dem
+ * Feld `nodeAbgleich` ein zweites Mal in der Zusammenfassung stehen.
+ */
+const NODE_ZEILEN = Symbol("nodeZeilen");
+
+/**
  * Die Wahl nach Tests beim Abschluss eines Pakets (Issue #1980, Plan #1969, E1–E3).
  *
  * Fuer jeden Eintrag, den die Bereichsauswahl entschieden hat und der sich teilen laesst
@@ -2547,7 +3010,7 @@ function testwahlMessen([verflechtung, testauswahl], { kandidaten, geaendert, ei
     const treffer = tests.filter((test) => betroffen(test) && vorhanden(test));
     const teil = treffer.length > 0 && treffer.length < tests.length;
     const zeile = teil ? testauswahl.teilzeileBauen(eintraege.get(cmd), treffer, { repoRoot, dateien }) : null;
-    wahl.set(cmd, { treffer: treffer.length, gesamt: tests.length, zeile });
+    wahl.set(cmd, { treffer: treffer.length, gesamt: tests.length, zeile, tests: treffer });
   }
   return wahl;
 }
@@ -2562,7 +3025,7 @@ function testwahlAnwenden(auswahl, wahl, eintraege) {
     else if (w.treffer === 0) ausgelassen.push(auswahlEintrag(eintraege.get(e.cmd), t("grundWartetIntegration")));
     else {
       const eintrag = auswahlEintrag(eintraege.get(e.cmd), t("grundTestsBetroffen", { n: w.treffer, m: w.gesamt }));
-      if (w.zeile !== null) Object.assign(eintrag, { gefahren: w.zeile, tests: { gefahren: w.treffer, gesamt: w.gesamt } });
+      if (w.zeile !== null) Object.assign(eintrag, { gefahren: w.zeile, tests: { gefahren: w.treffer, gesamt: w.gesamt }, [TESTDATEIEN]: w.tests });
       laufen.push(eintrag);
     }
   }
@@ -2570,6 +3033,228 @@ function testwahlAnwenden(auswahl, wahl, eintraege) {
   const stelle = (e) => reihenfolge.indexOf(e.cmd);
   auswahl.laufen = laufen.toSorted((a, b) => stelle(a) - stelle(b));
   auswahl.ausgelassen = ausgelassen.toSorted((a, b) => stelle(a) - stelle(b));
+}
+
+// --- Die festgeschriebenen Stellen der Karte (Issue #2986, Plan #2669 A6, A16) --------------
+
+/** Die Tracker, die `resolveTracker` kennt; ein anderer Wert endete dort mit `process.exit`. */
+const TRACKER_ARTEN = new Set(["github", "gitlab", "local", "toolbox"]);
+
+/** Eine Testdatei: `*.test.*` oder `*.spec.*` (SYNC: `istTest` in kit/board/festgeschrieben.mjs). */
+function istTestdatei(pfad) {
+  return /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(pfad);
+}
+
+/** Eine Zeile der Ablage, wie `festgeschriebenZeilen` sie liefert, oder `null`. */
+function ablageZeile(z) {
+  if (z === null || typeof z !== "object" || typeof z.pfad !== "string" || z.pfad.trim() === "") return null;
+  const pflicht = z.pflicht === "aendern" || z.pflicht === "laeuftMit" ? z.pflicht : null;
+  return { pfad: z.pfad.trim().replaceAll("\\", "/").replace(/^(?:\.\/)+/, ""), pflicht, was: typeof z.was === "string" ? z.was : "" };
+}
+
+/**
+ * Die Zeilen `Festgeschrieben:` der Karte (Regel `R-pinned-behavior`): zuerst aus der Ablage
+ * `.claude/berichte/<karte>.festgeschrieben.json`, die `issue brief` schreibt, sonst von der Karte
+ * am Board. Ohne `issueTracker` gibt es kein Board, die Karte traegt dann keine Zeilen
+ * (`quelle: null`). Ist weder Ablage noch Karte lesbar, steht der Grund unter `nichtGelesen`.
+ */
+async function festgeschriebenLesen(karte, config) {
+  const nummer = /^\d+$/.test(karte) ? String(Number(karte)) : karte;
+  const anzeige = `.claude/berichte/${nummer}.festgeschrieben.json`;
+  const voll = join(wurzel(), ".claude", "berichte", `${nummer}.festgeschrieben.json`);
+  let grundAblage = null;
+  if (existsSync(voll)) {
+    try {
+      const daten = JSON.parse(readFileSync(voll, "utf-8"));
+      if (!Array.isArray(daten?.zeilen)) throw new TypeError("zeilen");
+      return { quelle: "datei", zeilen: daten.zeilen.map(ablageZeile).filter(Boolean) };
+    } catch (err) {
+      grundAblage = t("festgeschriebenGrundAblage", { pfad: anzeige, fehler: err.message });
+    }
+  }
+  if (!config.issueTracker) return grundAblage === null ? { quelle: null, zeilen: [] } : { quelle: null, zeilen: [], nichtGelesen: grundAblage };
+  try {
+    if (!TRACKER_ARTEN.has(config.issueTracker)) throw new Error(String(config.issueTracker));
+    const [{ ladeConfigDatei }, { resolveTracker }, { festgeschriebenZeilen }] = await Promise.all([
+      import(new URL("./board/grundlagen.mjs", import.meta.url).href),
+      import(new URL("./board/adapter.mjs", import.meta.url).href),
+      import(new URL("./board/festgeschrieben.mjs", import.meta.url).href),
+    ]);
+    const hauptPfad = join(wurzel(), ".claude", "workflow.config.json");
+    const quelle = configQuelle(hauptPfad);
+    let boardConfig = ladeConfigDatei(quelle, quelle === hauptPfad ? {} : { lokalVon: dirname(hauptPfad) });
+    // Der lokale Kartenordner relativ zur Projektwurzel, nicht zum Prozess.
+    if (boardConfig.issueTracker === "local") {
+      boardConfig = { ...boardConfig, local: { ...boardConfig.local, issuesDir: resolve(wurzel(), boardConfig.local?.issuesDir || "issues") } };
+    }
+    const daten = await resolveTracker(boardConfig).getIssue(nummer);
+    return { quelle: "board", zeilen: festgeschriebenZeilen(daten?.body ?? "") };
+  } catch (err) {
+    return { quelle: null, zeilen: [], nichtGelesen: grundAblage ?? t("festgeschriebenGrundBoard", { pfad: anzeige, karte: nummer, fehler: err?.message ?? String(err) }) };
+  }
+}
+
+/**
+ * Setzt die festgeschriebenen Stellen der Karte in die Auswahl ein (Issue #2986, Plan #2669 A6,
+ * A16). Ein genannter Test laeuft immer mit, auch aus einem Eintrag mit `notAtCompletion` oder
+ * einer spaeteren Stufe, als Teil der Teilzeile seines Eintrags; fuer eine andere Datei (Text,
+ * Verweis) die Tests, die sie laden oder nennen. Das Feld `festgeschrieben` haelt fest, was
+ * mitlief und was den Abschluss rot macht: eine Datei mit `ändern`, die das Paket nicht aendert,
+ * ein Test ohne Pruefkommando, eine unlesbare Karte. Ohne Board und ohne Ablage fehlt das Feld.
+ */
+async function festgeschriebenEinsetzen(auswahl, config, karte) {
+  const gelesen = await festgeschriebenLesen(karte, config);
+  if (gelesen.quelle === null && gelesen.nichtGelesen === undefined) return auswahl;
+  const ergebnis = {
+    quelle: gelesen.quelle, zeilen: [], mitgelaufen: [], unveraendert: [], keinPruefkommando: [],
+    nichtGelesen: gelesen.nichtGelesen ?? null, rot: false,
+  };
+  if (gelesen.zeilen.length > 0) await festgeschriebenAnwenden(auswahl, config, gelesen.zeilen, ergebnis);
+  ergebnis.rot = ergebnis.nichtGelesen !== null || ergebnis.unveraendert.length > 0 || ergebnis.keinPruefkommando.length > 0;
+  auswahl.festgeschrieben = ergebnis;
+  return auswahl;
+}
+
+/** Ordnet jede Zeile ihren Tests und Kommandos zu und nimmt die Tests in `laufen` mit. */
+async function festgeschriebenAnwenden(auswahl, config, zeilen, ergebnis) {
+  const [verflechtung, testauswahl] = await Promise.all([import("./checks/verflechtung.mjs"), import("./checks/testauswahl.mjs")]);
+  const repoRoot = wurzel();
+  const dateien = verflechtung.imArbeitsstand(repoRoot);
+  const testsJe = festgeschriebenTestsJe(config, testauswahl, { repoRoot, dateien });
+  const alleTests = [...new Set([...testsJe.values()].flat())].sort(vergleicheText);
+  const nurGeruest = (config.nurGeruest ?? []).map((eintrag) => (typeof eintrag === "string" ? eintrag : eintrag.muster));
+  let tabelle = null;
+  const verflochten = () => (tabelle ??= verflechtung.verflechtungErheben({ repoRoot, nurGeruest, testdateien: alleTests, huelle: false }));
+  const geaendert = new Set(auswahl.geaendert ?? []);
+  const gesehen = new Set();
+  for (const z of zeilen) {
+    if (gesehen.has(z.pfad)) continue;
+    gesehen.add(z.pfad);
+    if (z.pflicht === "aendern" && !geaendert.has(z.pfad)) ergebnis.unveraendert.push(z.pfad);
+    ergebnis.zeilen.push(festgeschriebenZuordnen(z, alleTests, verflochten));
+  }
+  ergebnis.keinPruefkommando.push(...ergebnis.zeilen.filter((z) => z.art === "test" && z.tests.length === 0).map((z) => z.pfad));
+  ergebnis.mitgelaufen.push(...ergebnis.zeilen.filter((z) => z.art !== "test" || z.tests.length > 0).map((z) => z.pfad));
+  const mit = new Map();
+  for (const test of ergebnis.zeilen.flatMap((z) => z.tests)) {
+    for (const [cmd, tests] of testsJe) if (tests.includes(test)) mit.set(cmd, new Set([...(mit.get(cmd) ?? []), test]));
+  }
+  for (const [cmd, tests] of mit) festgeschriebenMitnehmen(auswahl, config, { cmd, genannt: [...tests].sort(vergleicheText), gesamt: testsJe.get(cmd).length }, testauswahl, { repoRoot, dateien });
+  const reihenfolge = (config.buildChecks ?? []).map((c) => normalisiere(c).cmd);
+  auswahl.laufen = auswahl.laufen.toSorted((a, b) => reihenfolge.indexOf(a.cmd) - reihenfolge.indexOf(b.cmd));
+}
+
+/**
+ * Die Testdateien je Pruefkommando, das sie beurteilbar faehrt. Guete- und Hinweis-Pruefungen
+ * tragen keinen Test der Karte: Ihr Befund entsteht anders. Gefragt wird mit der Paketstufe, denn
+ * ein Test einer spaeteren Stufe laeuft beim Abschluss trotzdem mit.
+ */
+function festgeschriebenTestsJe(config, testauswahl, ort) {
+  const testsJe = new Map();
+  for (const c of (config.buildChecks ?? []).map((eintrag) => normalisiere(eintrag))) {
+    if (c.guete || c.art === "hinweis") continue;
+    const urteil = testauswahl.testsVon({ ...c, stufe: STUFEN[0] }, ort);
+    if (urteil.urteil === testauswahl.URTEIL.beurteilbar) testsJe.set(c.cmd, urteil.tests);
+  }
+  return testsJe;
+}
+
+/**
+ * Eine Zeile mit Art und Tests: ein Test eines Pruefkommandos (`tests` ist er selbst), ein Test
+ * ohne Pruefkommando (`tests` leer) oder ein Text oder Verweis mit den Tests, die ihn laden oder
+ * nennen.
+ */
+function festgeschriebenZuordnen(z, alleTests, verflochten) {
+  if (alleTests.includes(z.pfad)) return { ...z, art: "test", tests: [z.pfad] };
+  if (istTestdatei(z.pfad)) return { ...z, art: "test", tests: [] };
+  const tests = alleTests.filter((test) => {
+    const zeile = verflochten().get(test) ?? {};
+    return [zeile.laedt, zeile.nennt].some((liste) => (liste ?? []).includes(z.pfad));
+  });
+  return { ...z, art: "text", tests };
+}
+
+/**
+ * Nimmt die genannten Tests eines Kommandos in `laufen` mit: zur Teilzeile, wenn es schon als
+ * Teilaufruf laeuft, sonst als eigene Teilzeile des Eintrags, der dafuer aus `ausgelassen` kommt.
+ * Ein Eintrag, der ganz laeuft, faehrt die genannten Tests ohnehin.
+ */
+function festgeschriebenMitnehmen(auswahl, config, { cmd, genannt, gesamt }, testauswahl, ort) {
+  const lauf = auswahl.laufen.find((e) => e.cmd === cmd);
+  if (lauf && !lauf.tests) return;
+  const check = normalisiere((config.buildChecks ?? []).find((c) => normalisiere(c).cmd === cmd));
+  const grund = t("grundFestgeschrieben", { tests: genannt.join(", ") });
+  const eintrag = lauf ?? auswahlEintrag(check, grund);
+  if (lauf) eintrag.grund = `${lauf.grund}; ${grund}`;
+  const zusammen = [...new Set([...(lauf?.[TESTDATEIEN] ?? []), ...genannt])].sort(vergleicheText);
+  const zeile = zusammen.length < gesamt ? testauswahl.teilzeileBauen({ ...check, stufe: STUFEN[0] }, zusammen, ort) : null;
+  delete eintrag.gefahren;
+  delete eintrag.tests;
+  if (zeile !== null) Object.assign(eintrag, { gefahren: zeile, tests: { gefahren: zusammen.length, gesamt } });
+  eintrag[TESTDATEIEN] = zusammen;
+  if (!lauf) {
+    auswahl.ausgelassen = auswahl.ausgelassen.filter((e) => e.cmd !== cmd);
+    auswahl.laufen.push(eintrag);
+  }
+}
+
+/**
+ * Der Exitcode eines Laufs: 1, wenn die festgeschriebenen Stellen der Karte den Abschluss nicht
+ * tragen oder die Hauptversion von Node von einer Pruefmaschine abweicht (Issue #3137), sonst `code`.
+ */
+function mitFestgeschrieben(code, auswahl) {
+  return auswahl.festgeschrieben?.rot === true || auswahl.nodeAbgleich?.rot === true ? 1 : code;
+}
+
+/**
+ * Der Abgleich der Hauptversion von Node mit dem Build-Dienst (Issue #3137, Plan #3123, E12, E20):
+ * nur beim Abschluss einer Karte und nur mit eingeschaltetem `nodeAbgleich`, sonst `null` ohne eine
+ * gelesene Datei. Das Ergebnis steht als Feld `nodeAbgleich` in der Zusammenfassung, die das
+ * Commit-Gate liest, und wird in jedem Lauf neu erhoben, auch vor einer Uebernahme.
+ */
+async function nodeAbgleichErheben(auswahl) {
+  if (auswahl.abschluss !== true) return null;
+  const config = ladeConfig();
+  if (config.nodeAbgleich !== true) return null;
+  const { nodeAbgleich } = await import("./checks/pruefmaschine.mjs");
+  return nodeAbgleich(config, { root: wurzel() });
+}
+
+/**
+ * Setzt den Abgleich als Feld `nodeAbgleich` in die Auswahl und seine Zeilen unter `NODE_ZEILEN`;
+ * ohne Abgleich bleibt die Auswahl, wie sie war.
+ */
+async function nodeAbgleichEinsetzen(auswahl) {
+  const abgleich = await nodeAbgleichErheben(auswahl);
+  if (abgleich === null) return;
+  const { abgleichZeilen } = await import("./checks/pruefmaschine.mjs");
+  auswahl.nodeAbgleich = abgleich;
+  auswahl[NODE_ZEILEN] = abgleichZeilen(abgleich);
+}
+
+/** Gibt die Zeilen des Abgleichs vor dem ersten Kommando aus. */
+function nodeAbgleichAusgeben(auswahl) {
+  for (const zeile of auswahl[NODE_ZEILEN] ?? []) aufStdout(`${zeile}\n`);
+}
+
+/** Die Zeile einer Stelle: mitgelaufen (als Test oder ueber ihre Tests) oder ohne Pruefkommando. */
+function festgeschriebenStellenzeile(festgeschrieben, z) {
+  const pfad = z.pfad;
+  if (festgeschrieben.keinPruefkommando.includes(pfad)) return t("festgeschriebenKeinKommando", { pfad });
+  if (z.art === "test") return t("festgeschriebenMitgelaufen", { pfad });
+  if (z.tests.length > 0) return t("festgeschriebenMitgelaufenUeber", { pfad, tests: z.tests.join(", ") });
+  return t("festgeschriebenMitgelaufenOhneTest", { pfad });
+}
+
+/** Die Zeilen der festgeschriebenen Stellen fuer den Block `Fuer den Abschlussbericht:`. */
+function festgeschriebenBerichtszeilen(festgeschrieben) {
+  if (!festgeschrieben) return [];
+  const zeilen = festgeschrieben.nichtGelesen ? [t("festgeschriebenNichtGelesen", { grund: festgeschrieben.nichtGelesen })] : [];
+  for (const z of festgeschrieben.zeilen) {
+    zeilen.push(festgeschriebenStellenzeile(festgeschrieben, z));
+    if (festgeschrieben.unveraendert.includes(z.pfad)) zeilen.push(t("festgeschriebenUnveraendert", { pfad: z.pfad }));
+  }
+  return zeilen;
 }
 
 /**
@@ -2689,7 +3374,7 @@ function auswahlPlanen(args) {
     beruehrt, direkt, ohneMuster: ohneMusterDatei, ohneZuordnung, ohnePruefung, blobBereiche, abgeleitet, abhaengig, importeUnbekannt,
   } = umAbhaengigeErweitern(
     ausImportenAbleiten(
-      zuordnen(geaendert, bereichsdefinition, freistellungenVorbereiten(config.ohnePruefung), nurBlobs),
+      zuordnen(geaendert, bereichsdefinition, freistellungenMitInstaller(config.ohnePruefung, basis, geaendert), nurBlobs),
       bereichsdefinition,
       importGraph,
     ),
@@ -3274,7 +3959,7 @@ function kommandoAusfuehren(cmd, env, grenzen = {}) {
 }
 
 /** Startet eine Kommandozeile nach `kommandoStart` und sammelt ihr Ergebnis ein. */
-function startAusfuehren(start, env, { grenzeMs = Infinity, fristMs = HAENGEN_FRIST_MS, stilleMs = Infinity } = {}) {
+function startAusfuehren(start, env, { grenzeMs = Infinity, fristMs = HAENGEN_FRIST_MS, stilleMs = Infinity, gruppeNachEnde = false } = {}) {
   // Asynchron seit Issue #1070 (Plan #1066): Gleichzeitige Kindprozesse gehen mit
   // `spawnSync` nicht. Die Ausgabe bleibt, wie sie war — erst stdout, dann stderr —,
   // und wird als Ganzes dekodiert, damit kein Zeichen an einer Stueckgrenze zerfaellt.
@@ -3285,6 +3970,8 @@ function startAusfuehren(start, env, { grenzeMs = Infinity, fristMs = HAENGEN_FR
     let haengend = false;
     let still = false;
     let stilleUhr = null;
+    let signal = null;
+    let startFehler = null;
     const uhren = [];
     const fertig = (code) => {
       if (erledigt) return;
@@ -3295,7 +3982,12 @@ function startAusfuehren(start, env, { grenzeMs = Infinity, fristMs = HAENGEN_FR
       // auf SIGTERM hin noch sauber endet.
       const ausgabe = `${Buffer.concat(stdout).toString("utf-8")}${Buffer.concat(stderr).toString("utf-8")}`;
       // Das Feld `still` fehlt ohne Abbruch nach Stille (Issue #2390) — wie `ueberObergrenzeMs`.
-      aufloesen({ gruen: code === 0 && !haengend, ausgabe, haengend, code: haengend ? null : code, ...(still ? { still } : {}) });
+      // `signal` und `startFehler` fehlen wie `still`, wenn nichts davon eintrat (Issue #3254): Der
+      // Test eines Belegs unterscheidet damit Absturz und gescheiterten Start.
+      aufloesen({
+        gruen: code === 0 && !haengend, ausgabe, haengend, code: haengend ? null : code,
+        ...(still ? { still } : {}), ...(signal && !haengend ? { signal } : {}), ...(startFehler ? { startFehler } : {}),
+      });
     };
     // stdin "ignore" (Issue #1076): Ohne Angabe waere sie eine Pipe, deren Schreibende
     // wir halten und nie schliessen. Ein Nachfahre, der von stdin liest, ohne eine
@@ -3321,9 +4013,15 @@ function startAusfuehren(start, env, { grenzeMs = Infinity, fristMs = HAENGEN_FR
       stderr.push(stueck);
       aufziehen();
     });
-    kind.on("error", () => fertig(null));
-    kind.on("close", (code) => {
+    kind.on("error", (err) => {
+      startFehler = err.message;
+      fertig(null);
+    });
+    kind.on("close", (code, beendetDurch) => {
       LAUFENDE_GRUPPEN.delete(kind.pid);
+      // Mit `gruppeNachEnde` endet auch, was der Befehl in seiner Gruppe zuruecklaesst (Issue #3254).
+      if (gruppeNachEnde && kind.pid) gruppeSignal(kind.pid, "SIGKILL");
+      signal = beendetDurch;
       fertig(code);
     });
     // Beide Uhren koennen ablaufen; abgebrochen wird einmal, und der Grund bleibt der ersten.
@@ -3599,8 +4297,35 @@ function ersterFehlschlagImBlock(zeilen) {
 function fundZeilenSchreiben(laufen) {
   for (const e of laufen.filter((l) => l.ergebnis === "rot")) {
     aufStdout(`${t("fundZeile", { cmd: e.cmd, text: (e.fund ?? "").split("\n")[0].replace(/\r$/, "") })}\n`);
+    // Die roten Testdateien als eigene Zeile (Issue #3024): Die Zeile `Verursacher` nennt nur Karten
+    // und Commits, und der Fund ist gekuerzt. Aus dieser Zeile entsteht je Testdatei eine Ursache.
+    if (e.testdateien?.length > 0) aufStdout(`${t("testdateienZeile", { cmd: e.cmd, text: e.testdateien.join(", ") })}\n`);
     if (e.art === "umgebung") aufStdout(`${t("umgebungZeile", { cmd: e.cmd, text: e.handgriff })}\n`);
   }
+}
+
+/**
+ * Je Testdatei mit fehlender Ausstattung eine Zeile (Issue #3132): Aus ihr wird in der Pruefung je
+ * Karte statt einer Reparaturkarte ein Handgriff. Sie steht im Berichtsblock und nicht davor (Issue
+ * #3159, befehl-aus-text): Vor dem Block steht die Ausgabe der Pruefkommandos, und eine Zeile dort
+ * kann ein Test selbst geschrieben haben; die Pruefung je Karte liest sie darum nur aus dem Block.
+ * `e.ausstattung` nennt nur Programme, die `fundVon` im PATH der Pruefkommandos selbst vermisst hat
+ * (Issue #3188, befehl-aus-text); die Testausgabe allein bringt keine Zeile hierher.
+ */
+function ausstattungBerichtszeilen(laufen) {
+  return laufen.filter((l) => l.ergebnis === "rot")
+    .flatMap((e) => (e.ausstattung ?? []).map(({ testdatei, programm }) => t("ausstattungZeile", { cmd: e.cmd, testdatei, programm })));
+}
+
+/**
+ * Das Feld `gewackelt` eines Eintrags, der erst bei der Wiederholung gruen wurde (Issue #1396, E5):
+ * Dauer und Ablage des Erstlaufs, dazu dessen rote Testdateien neben dem Kommando (Issue #3138, Plan
+ * #3123, E14) — daraus legt `issue repair` die Karte der Art `wackler` an. Ohne erkennbare Testdatei
+ * fehlt das Feld `testdateien`.
+ */
+function gewackeltVon(erster, erstlauf, env) {
+  const testdateien = fundVon(erster.ausgabe, { env }).testdateien ?? [];
+  return { erstDauerMs: erster.dauerMs, protokoll: erstlauf, ...(testdateien.length > 0 ? { testdateien } : {}) };
 }
 
 /**
@@ -3610,8 +4335,15 @@ function fundZeilenSchreiben(laufen) {
  * waehlt, aber nie ab der Zeile eines bestandenen Tests, dessen Name nur „Fehler“ enthaelt.
  * Hoechstens `FUND_HOECHSTENS` Zeichen. Dazu die Art: `umgebung` mit `handgriff`, wenn die
  * Ausgabe eine Zeile `Umgebung: …` oder `Environment: …` traegt, sonst `projekt`.
+ * Eine rote Testdatei, deren gescheiterte Tests alle mit der festen Zeile `Fehlende Ausstattung:
+ * <Programm>` und einem Namen aus kit/checks/ausstattung.mjs scheiterten, steht unter `ausstattung`
+ * (`[{ testdatei, programm }]`) und nicht unter `testdateien` (Issue #3132, Plan #3123, E8). Bleibt
+ * keine andere rote Testdatei, ist die Art `umgebung` mit dem Handgriff aus dem Text des Kits.
+ * Die Zeile allein genuegt dafuer nicht (Issue #3188, befehl-aus-text): Ihren Text bestimmt, wer
+ * einen Test beitraegt. Das Programm muss im `PATH` aus `env` — der Umgebung der Pruefkommandos —
+ * wirklich fehlen; liegt es dort, bleibt die Testdatei eine gewoehnliche rote Ursache.
  */
-export function fundVon(ausgabe) {
+export function fundVon(ausgabe, { env = process.env } = {}) {
   const text = String(ausgabe ?? "");
   const zeilen = text.split("\n");
   const ohneCr = zeilen.map((z) => (z.endsWith("\r") ? z.slice(0, -1) : z));
@@ -3623,9 +4355,38 @@ export function fundVon(ausgabe) {
   if (index < 0) index = kandidat((z) => z.trim() !== "");
   const fund = index < 0 ? "" : zeilen.slice(index).join("\n").slice(0, FUND_HOECHSTENS);
   const umgebung = UMGEBUNG_ZEILE.exec(text);
-  return umgebung
-    ? { fund, art: "umgebung", handgriff: umgebung[1].replace(/\r$/, "").trim() }
-    : { fund, art: "projekt" };
+  if (umgebung) return { fund, art: "umgebung", handgriff: umgebung[1].replace(/\r$/, "").trim() };
+  // Eine Testdatei, die nur an fehlender Ausstattung scheiterte, ist keine Ursache (Issue #3132, Plan #3123, E8).
+  // Ob das Programm fehlt, stellt der Pruefprozess selbst fest, nie die Testausgabe (Issue #3188).
+  const ausstattung = ausstattungJeTestdatei(ohneCr).filter(({ programm }) => !imPfad(programm, env));
+  const ohne = new Set(ausstattung.map((a) => a.testdatei));
+  const rot = testdateienVon(ohneCr, fund);
+  const testdateien = rot.filter((d) => !ohne.has(d));
+  const mitAusstattung = ausstattung.length > 0 ? { ausstattung } : {};
+  if (ausstattung.length > 0 && testdateien.length === 0) {
+    const programme = [...new Set(ausstattung.map((a) => a.programm))].join(", ");
+    return { fund, art: "umgebung", handgriff: t("handgriffAusstattung", { programme }), ...mitAusstattung };
+  }
+  return { fund, art: "projekt", ...(testdateien.length > 0 ? { testdateien } : {}), ...mitAusstattung };
+}
+
+// Dieselbe Regel wie `testdateiAus` in kit/board/reparatur.mjs: der Pfad ab `test/`, ohne Zeile und
+// Spalte; ein absoluter Pfad oder eine `file://`-Adresse verliert alles davor.
+const TESTDATEI = /(?:^|[\s(/'"`])(test\/[^\s:'"`()]+)/g;
+// Der Ort eines fehlgeschlagenen Tests im Block `✖ failing tests:` des Spec-Reporters.
+const TESTORT = /^\s*test at (\S+?):\d+:\d+\s*$/;
+
+/**
+ * Die roten Testdateien einer Ausgabe (Issue #3024), je Datei einmal, in der Reihenfolge der
+ * Ausgabe: die Orte `test at <pfad>:<zeile>:<spalte>` im Block `✖ failing tests:` der ganzen
+ * Ausgabe, nicht des gekuerzten Funds; ohne solchen Ort jeder Pfad unter `test/`, den der Fund nennt.
+ */
+function testdateienVon(zeilen, fund) {
+  const kopf = zeilen.findIndex((z) => z.trim() === "✖ failing tests:");
+  const orte = kopf < 0 ? [] : zeilen.slice(kopf + 1).map((z) => TESTORT.exec(z)?.[1]).filter(Boolean);
+  const quellen = orte.length > 0 ? orte : [fund];
+  const dateien = quellen.flatMap((q) => [...String(q).matchAll(TESTDATEI)].map((m) => m[1]));
+  return [...new Set(dateien)];
 }
 
 /**
@@ -3635,19 +4396,52 @@ export function fundVon(ausgabe) {
  * nicht gefahrenes (`nicht gestartet`) bleibt, wie es war. `vorige` ist das Feld
  * `festgefahren` der vorigen Zusammenfassung; eine dort ausgeloeste Bremse traegt der neue
  * Stand nicht weiter.
+ *
+ * `stand` ist der Abdruck des Stands dieses Laufs (`standAbdruck`, Issue #3085): Mit ihm
+ * waechst eine Folge nur, wenn sich der Stand seit ihrem letzten gezaehlten Fehlschlag
+ * geaendert hat — ein Lauf auf unveraendertem Stand ist kein Korrekturversuch. Den Stand je
+ * `cmd` traegt `staende` neben `folgen`; ohne `stand` und bei einer Folge ohne gemerkten
+ * Stand zaehlt jeder Lauf, und `staende` entfaellt.
  */
-export function festgefahrenNach(vorige, laufen) {
+export function festgefahrenNach(vorige, laufen, stand) {
   const folgen = gueltigeFolgen(vorige?.folgen);
+  const staende = gueltigeStaende(vorige?.staende, folgen);
   for (const e of laufen ?? []) {
     if (e?.ergebnis === "gruen") {
       delete folgen[e.cmd];
+      delete staende[e.cmd];
     } else if (e?.ergebnis === "rot") {
-      const fehler = typeof e.fehler === "string" ? e.fehler : "";
-      const bisher = folgen[e.cmd];
-      folgen[e.cmd] = { fehler, versuche: bisher?.fehler === fehler ? bisher.versuche + 1 : 1 };
+      fehlschlagZaehlen(folgen, staende, e, stand);
     }
   }
-  return { folgen };
+  return stand === undefined && Object.keys(staende).length === 0 ? { folgen } : { folgen, staende };
+}
+
+/** Ein roter Lauf von `e.cmd` in `folgen` und `staende`: derselbe Abdruck auf demselben Stand zaehlt nicht. */
+function fehlschlagZaehlen(folgen, staende, e, stand) {
+  const fehler = typeof e.fehler === "string" ? e.fehler : "";
+  const bisher = folgen[e.cmd];
+  const gleich = bisher?.fehler === fehler;
+  if (gleich && stand !== undefined && staende[e.cmd] === stand) return;
+  folgen[e.cmd] = { fehler, versuche: gleich ? bisher.versuche + 1 : 1 };
+  if (stand === undefined) delete staende[e.cmd];
+  else staende[e.cmd] = stand;
+}
+
+/** Die gemerkten Staende der Folgen, als Kopie; nur zu einem `cmd`, das eine Folge hat. */
+function gueltigeStaende(alt, folgen) {
+  const staende = {};
+  if (alt === null || typeof alt !== "object") return staende;
+  for (const [cmd, wert] of Object.entries(alt)) {
+    if (typeof wert === "string" && Object.hasOwn(folgen, cmd)) staende[cmd] = wert;
+  }
+  return staende;
+}
+
+/** Der Abdruck eines Stands fuer die Bremse (Issue #3085): die Hashes der Dateien, nach Pfad sortiert. */
+function standAbdruck(hashes) {
+  const paare = Object.entries(hashes ?? {}).sort(([a], [b]) => a.localeCompare(b, "en"));
+  return createHash("sha256").update(JSON.stringify(paare)).digest("hex");
 }
 
 /** Die lesbaren Folgen einer vorigen Zusammenfassung, als Kopie; alles andere faellt weg. */
@@ -3749,18 +4543,36 @@ function bremsen(auswahl, vorige) {
 }
 
 /**
- * Die Zeilen ueber die festgefahrenen Kommandos dieses Laufs (E6, E12): unbeaufsichtigt die
- * Ankuendigung des letzten erlaubten Versuchs, interaktiv den Hinweis — beides auf stderr,
- * als Zeile des Werkzeugs und nicht als Eintrag in `hinweise`.
+ * Die Ankuendigungen einen Versuch vor der Grenze (Issue #3085): je rotem Kommando dieses
+ * Laufs, dessen Folge bei `grenze - 1` steht, eine Zeile — nur unbeaufsichtigt, denn
+ * interaktiv bremst nichts. Sie gehen auf stderr und in die Berichtszeilen.
+ */
+function ankuendigungZeilen(laufen, festgefahren) {
+  if (!unbeaufsichtigt()) return [];
+  const grenze = festgefahrenGrenze();
+  return (laufen ?? [])
+    .filter((e) => e.ergebnis === "rot" && festgefahren.folgen[e.cmd]?.versuche === grenze - 1)
+    .map((e) => {
+      const f = festgefahren.folgen[e.cmd];
+      return t("nochEinVersuch", { cmd: e.cmd, versuche: f.versuche, fehler: f.fehler });
+    });
+}
+
+/**
+ * Die Zeilen ueber die festgefahrenen Kommandos dieses Laufs (E6, E12): unbeaufsichtigt einen
+ * Versuch vor der Grenze die Ankuendigung und an der Grenze die Meldung, dass der naechste
+ * Aufruf nichts mehr faehrt, interaktiv ab der Grenze den Hinweis — alles auf stderr, als
+ * Zeile des Werkzeugs und nicht als Eintrag in `hinweise`.
  */
 function festgefahrenMelden(laufen, festgefahren) {
   const grenze = festgefahrenGrenze();
   const ohneAufsicht = unbeaufsichtigt();
+  for (const zeile of ankuendigungZeilen(laufen, festgefahren)) aufStderr(`${zeile}\n`);
   for (const e of laufen) {
     const f = festgefahren.folgen[e.cmd];
     if (e.ergebnis !== "rot" || !f || f.versuche < grenze) continue;
     aufStderr(ohneAufsicht
-      ? `${t("letzterVersuch", { cmd: e.cmd, versuche: f.versuche, fehler: f.fehler })}\n`
+      ? `${t("grenzeErreicht", { cmd: e.cmd, versuche: f.versuche, fehler: f.fehler })}\n`
       : `${t("festgefahrenHinweis", { cmd: e.cmd, versuche: f.versuche, fehler: f.fehler })}\n`);
   }
 }
@@ -4155,7 +4967,9 @@ function ausfuehrungSchreiben(cmd, ergebnis, dauerMs, herkunft, ausloeser, { gle
  * Kommando.
  */
 function dauerGesamt(laufen) {
-  const gemessen = laufen.filter((e) => e.dauerMs !== null);
+  // Ein behaltener Eintrag traegt die Dauer seines Ursprungslaufs; gemessen hat sie dieser
+  // Lauf nicht (Issue #3042, Plan #3036, E6).
+  const gemessen = laufen.filter((e) => e.dauerMs !== null && e.behalten !== true);
   return gemessen.length > 0 ? gemessen.reduce((summe, e) => summe + e.dauerMs, 0) : null;
 }
 
@@ -4273,6 +5087,29 @@ export function ausfuehrungenParsen(text) {
 }
 
 /**
+ * Die Startfolge der gleichzeitigen Phase (Issue #3400): `eintraege` nach der zuletzt gemessenen
+ * Dauer, die laengste zuerst. Gemessen ist ein Kommando durch seine letzte gruene Zeile ohne
+ * Teillauf in `zeilen` (aus `ausfuehrungenLesen`); ein Kommando ohne Messung startet vor allen
+ * gemessenen. Bei gleicher Dauer und unter den ungemessenen gilt die Reihenfolge von `eintraege`.
+ * Ohne Zeilen bleibt die Reihenfolge, wie sie ist. Exportiert fuer die Tests.
+ */
+export function startfolge(eintraege, zeilen) {
+  const dauer = new Map();
+  for (const z of zeilen) {
+    if (z.ergebnis === "gruen" && !z.teil && Number.isFinite(z.dauerMs)) dauer.set(z.cmd, z.dauerMs);
+  }
+  const rang = (e) => (dauer.has(e.cmd) ? dauer.get(e.cmd) : Infinity);
+  return eintraege.map((e, stelle) => ({ e, stelle, rang: rang(e) }))
+    .sort((a, b) => (a.rang === b.rang ? a.stelle - b.stelle : b.rang - a.rang))
+    .map(({ e }) => e);
+}
+
+/** Die Warteschlange der gleichzeitigen Phase (Issue #3400); fuer eine einzige Pruefung bleibt das Protokoll ungelesen. */
+function warteschlangeBilden(erste) {
+  return erste.length > 1 ? startfolge(erste, ausfuehrungenLesen()) : [...erste];
+}
+
+/**
  * Die wirksame Grenze gleichzeitiger Pruefungen (Issue #1071): die Vorgabe, ueber die
  * Umgebungsvariable uebersteuert. Alles, was keine positive ganze Zahl ist, faellt auf die
  * Vorgabe zurueck — dieselbe Haltung wie bei `pruefdauerObergrenzeMs`.
@@ -4362,14 +5199,18 @@ function gelaufenZeilen(e, vermerk, grenzeMs, anlass) {
   // Rot auch bei der Wiederholung (Issue #1396, E12): Der Leser sieht, dass nicht ein
   // einzelner Ausreisser den Lauf rot gemacht hat.
   const ergebnis = e.wiederholt === true ? t("rotWiederholt") : e.ergebnis;
-  const zeilen = [
-    t("berichtGelaufen", { cmd: e.cmd, ergebnis, dauer: dauerText(dauerMs), zusatz: `${neben}${vermerk}`, grund: e.grund })
+  // Ein behaltenes Ergebnis lief in diesem Aufruf nicht (Issue #3044, E13): `behalten:` mit dem
+  // Lauf, aus dem es stammt, dessen Dauer und dem Grund, warum es gilt.
+  const zeilen = [e.behalten === true
+    ? t("berichtBehalten", { cmd: e.cmd, lauf: e.lauf, dauer: dauerText(dauerMs), grund: e.behaltenGrund ?? e.grund })
+    : t("berichtGelaufen", { cmd: e.cmd, ergebnis, dauer: dauerText(dauerMs), zusatz: `${neben}${vermerk}`, grund: e.grund })
       + `${obergrenzeZusatz(dauerMs, grenzeMs)}${haengt}${ablage}`,
   ];
   // Der Wackler direkt unter seiner Zeile (Issue #1396, E12, E17).
   if (e.gewackelt) {
     const erstlauf = e.gewackelt.protokoll ? t("ausgabeErstlauf", { pfad: e.gewackelt.protokoll }) : "";
-    zeilen.push(t("gewackelt", { cmd: e.cmd, erstlauf }));
+    const rote = e.gewackelt.testdateien?.length > 0 ? t("gewackeltTestdateien", { dateien: e.gewackelt.testdateien.join(", ") }) : "";
+    zeilen.push(t("gewackelt", { cmd: e.cmd, erstlauf: `${rote}${erstlauf}` }));
   }
   // Der Teilaufruf beim Abschluss direkt unter seiner Zeile (Issue #1980, E14).
   if (e.tests) zeilen.push(t("berichtTeilweise", { cmd: e.cmd, n: e.tests.gefahren, m: e.tests.gesamt }));
@@ -4476,8 +5317,30 @@ export function wartezeitZeile(wartezeitMs, wartezeitKarte) {
   return t("wartezeitKarte", { lauf, summe: dauerText(summeMs), laeufe, karte });
 }
 
-function berichtsblockSchreiben(zeilen, wartezeit) {
-  aufStdout(["", t("berichtKopf"), wartezeit, ...zeilen, ""].join("\n"));
+/**
+ * Gibt den Block `Fuer den Abschlussbericht:` aus. Mit Kartennummer (`--finish <n>`) legt er ihn
+ * zusaetzlich ohne Kopfzeile nach `.claude/berichte/<n>.checks.md` (Issue #3401), bei Gruen und bei
+ * Rot, und ueberschreibt eine vorhandene Datei: `issue report` setzt ihn dort ein, wo der Bericht
+ * die Zeile `[[checks]]` traegt. Scheitert das Schreiben, steht der Grund auf stderr; der Lauf
+ * bleibt, was er war.
+ */
+function berichtsblockSchreiben(zeilen, wartezeit, laeufeKarte, karte) {
+  const block = [wartezeit, ...laeufeZeilen(laeufeKarte), ...zeilen];
+  aufStdout(["", t("berichtKopf"), ...block, ""].join("\n"));
+  if (karte === undefined || karte === null || karte === "") return;
+  const pfad = berichtsdateiPfad(karte);
+  try {
+    mkdirSync(dirname(pfad), { recursive: true });
+    writeFileSync(pfad, `${block.join("\n")}\n`, "utf-8");
+  } catch (err) {
+    aufStderr(`${t("ausgabeNichtAbgelegt", { pfad, grund: err.message })}\n`);
+  }
+}
+
+/** `.claude/berichte/<karte>.checks.md`, die Kartennummer ohne fuehrende Nullen wie in `issue report`. */
+function berichtsdateiPfad(karte) {
+  const nummer = /^\d+$/.test(String(karte)) ? String(Number(karte)) : String(karte);
+  return join(wurzel(), ".claude", "berichte", `${nummer}.checks.md`);
 }
 
 /**
@@ -4496,6 +5359,87 @@ function wartezeitKarteNach(vorige, karte, zuschlagMs) {
   return weiter
     ? { karte, summeMs: alt.summeMs + zuschlagMs, laeufe: alt.laeufe + 1 }
     : { karte, summeMs: zuschlagMs, laeufe: 1 };
+}
+
+/**
+ * Die Zeile `Teillauf: <n> gelaufen, <m> behalten` (Issue #3044, Plan #3036, E13) — leer, wenn
+ * kein Eintrag ein behaltenes Ergebnis traegt. Gelaufen ist, was in diesem Aufruf gestartet ist.
+ */
+function teillaufBehaltenZeilen(laufen) {
+  const behalten = laufen.filter((e) => e.behalten === true).length;
+  if (behalten === 0) return [];
+  const gelaufen = laufen.filter((e) => e.behalten !== true && e.ergebnis !== "nicht gestartet").length;
+  return [t("teillaufBehalten", { gelaufen, behalten })];
+}
+
+const LAEUFE_ZAHLEN = ["voll", "vollMs", "teilweise", "teilweiseMs", "vorab", "behalten"];
+
+/**
+ * Die Laeufe der Karte nach diesem Aufruf (Issue #3044, Plan #3036, E10) — oder `undefined`
+ * ohne Kartennummer. Nach dem Muster von `wartezeitKarteNach`: Dieselbe Karte zaehlt weiter, eine
+ * andere oder ein unlesbares Feld beginnt neu. `aufruf` ist `{ art, dauerMs, vorabGelaufen,
+ * behalten }` mit `art` `voll`, `teilweise` oder `vorab`; `null` bei einer Uebernahme, die nicht
+ * zaehlt. Voll ist ein Aufruf ohne behaltenes Ergebnis, der ueber die Vorphase hinauskam,
+ * teilweise einer mit mindestens einem behaltenen, vorab einer, der in der Vorphase rot endete.
+ */
+function laeufeKarteNach(vorige, karte, aufruf) {
+  if (karte === undefined) return undefined;
+  const alt = vorige?.laeufeKarte;
+  const weiter = alt && alt.karte === karte && LAEUFE_ZAHLEN.every((f) => Number.isFinite(alt[f]))
+    && Array.isArray(alt.vorabGelaufen) && alt.vorabGelaufen.every((c) => typeof c === "string");
+  const neu = weiter
+    ? { ...alt, vorabGelaufen: [...alt.vorabGelaufen] }
+    : { karte, voll: 0, vollMs: 0, teilweise: 0, teilweiseMs: 0, vorab: 0, vorabGelaufen: [], behalten: 0 };
+  if (aufruf === null) return neu;
+  for (const cmd of aufruf.vorabGelaufen) if (!neu.vorabGelaufen.includes(cmd)) neu.vorabGelaufen.push(cmd);
+  neu.behalten += aufruf.behalten;
+  if (aufruf.art === "vorab") neu.vorab += 1;
+  else {
+    neu[aufruf.art] += 1;
+    neu[`${aufruf.art}Ms`] += aufruf.dauerMs;
+  }
+  return neu;
+}
+
+/**
+ * Wie ein Aufruf nach E10 zaehlt (Issue #3044): `vorab`, wenn er in der Vorphase rot endete,
+ * sonst `teilweise` mit mindestens einem behaltenen Ergebnis aus einem frueheren Aufruf, sonst
+ * `voll`. Was nach dem Nachformatieren aus dem Durchgang davor gilt (`lauf` dieses Aufrufs), ist
+ * in diesem Aufruf gelaufen und zaehlt nicht als behalten.
+ */
+function aufrufVon(stand, lauf, dauerMs, vorabGelaufen) {
+  const behalten = stand.laufen.filter((e) => e.behalten === true && e.lauf !== lauf).length;
+  let art = behalten > 0 ? "teilweise" : "voll";
+  if (stand.vorabRot) art = "vorab";
+  return { art, dauerMs, vorabGelaufen, behalten };
+}
+
+/** Die vorhandenen Felder je Karte; ein fehlendes faellt beim Schreiben weg. */
+function karteFelder(felder) {
+  return Object.fromEntries(Object.entries(felder).filter(([, wert]) => wert));
+}
+
+/**
+ * Was jede fruehere Fassung eines Aufrufs von derselben Karte unveraendert weiterreicht: die
+ * Wartezeit (Issue #1069) und die Laeufe (Issue #3044) — stirbt der Lauf, beginnt der naechste
+ * nicht bei null.
+ */
+function karteVorher(vorige, karte) {
+  if (karte === undefined) return {};
+  return karteFelder({
+    wartezeitKarte: vorige?.wartezeitKarte?.karte === karte ? vorige.wartezeitKarte : undefined,
+    laeufeKarte: vorige?.laeufeKarte?.karte === karte ? vorige.laeufeKarte : undefined,
+  });
+}
+
+/** Die Zeile `Laeufe:` unter der Wartezeit (Issue #3044, E13), ohne Kartennummer keine. */
+function laeufeZeilen(laeufeKarte) {
+  if (!laeufeKarte) return [];
+  const { voll, vollMs, teilweise, teilweiseMs, vorab, vorabGelaufen, behalten } = laeufeKarte;
+  return [t("laeufeKarte", {
+    voll, vollDauer: dauerText(vollMs), teilweise, teilweiseDauer: dauerText(teilweiseMs), vorab,
+    kommandos: vorabGelaufen.length > 0 ? vorabGelaufen.join(", ") : t("laeufeKeine"), behalten,
+  })];
 }
 
 /**
@@ -4542,7 +5486,7 @@ function msSeit(startNs) {
   return Math.round(Number(process.hrtime.bigint() - startNs) / 1e6);
 }
 
-function schreibeZusammenfassung(daten) {
+function schreibeZusammenfassung(daten, { karte } = {}) {
   const pfad = zusammenfassungPfad();
   try {
     mkdirSync(dirname(pfad), { recursive: true });
@@ -4551,6 +5495,17 @@ function schreibeZusammenfassung(daten) {
     // Die Datei ist die Datenquelle des Runners; ihr Ausfall darf nicht
     // stillschweigend durchgehen, auch nicht bei gruenen Checks.
     fail(t("zusammenfassungNichtGeschrieben", { pfad, grund: err.message }));
+  }
+  // Ein Lauf mit `--finish` legt jede Fassung zusaetzlich als Grundlage der Karte ab (Issue
+  // #3040, E5) — auch die unabgeschlossenen: Bricht er ab, steht die Grundlage unabgeschlossen
+  // da und gilt nicht. `--area` schliesst `--finish` aus (`pruefeKombinationen`).
+  if (daten.abschluss === true && (daten.bereichWahl ?? null) === null) {
+    const grundlage = grundlagePfad();
+    try {
+      writeFileSync(grundlage, JSON.stringify({ ...daten, karte: karte ?? null }, null, 2) + "\n", "utf-8");
+    } catch (err) {
+      fail(t("zusammenfassungNichtGeschrieben", { pfad: grundlage, grund: err.message }));
+    }
   }
   return pfad;
 }
@@ -4703,6 +5658,871 @@ function zuletztRote(alt, auswahl, hashes, configHash) {
 }
 
 /**
+ * Welche gruenen Ergebnisse ein Abschluss nach einer Korrektur behalten darf (Issue #3040,
+ * Plan #3036, E2–E5, E7; Fachplan #2773, Kriterien 2 und 3). `vorige` ist die Grundlage der
+ * Karte (`grundlagePfad`), `auswahl`, `hashes` und `configHash` beschreiben den jetzigen Lauf.
+ * Rueckgabe: je Pruefung aus `auswahl.laufen`, in deren Reihenfolge, `{ cmd, behalten, grund }`
+ * und bei einem gemessenen Ergebnis `lauf`, der Zeitpunkt des Laufs, aus dem es stammt.
+ *
+ *   - Dieselbe Pruefung ist es nur bei gleichem Kommando, gleicher gefahrener Befehlszeile
+ *     (die Teilzeile nach Tests aus Issue #1980 eingeschlossen), abgeschlossenem Vorlauf,
+ *     zutreffendem `gleicheAuswahlBasis` und gleicher Kartennummer (E5).
+ *   - Ein Rot oder ein `nicht gestartet` wird nie behalten (E7, Issue #1742).
+ *   - Gemessen wird am Unterschied der Blob-Hashes zwischen dem Lauf, aus dem das Gruen
+ *     stammt, und dem jetzigen Stand (E2). Ein Eintrag mit `lauf` misst gegen die Hashes
+ *     dieses Laufs in `laeufe`, sonst gegen `hashes` der Grundlage. Die unterschiedlichen
+ *     Dateien gehen durch dieselbe Zuordnung wie die Auswahl, mit Diff zwischen beiden
+ *     Staenden: Zeilen, die nur Blob oder Stempel sind, loesen keinen Bereich aus.
+ *     `entscheidung` sagt dann je Pruefung, ob sie erneut laeuft.
+ *   - `always` und Pruefungen ohne Bereich behalten nur, wenn sich seit ihrem Lauf keine
+ *     Datei geaendert hat (E4) — das folgt aus `entscheidung`, die beide immer laufen laesst.
+ *   - Nichts wird behalten, wenn der Anker nicht aufloesbar ist, die Importe nicht erhebbar
+ *     sind oder die Korrektur selbst eine Datei ohne Muster beruehrt (E3). Eine Datei ohne
+ *     Muster aus dem frueheren Stand, die die Korrektur nicht aendert, zaehlt nicht: Sie
+ *     steht in keinem Unterschied.
+ *
+ * Jeder Zweifel faellt auf „nicht behalten" — dieselbe Richtung wie ueberall hier. `root` und
+ * `config` setzen die Tests; im Lauf gelten Wurzel und Config des Aufrufs.
+ */
+export function behalteneErgebnisse(vorige, auswahl, hashes, configHash, karte, { root = wurzel(), config = null } = {}) {
+  const voraussetzung = behaltenVoraussetzung(vorige, auswahl, configHash, karte, root);
+  if (voraussetzung !== null) return auswahl.laufen.map((e) => ({ cmd: e.cmd, behalten: false, grund: voraussetzung }));
+  const cfg = config === null ? ladeConfig() : normalisiereConfig(config).config;
+  const ctx = {
+    vorige,
+    hashes,
+    basis: auswahl.basis,
+    cfg,
+    root,
+    checks: new Map((cfg.buildChecks ?? []).map((c) => normalisiere(c)).map((c) => [c.cmd, c])),
+    korrekturen: new Map(),
+  };
+  return auswahl.laufen.map((e) => behaltenJe(e, ctx));
+}
+
+/** Warum aus `vorige` fuer diesen Lauf gar nichts gilt — oder `null`, wenn es gelten kann. */
+function behaltenVoraussetzung(vorige, auswahl, configHash, karte, root) {
+  if (vorige === null || typeof vorige !== "object") return t("behaltenKeineGrundlage");
+  if (karte === null || karte === undefined || String(vorige.karte ?? "") !== String(karte)) {
+    return t("behaltenAndereKarte", { karte: vorige.karte ?? "-" });
+  }
+  if (!gleicheAuswahlBasis(vorige, auswahl, configHash)) return t("behaltenAndereAuswahl");
+  if (ankerAufloesen(auswahl.basis, root) === null) return t("behaltenAnkerUnbekannt", { basis: auswahl.basis });
+  return null;
+}
+
+/** Das Urteil ueber einen Eintrag der jetzigen Auswahl. */
+function behaltenJe(eintrag, ctx) {
+  const nicht = (grund, lauf) => ({ cmd: eintrag.cmd, behalten: false, grund, ...(lauf ? { lauf } : {}) });
+  const alt = ctx.vorige.laufen.find((e) => e?.cmd === eintrag.cmd);
+  if (!alt) return nicht(t("behaltenKeinErgebnis"));
+  if (alt.ergebnis !== "gruen") return nicht(t("behaltenNichtGruen", { ergebnis: alt.ergebnis ?? "-" }));
+  if (befehlszeile(alt) !== befehlszeile(eintrag)) return nicht(t("behaltenAndereZeile"));
+  const lauf = typeof alt.lauf === "string" ? alt.lauf : ctx.vorige.zeitpunkt;
+  // Der Lauf der Grundlage selbst steht auch ohne Eintrag in `laeufe` fest: ihre `hashes`.
+  const herkunft = laufHashes(ctx.vorige, lauf);
+  if (herkunft === null) return nicht(t("behaltenStandUnbekannt", { lauf }), lauf);
+  if (!ctx.korrekturen.has(lauf)) ctx.korrekturen.set(lauf, korrekturMessen(herkunft, ctx));
+  const korrektur = ctx.korrekturen.get(lauf);
+  if (korrektur.dateien.length === 0) return { cmd: eintrag.cmd, behalten: true, grund: t("behaltenUnveraendert", { lauf }), lauf };
+  if (korrektur.zweifel !== null) return nicht(korrektur.zweifel, lauf);
+  const check = ctx.checks.get(eintrag.cmd) ?? { cmd: eintrag.cmd };
+  const ergebnis = entscheidung(check, korrektur.beruehrt, korrektur.blobBereiche);
+  return { cmd: eintrag.cmd, behalten: !ergebnis.laeuft, grund: t("behaltenSeit", { grund: ergebnis.grund, lauf }), lauf };
+}
+
+/** Der Wert eines Pfads in einer Hash-Tafel; `undefined`, wenn er fehlt (Stand des Ankers). */
+const hashVon = (tafel, pfad) => (Object.hasOwn(tafel, pfad) ? tafel[pfad] : undefined);
+
+/**
+ * Die Korrektur zwischen dem Stand `alt` (Hashes eines Laufs) und dem jetzigen, zugeordnet wie
+ * die Auswahl in `auswahlPlanen` (E2): `dateien` mit anderem Hash, `beruehrt` und
+ * `blobBereiche` fuer `entscheidung`, `zweifel` mit Grund, wenn nichts behalten werden darf (E3).
+ */
+function korrekturMessen(alt, { hashes, basis, cfg, root }) {
+  const dateien = unterschiedeneDateien(alt, hashes);
+  if (dateien.length === 0) return { dateien, zweifel: null };
+  return korrekturZuordnen(dateien, nurBlobsZwischen(alt, hashes, dateien, basis, root), { cfg, root });
+}
+
+/** Die Pfade, deren Hash sich zwischen den Tafeln `alt` und `neu` unterscheidet, sortiert. */
+function unterschiedeneDateien(alt, neu) {
+  return [...new Set([...Object.keys(alt), ...Object.keys(neu)])]
+    .filter((pfad) => hashVon(alt, pfad) !== hashVon(neu, pfad))
+    .sort(vergleicheText);
+}
+
+/**
+ * Die Zuordnung der Korrektur `dateien` wie in `auswahlPlanen`; `nurBlobs` sind die Dateien, deren
+ * Unterschied nur Blob- und Stempelzeilen traegt. Geteilt von `korrekturMessen` (Abschluss) und
+ * `grundlageKorrektur` (Prueflauf, Issue #3060).
+ */
+function korrekturZuordnen(dateien, nurBlobs, { cfg, root }) {
+  const bereichsdefinition = bereicheVorbereiten(cfg.checkAreas ?? {});
+  const importGraph = einmal(() => importeureErheben(root));
+  const zuordnung = umAbhaengigeErweitern(
+    ausImportenAbleiten(
+      zuordnen(dateien, bereichsdefinition, freistellungenVorbereiten(cfg.ohnePruefung), nurBlobs),
+      bereichsdefinition,
+      importGraph,
+    ),
+    dateien,
+    nurBlobs,
+    bereichsdefinition,
+    importGraph,
+  );
+  let zweifel = null;
+  if (zuordnung.ohneMuster !== null) zweifel = ohneMusterGrund(zuordnung.ohneZuordnung);
+  else if (zuordnung.importeUnbekannt) zweifel = importeUnbekanntGrund();
+  return { dateien, zweifel, beruehrt: zuordnung.beruehrt, blobBereiche: zuordnung.blobBereiche };
+}
+
+/**
+ * Die Dateien aus `dateien`, deren Unterschied zwischen beiden Staenden nur aus Blob- und
+ * Stempelzeilen besteht (Issue #3040, E2) — wie `nurBlobsGeaendert`, nur zwischen zwei
+ * Blobs statt gegen den Anker. Ein Pfad, der in einer Tafel fehlt, steht dort auf dem Stand
+ * des Ankers. Fehlt ein Blob (geloescht, nie abgelegt) oder scheitert git, beruehrt die Datei
+ * ihre Bereiche wie jede andere.
+ */
+function nurBlobsZwischen(alt, neu, dateien, basis, root) {
+  const ergebnis = new Set();
+  blobsAblegen(dateien.filter((pfad) => typeof hashVon(neu, pfad) === "string"), root);
+  for (const pfad of dateien) {
+    const von = blobAm(alt, pfad, basis, root);
+    const bis = blobAm(neu, pfad, basis, root);
+    if (von === null || bis === null) continue;
+    const diff = gitIn(root, "diff", "--no-color", "--no-ext-diff", "-U0", von, bis);
+    if (diff.status !== 0) continue;
+    const zeilen = diff.stdout.split(/\r?\n/);
+    const kopfEnde = zeilen.findIndex((zeile) => zeile.startsWith("@@"));
+    if (kopfEnde >= 0 && nurBlobsZeilen(pfad, zeilen.slice(kopfEnde))) ergebnis.add(pfad);
+  }
+  return ergebnis;
+}
+
+/** Der Blob eines Pfads in einer Hash-Tafel; fehlt er dort, der am Anker; sonst `null`. */
+function blobAm(tafel, pfad, basis, root) {
+  const wert = hashVon(tafel, pfad);
+  if (wert !== undefined) return typeof wert === "string" ? wert : null;
+  const res = gitIn(root, "rev-parse", "--verify", "--quiet", `${basis}:${pfad}`);
+  const blob = res.status === 0 ? res.stdout.trim() : "";
+  return blob === "" ? null : blob;
+}
+
+/**
+ * Legt die Blobs der vorhandenen `pfade` im Objektspeicher ab (Issue #3040), damit ein
+ * spaeterer Abschluss den Unterschied zu diesem Stand zeilenweise lesen kann. Ein Versuch:
+ * Scheitert er, fehlt spaeter nur der Diff, und die Datei beruehrt ihre Bereiche.
+ */
+function blobsAblegen(pfade, root = wurzel()) {
+  const vorhanden = pfade.filter((pfad) => existsSync(join(root, pfad)));
+  if (vorhanden.length === 0) return;
+  gitSpawn(["hash-object", "-w", "--stdin-paths"], { cwd: root, encoding: "utf-8", input: `${vorhanden.join("\n")}\n` });
+}
+
+/** Die Grundlage der Karte (`grundlagePfad`), wie sie liegt, oder `null` — wie `vorigeZusammenfassung`. */
+function vorigeGrundlage() {
+  try {
+    const alt = JSON.parse(readFileSync(grundlagePfad(), "utf-8"));
+    return alt !== null && typeof alt === "object" ? alt : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Die Hashes des Laufs `lauf` einer Grundlage: aus `laeufe`, sonst die der Grundlage selbst; oder `null`. */
+function laufHashes(grundlage, lauf) {
+  const tafel = grundlage.laeufe?.[lauf] ?? (lauf === grundlage.zeitpunkt ? grundlage.hashes : null);
+  return tafel !== null && typeof tafel === "object" ? tafel : null;
+}
+
+/**
+ * Die behaltenen Ergebnisse eines Abschlusses (Issue #3041, Plan #3036, E6, E8): je Pruefung,
+ * deren gruenes Ergebnis aus der Grundlage der Karte gilt (`behalteneErgebnisse`), der Eintrag
+ * fuer `laufen`, die Hashes seines Laufs und der Grund. Rueckgabe: `Map` cmd → `{ eintrag,
+ * hashes, grund }`, leer, wenn nichts gilt.
+ *
+ * Ein behaltener Eintrag nimmt `ergebnis`, `dauerMs`, `lauf`, `hinweise` und `meldungen` mit,
+ * nicht `gewackelt`, `wiederholt`, `haengend` und `protokoll`: Ein alter Wackler erschiene sonst
+ * in jedem weiteren Lauf erneut, und `protokolleAufraeumen` loeschte, worauf er zeigt. Die
+ * Budget-Zahlen unter seinen Meldungen fallen weg; sie erhebt jeder Lauf neu (wie `uebernehmen`).
+ * `grundlage` ist die der Karte; nach dem Nachformatieren der Durchgang davor (Issue #3043).
+ */
+function behaltenVorbereiten(auswahl, hashes, configHash, karte, grundlage = vorigeGrundlage()) {
+  const behalten = new Map();
+  for (const urteil of behalteneErgebnisse(grundlage, auswahl, hashes, configHash, karte)) {
+    const alt = urteil.behalten ? grundlage.laufen.find((e) => e?.cmd === urteil.cmd) : null;
+    const herkunft = alt ? laufHashes(grundlage, urteil.lauf) : null;
+    if (herkunft === null) continue;
+    const meldungen = Array.isArray(alt.meldungen)
+      ? alt.meldungen.filter((m) => m !== null && typeof m === "object" && !istBudgetMeldung(m))
+      : [];
+    behalten.set(urteil.cmd, {
+      grund: urteil.grund,
+      hashes: herkunft,
+      eintrag: {
+        ergebnis: "gruen",
+        dauerMs: typeof alt.dauerMs === "number" ? alt.dauerMs : null,
+        lauf: urteil.lauf,
+        behalten: true,
+        // Warum das Ergebnis gilt — die Zeile `behalten:` im Bericht nennt ihn (Issue #3044, E13).
+        behaltenGrund: urteil.grund,
+        ...(Array.isArray(alt.hinweise) ? { hinweise: alt.hinweise } : {}),
+        meldungen,
+      },
+    });
+  }
+  return behalten;
+}
+
+/**
+ * Das Feld `laeufe` der Zusammenfassung (Issue #3041, E6): je Lauf, den ein Eintrag in `laufen`
+ * noch nennt, dessen Hashes — fuer die gemessenen die dieses Aufrufs, fuer die behaltenen die
+ * ihres Ursprungslaufs. Daran misst der naechste Abschluss jedes Ergebnis gegen seinen Stand.
+ */
+function laeufeVon(laufen, { zeitpunkt, hashes, behalten }) {
+  const tafelVon = (e) => {
+    if (e.behalten === true) return behalten?.get(e.cmd)?.hashes ?? null;
+    return e.lauf === zeitpunkt ? hashes : null;
+  };
+  const laeufe = {};
+  for (const e of laufen) {
+    if (typeof e.lauf !== "string" || Object.hasOwn(laeufe, e.lauf)) continue;
+    const tafel = tafelVon(e);
+    if (tafel) laeufe[e.lauf] = tafel;
+  }
+  return laeufe;
+}
+
+/** Die Felder `laeufe` (nur als Objekt) und `karte` einer Zusammenfassung (Issue #3041, E6). */
+function nachweisFelder(laeufe, karte) {
+  return { ...(laeufe !== null && typeof laeufe === "object" ? { laeufe } : {}), karte: karte ?? null };
+}
+
+/**
+ * Der Durchgang vor dem Nachformatieren als Grundlage (Issue #3043, Plan #3036, E9): dieselbe
+ * Form, die `schreibeZusammenfassung` als Grundlage der Karte ablegt, abgeschlossen und mit den
+ * Hashes je Lauf — so entscheidet `behalteneErgebnisse` nach dem Fix wie nach einer Korrektur.
+ * `null` ausser beim Abschluss ohne `--fresh`: Dort allein werden gruene Ergebnisse behalten.
+ */
+function nachFixGrundlage(auswahl, stand, { zeitpunkt, hashes, configHash, karte, frisch = false }) {
+  if (auswahl.abschluss !== true || frisch) return null;
+  return {
+    ...auswahl,
+    laufen: stand.laufen,
+    zeitpunkt,
+    hashes,
+    configHash,
+    abgeschlossen: true,
+    laeufe: laeufeVon(stand.laufen, { zeitpunkt, hashes, behalten: stand.behalten }),
+    karte: karte ?? null,
+  };
+}
+
+/**
+ * Der zweite Durchgang nach dem Nachformatieren (Issue #3043, E9): mit einer Grundlage aus
+ * `nachFixGrundlage` ueber die Pruefungen ohne behaltenes Ergebnis, sonst — oder wenn nichts
+ * behalten wird — ueber alles.
+ */
+async function nachFixDurchgang(vorFix, { auswahl, hashes, configHash, karte }, durchgang) {
+  const behalten = vorFix === null ? null : behaltenVorbereiten(auswahl, hashes, configHash, karte, vorFix);
+  return (await behaltenDurchgang(behalten, auswahl, durchgang)) ?? durchgang(null);
+}
+
+/**
+ * Der eine Durchgang eines Abschlusses mit behaltenen Ergebnissen (Issue #3041, E8): nennt sie
+ * und faehrt `durchgang` ueber die uebrigen. `null`, wenn nichts behalten wird — dann faehrt der
+ * Aufrufer den vollen Lauf.
+ */
+function behaltenDurchgang(behalten, auswahl, durchgang, start = "behaltenStart") {
+  if (behalten === null || behalten.size === 0) return null;
+  aufStdout(`\n${t(start, { anzahl: behalten.size })}\n`);
+  for (const [cmd, b] of behalten) aufStdout(`${t("behaltenZeile", { cmd, grund: b.grund })}\n`);
+  return durchgang(new Set(auswahl.laufen.map((e) => e.cmd).filter((cmd) => !behalten.has(cmd))), behalten);
+}
+
+// --- Grundlage des Prueflaufs (Issue #3060, Plan #3056, E1–E4, E10) ---------------------------
+
+/** Die Kennung der Datei einer Grundlage und ihre Fassung; eine andere Form gilt als unlesbar. */
+const GRUNDLAGE_ART = "kit-pruefgrundlage";
+const GRUNDLAGE_FASSUNG = 1;
+
+/** Die Config-Datei, deren Aenderung je Pruefung statt als Datei gemessen wird (E3). */
+const CONFIG_PFAD = ".claude/workflow.config.json";
+
+/**
+ * Die gemeinsamen Einstellungen ausser `checkAreas` (E3): Sie betreffen jede Pruefung, darum
+ * laeuft nach ihrer Aenderung alles. `checkAreas` wird je Bereich verglichen.
+ */
+const GEMEINSAM_UEBRIGE = ["ohnePruefung", "pruefGrenzen", "mutationGuete", "strenge", "strengeUebersteuerung"];
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+/** Loest die Pfade von `--baseline` und `--baseline-out` gegen das Verzeichnis des Aufrufs auf. */
+function grundlagePfadeAufloesen(args, aufruf) {
+  for (const feld of ["grundlage", "grundlageAus", "entscheidungNur", "entscheidung"]) {
+    if (args[feld] !== undefined) args[feld] = resolve(aufruf, args[feld]);
+  }
+}
+
+/** Die Kennung des Laufs: `GITHUB_RUN_ID`, sonst `CI_PIPELINE_ID`, ohne beide `zeitpunkt` (E4). */
+function laufKennung(zeitpunkt, env = umgebungsVariablen()) {
+  return env.GITHUB_RUN_ID || env.CI_PIPELINE_ID || zeitpunkt;
+}
+
+/** Die Laufzeitumgebung (E10): Hauptversion von Node und Plattform, nicht Runner und genaue Version. */
+function laufzeitumgebung() {
+  return { node: process.versions.node.split(".")[0], plattform: process.platform };
+}
+
+/**
+ * Warum eine Laufzeitumgebung `alt` (Node-Hauptversion und Plattform) nicht die jetzige ist, oder
+ * `null` — gemeinsam fuer Grundlage und Entscheidung (Issue #3097).
+ */
+function umgebungAbweichung(alt) {
+  const jetzt = laufzeitumgebung();
+  if (alt.node === jetzt.node && alt.plattform === jetzt.plattform) return null;
+  const text = (u) => `node ${u.node ?? "-"} ${u.plattform ?? "-"}`;
+  return t("grundlageUmgebung", { alt: text(alt), neu: text(jetzt) });
+}
+
+/** Der volle Stand des Ankers, oder `null`, wenn er nicht aufloesbar ist. */
+function hauptzweigVon(basis, root = wurzel()) {
+  const res = gitIn(root, "rev-parse", "--verify", "--quiet", `${basis}^{commit}`);
+  const sha = res.status === 0 ? res.stdout.trim() : "";
+  return sha === "" ? null : sha;
+}
+
+/** Der Abdruck eines Texts von `pfad` ohne seine Blob- und Stempelzeilen (E2). */
+function abdruckOhneBlobs(pfad, text) {
+  return sha256(text.split(/\r?\n/).filter((zeile) => !istBlobOderStempel(pfad, zeile)).join("\n"));
+}
+
+/** Der zweite Abdruck je Datei der Tafel `hashes`; eine geloeschte Datei hat keinen. */
+function abdrueckeOhneBlobs(hashes, root = wurzel()) {
+  const abdruecke = {};
+  for (const [pfad, hash] of Object.entries(hashes)) {
+    if (typeof hash !== "string") continue;
+    try {
+      abdruecke[pfad] = abdruckOhneBlobs(pfad, readFileSync(join(root, pfad), "utf-8"));
+    } catch { /* nicht lesbar: ohne zweiten Abdruck beruehrt die Datei ihre Bereiche */ }
+  }
+  return abdruecke;
+}
+
+/**
+ * Der zweite Abdruck je Datei fuer `--baseline-out` aus demselben Stand wie `hashes`, gebildet vor
+ * dem ersten Kommando (Issue #3079): Aendert ein Pruefprozess eine erfasste Datei, bezeugte ein
+ * spaeter gelesener Abdruck einen Stand, den keine Pruefung gesehen hat. Ohne `--baseline-out` `null`.
+ */
+function grundlageAbdrueckeVorab(args, hashes) {
+  return args.grundlageAus === undefined ? null : abdrueckeOhneBlobs(hashes);
+}
+
+/** Der zweite Abdruck von `pfad` am Anker, oder `null`, wenn es ihn dort nicht gibt. */
+function abdruckAmAnker(pfad, basis, root) {
+  const res = gitIn(root, "cat-file", "blob", `${basis}:${pfad}`);
+  return res.status === 0 ? abdruckOhneBlobs(pfad, res.stdout) : null;
+}
+
+/** Der zweite Abdruck von `pfad` in einem Stand (`{ hashes, ohneBlobs }`), sonst der am Anker. */
+function abdruckIn(stand, pfad, basis, root) {
+  if (!Object.hasOwn(stand.hashes, pfad)) return abdruckAmAnker(pfad, basis, root);
+  const wert = stand.ohneBlobs?.[pfad];
+  return typeof wert === "string" ? wert : null;
+}
+
+/** Der Abdruck eines Eintrags in `buildChecks` (E3): Kommando, Stufe, Bereich, Grenzen. */
+const pruefAbdruck = (check) => sha256(JSON.stringify(check));
+
+/**
+ * Die Abdruecke der Einstellungen (E3): je Pruefung ihr Eintrag, `checkAreas` je Bereich, die
+ * uebrigen gemeinsamen zusammen, und der Rest der Config, der an keiner Pruefung haengt.
+ */
+function configAbdruecke(config) {
+  const checks = {};
+  for (const c of (config.buildChecks ?? []).map((e) => normalisiere(e))) checks[c.cmd] = pruefAbdruck(c);
+  const checkAreas = {};
+  for (const [name, muster] of Object.entries(config.checkAreas ?? {})) checkAreas[name] = sha256(JSON.stringify(muster));
+  const uebrige = sha256(JSON.stringify(GEMEINSAM_UEBRIGE.map((feld) => config[feld] ?? null)));
+  const ausserhalb = new Set(["buildChecks", "checkAreas", ...GEMEINSAM_UEBRIGE]);
+  const rest = sha256(JSON.stringify(Object.entries(config).filter(([feld]) => !ausserhalb.has(feld))));
+  return { checks, gemeinsam: { checkAreas, uebrige }, rest };
+}
+
+/** Ob `g` die Form einer Grundlage hat. */
+function istGrundlage(g) {
+  const objekt = (w) => w !== null && typeof w === "object" && !Array.isArray(w);
+  return objekt(g) && g.art === GRUNDLAGE_ART && g.fassung === GRUNDLAGE_FASSUNG && g.abgeschlossen === true
+    && Array.isArray(g.laufen) && g.laufen.every((e) => objekt(e) && typeof e.cmd === "string")
+    && objekt(g.laeufe) && objekt(g.checks) && objekt(g.gemeinsam) && objekt(g.gemeinsam.checkAreas)
+    && objekt(g.umgebung) && typeof g.stufe === "string";
+}
+
+/** Die Felder, in denen alle Grundlagen eines Verzeichnisses uebereinstimmen muessen. */
+const GRUNDLAGE_GLEICH = ["stufe", "hotfix", "nachholen", "hauptzweig", "umgebung", "checks", "gemeinsam"];
+
+/**
+ * Liest die Grundlage aus `pfad` (E4): eine Datei, oder alle `*.json` eines Verzeichnisses,
+ * zusammengefuehrt. Rueckgabe: `{ grundlage }` oder `{ grund }`, warum keine gilt — fehlend,
+ * unlesbar, ohne die Form einer Grundlage oder uneinheitlich. Die einzelne Datei eines Laufs ohne
+ * Kennung des Build-Diensts (Issue #3071, Pro ohne Build-Dienst) traegt zusaetzlich `einzeln`: Als
+ * Herkunft gilt dann der Lauf, den sie mit Zeitpunkt und Commit nennt.
+ */
+export function grundlageLesen(pfad) {
+  let dateien;
+  let einzeln;
+  try {
+    einzeln = !statSync(pfad).isDirectory();
+    dateien = !einzeln
+      ? readdirSync(pfad).filter((name) => name.endsWith(".json") && name !== VOLLSTAENDIG_DATEI).sort(vergleicheText).map((name) => join(pfad, name))
+      : [pfad];
+  } catch {
+    return { grund: t("grundlageFehlt", { pfad }) };
+  }
+  if (dateien.length === 0) return { grund: t("grundlageFehlt", { pfad }) };
+  const teile = [];
+  for (const datei of dateien) {
+    let g;
+    try {
+      g = JSON.parse(readFileSync(datei, "utf-8"));
+    } catch (err) {
+      return { grund: t("grundlageUnlesbar", { pfad: datei, grund: err.message }) };
+    }
+    if (!istGrundlage(g)) return { grund: t("grundlageUnlesbar", { pfad: datei, grund: t("grundlageKeineForm") }) };
+    teile.push(g);
+  }
+  const eingang = grundlagenZusammenfuehren(teile, pfad);
+  // Die Grundlagendatei eines Laufs ohne Build-Dienst: eine Datei, deren Kennung der Zeitpunkt ist (Issue #3071).
+  const lokal = einzeln && eingang.grundlage !== undefined && eingang.grundlage.lauf === eingang.grundlage.zeitpunkt;
+  return lokal ? { ...eingang, einzeln: true } : eingang;
+}
+
+/** Fuehrt die Grundlagen der Testteile eines Laufs zu einer zusammen (E4). */
+function grundlagenZusammenfuehren(teile, pfad) {
+  const [erste, ...weitere] = teile;
+  const uneinheitlich = (feld) => ({ grund: t("grundlageUneinheitlich", { pfad, feld }) });
+  for (const feld of GRUNDLAGE_GLEICH) {
+    if (weitere.some((g) => JSON.stringify(g[feld] ?? null) !== JSON.stringify(erste[feld] ?? null))) return uneinheitlich(feld);
+  }
+  const laufen = [];
+  const laeufe = {};
+  for (const g of teile) {
+    for (const e of g.laufen) {
+      if (laufen.some((l) => l.cmd === e.cmd)) return uneinheitlich(e.cmd);
+      laufen.push(e);
+    }
+    for (const [lauf, stand] of Object.entries(g.laeufe)) {
+      if (Object.hasOwn(laeufe, lauf) && JSON.stringify(laeufe[lauf]) !== JSON.stringify(stand)) return uneinheitlich(lauf);
+      laeufe[lauf] = stand;
+    }
+  }
+  return { grundlage: { ...erste, laufen, laeufe } };
+}
+
+/**
+ * Warum aus der Grundlage gar nichts gilt — oder `null` (E3, E10). Alles laeuft, wenn sie fehlt
+ * oder unlesbar ist, ganz gruen war (ausser mit `--baseline-not-green`, Issue #3099), aus einer
+ * anderen Auswahl stammt, der Hauptzweig sich bewegt
+ * hat, die Laufzeitumgebung abweicht, eine gemeinsame Einstellung fuer alle sich geaendert hat
+ * oder der Mensch `--fresh` getippt hat.
+ */
+function grundlageVoraussetzung(eingang, { auswahl, abdruecke, hauptzweig, frisch, voll = false }) {
+  // Der verlangte volle Prueflauf aus der Nachricht des Commits (Issue #3061) vor allem anderen:
+  // Er ist der Grund, den der Mensch gegeben hat.
+  if (voll) return t("entscheidungVoll");
+  if (eingang.grundlage === undefined) return eingang.grund;
+  const g = eingang.grundlage;
+  if (frisch) return t("grundlageFrisch");
+  // Der Aufrufer weiss, dass der Prueflauf der Grundlage insgesamt nicht gruen war, etwa weil nur
+  // die Codeanalyse rot war, die als eigener Job nicht in der Grundlage steht (Issue #3099): Dann
+  // sagen lauter gruene Pruefungen nichts ueber den ganzen Prueflauf.
+  if (eingang.nichtGruen !== true && g.laufen.every((e) => e.ergebnis === "gruen")) return t("grundlageGanzGruen");
+  for (const [feld, alt, neu] of [
+    ["stufe", g.stufe, auswahl.stufe],
+    ["hotfix", Boolean(g.hotfix), Boolean(auswahl.hotfix)],
+    ["nachholen", g.nachholen ?? null, auswahl.nachholen?.anlass ?? null],
+  ]) {
+    if (alt !== neu) return t("grundlageAndereAuswahl", { feld });
+  }
+  if (hauptzweig === null || g.hauptzweig !== hauptzweig) {
+    return t("grundlageHauptzweig", { alt: g.hauptzweig ?? "-", neu: hauptzweig ?? auswahl.basis });
+  }
+  const umgebung = umgebungAbweichung(g.umgebung);
+  if (umgebung !== null) return umgebung;
+  if (g.gemeinsam.uebrige !== abdruecke.gemeinsam.uebrige) return t("grundlageGemeinsam");
+  return null;
+}
+
+/** Die Bereiche, deren Muster in `checkAreas` sich zwischen beiden Abdruecken unterscheiden. */
+function geaenderteBereiche(alt, neu) {
+  return new Set([...Object.keys(alt), ...Object.keys(neu)].filter((name) => alt[name] !== neu[name]));
+}
+
+/**
+ * Die Korrektur zwischen dem Stand eines Laufs der Grundlage und dem jetzigen (E2): wie
+ * `korrekturMessen`, aber Blob- und Stempelzeilen ueber den zweiten Abdruck je Datei — der alte
+ * Stand ist im Build-Dienst nicht mehr abrufbar. Die Config-Datei zaehlt nicht als Datei, wenn sich
+ * an ihr nur Pruefungen und gemeinsame Einstellungen geaendert haben; die vergleicht `grundlageJe`.
+ */
+function grundlageKorrektur(alt, ctx) {
+  const ohneConfig = alt.rest === ctx.abdruecke.rest;
+  const dateien = unterschiedeneDateien(alt.hashes, ctx.hashes).filter((pfad) => !(ohneConfig && pfad === CONFIG_PFAD));
+  if (dateien.length === 0) return { dateien, zweifel: null };
+  const jetzt = { hashes: ctx.hashes, ohneBlobs: ctx.ohneBlobs };
+  const nurBlobs = new Set(dateien.filter((pfad) => {
+    const von = abdruckIn(alt, pfad, ctx.basis, ctx.root);
+    return von !== null && von === abdruckIn(jetzt, pfad, ctx.basis, ctx.root);
+  }));
+  return korrekturZuordnen(dateien, nurBlobs, ctx);
+}
+
+/** Das Urteil ueber einen Eintrag der jetzigen Auswahl gegen die Grundlage (E2, E3). */
+function grundlageJe(eintrag, ctx) {
+  const nicht = (grund, lauf) => ({ cmd: eintrag.cmd, behalten: false, grund, ...(lauf ? { lauf } : {}) });
+  const alt = ctx.grundlage.laufen.find((e) => e.cmd === eintrag.cmd);
+  if (!alt) return nicht(t("behaltenKeinErgebnis"));
+  if (alt.ergebnis !== "gruen") return nicht(t("behaltenNichtGruen", { ergebnis: alt.ergebnis ?? "-" }));
+  if (befehlszeile(alt) !== befehlszeile(eintrag)) return nicht(t("behaltenAndereZeile"));
+  const check = ctx.checks.get(eintrag.cmd) ?? { cmd: eintrag.cmd };
+  const abdruck = ctx.abdruecke.checks[eintrag.cmd];
+  if (abdruck === undefined || ctx.grundlage.checks[eintrag.cmd] !== abdruck) return nicht(t("grundlageEintrag"));
+  const bereiche = (check.areas ?? []).filter((name) => ctx.bereicheGeaendert.has(name));
+  if (bereiche.length > 0) return nicht(t("grundlageBereichGeaendert", { bereiche: bereiche.join(", ") }));
+  const lauf = typeof alt.lauf === "string" ? alt.lauf : null;
+  const herkunft = lauf === null ? null : ctx.grundlage.laeufe[lauf];
+  if (herkunft === null || herkunft === undefined || typeof herkunft.hashes !== "object" || herkunft.hashes === null) {
+    return nicht(t("behaltenStandUnbekannt", { lauf: lauf ?? "-" }), lauf);
+  }
+  // Mit einer einzelnen Datei belegt allein der Lauf mit Zeitpunkt und Commit die Herkunft (Issue #3071, E6).
+  if (ctx.einzeln && !(typeof herkunft.zeitpunkt === "string" && typeof herkunft.commit === "string")) {
+    return nicht(t("grundlageHerkunftOhneCommit", { lauf }), lauf);
+  }
+  if (!ctx.korrekturen.has(lauf)) ctx.korrekturen.set(lauf, grundlageKorrektur(herkunft, ctx));
+  const korrektur = ctx.korrekturen.get(lauf);
+  if (korrektur.dateien.length === 0) return { cmd: eintrag.cmd, behalten: true, grund: t("behaltenUnveraendert", { lauf }), lauf };
+  if (korrektur.zweifel !== null) return nicht(korrektur.zweifel, lauf);
+  const ergebnis = entscheidung(check, korrektur.beruehrt, korrektur.blobBereiche);
+  return { cmd: eintrag.cmd, behalten: !ergebnis.laeuft, grund: t("behaltenSeit", { grund: ergebnis.grund, lauf }), lauf };
+}
+
+/**
+ * Welche gruenen Ergebnisse ein Prueflauf aus der Grundlage behaelt (Issue #3060, Plan #3056, E1–E3,
+ * E10; Fachplan #2787, Kriterien 1, 2 und 8). Dieselbe Entscheidung wie `behalteneErgebnisse`
+ * beim Abschluss, mit drei Unterschieden: Die Identitaet ist der Pruefzweig, nicht die Karte; die
+ * Zuordnung zu einem Testteil zaehlt nicht; die Einstellungen werden je Pruefung verglichen statt
+ * ueber den Abdruck der ganzen Config. Rueckgabe: `{ alles }` mit dem Grund, wenn nichts gilt,
+ * sonst `{ urteile }` je Pruefung aus `auswahl.laufen` wie bei `behalteneErgebnisse`.
+ */
+export function grundlageUrteile(eingang, auswahl, hashes, { root = wurzel(), config = null, frisch = false, voll = false } = {}) {
+  const cfg = config === null ? ladeConfig() : normalisiereConfig(config).config;
+  const abdruecke = configAbdruecke(cfg);
+  const hauptzweig = hauptzweigVon(auswahl.basis, root);
+  const alles = grundlageVoraussetzung(eingang, { auswahl, abdruecke, hauptzweig, frisch, voll });
+  if (alles !== null) return { alles };
+  const grundlage = eingang.grundlage;
+  const ctx = {
+    grundlage,
+    einzeln: eingang.einzeln === true,
+    abdruecke,
+    hashes,
+    ohneBlobs: abdrueckeOhneBlobs(hashes, root),
+    basis: auswahl.basis,
+    cfg,
+    root,
+    checks: new Map((cfg.buildChecks ?? []).map((c) => normalisiere(c)).map((c) => [c.cmd, c])),
+    bereicheGeaendert: geaenderteBereiche(grundlage.gemeinsam.checkAreas, abdruecke.gemeinsam.checkAreas),
+    korrekturen: new Map(),
+  };
+  return { urteile: auswahl.laufen.map((e) => grundlageJe(e, ctx)) };
+}
+
+// --- Entscheidung vorab (Issue #3061, Plan #3056, E4, E7, E10) ---------------------------------
+
+/** Die Kennung der Datei einer Entscheidung und ihre Fassung; eine andere Form gilt als unlesbar. */
+const ENTSCHEIDUNG_ART = "kit-pruefentscheidung";
+const ENTSCHEIDUNG_FASSUNG = 3;
+
+/**
+ * Was die Nachricht des obersten Commits verlangt (Issue #3061): die Zeile `Voller Prüflauf: verlangt`
+ * (englisch `Full check run: requested`) und den Grund einer Wiederholung aus `Wiederholung: <grund>`
+ * (englisch `Repeat: <grund>`), je am Zeilenanfang. Ohne lesbaren Commit verlangt sie nichts.
+ */
+export function commitVerlangt(root = wurzel()) {
+  const res = gitIn(root, "log", "-1", "--format=%B", "HEAD");
+  const nachricht = res.status === 0 ? res.stdout : "";
+  const zeilen = nachricht.split(/\r?\n/);
+  const voll = zeilen.some((z) => /^(Voller Prüflauf: verlangt|Full check run: requested)\s*$/.test(z));
+  const treffer = zeilen.map((z) => /^(?:Wiederholung|Repeat): (.*\S)\s*$/.exec(z)).find(Boolean);
+  return { voll, wiederholung: treffer ? treffer[1] : null };
+}
+
+/** Die erwartete Dauer einer Pruefung aus der Grundlage (`dauerTabelle`), oder `null`. */
+function erwarteteDauer(eingang, cmd) {
+  const alt = eingang.grundlage?.laufen.find((e) => e.cmd === cmd);
+  return typeof alt?.dauerMs === "number" ? alt.dauerMs : null;
+}
+
+/**
+ * Die Entscheidung eines Prueflaufs aus der Grundlage (Issue #3061, E4, E7): je Pruefung der
+ * Auswahl behalten mit Lauf der Herkunft oder neu mit Grund und erwarteter Dauer, dazu der Commit,
+ * fuer den sie gilt, die Laufzeitumgebung, unter der sie getroffen wurde (Issue #3097), die
+ * Staende der Herkunftslaeufe und was die Nachricht des Commits verlangt.
+ */
+function grundlageEntscheiden(eingang, auswahl, hashes, frisch, root = wurzel()) {
+  const verlangt = commitVerlangt(root);
+  const { alles, urteile } = grundlageUrteile(eingang, auswahl, hashes, { frisch, voll: verlangt.voll, root });
+  const pruefungen = (urteile ?? auswahl.laufen.map((e) => ({ cmd: e.cmd, behalten: false, grund: alles })))
+    .map((u) => ({ cmd: u.cmd, behalten: u.behalten, grund: u.grund, ...(u.behalten ? { lauf: u.lauf } : {}), dauerMs: erwarteteDauer(eingang, u.cmd) }));
+  const laeufe = {};
+  for (const p of pruefungen) if (p.behalten) laeufe[p.lauf] = eingang.grundlage.laeufe[p.lauf];
+  return {
+    art: ENTSCHEIDUNG_ART,
+    fassung: ENTSCHEIDUNG_FASSUNG,
+    commit: hauptzweigVon("HEAD", root),
+    stand: entscheidungsStand(hashes),
+    umgebung: laufzeitumgebung(),
+    stufe: auswahl.stufe,
+    ...(alles === undefined ? {} : { alles }),
+    ...(eingang.einzeln ? { einzeln: true } : {}),
+    voll: verlangt.voll,
+    wiederholung: verlangt.wiederholung,
+    pruefungen,
+    laeufe,
+  };
+}
+
+/**
+ * Die Zeile `Behalten:` einer Pruefung: im Build-Dienst mit der Kennung des Laufs (E7), mit einer
+ * einzelnen Datei als Grundlage mit Zeitpunkt und Commit des Laufs der Herkunft (Issue #3071).
+ */
+function behaltenZeile(entscheidung, p) {
+  const stand = entscheidung.laeufe?.[p.lauf];
+  if (entscheidung.einzeln && typeof stand?.zeitpunkt === "string" && typeof stand?.commit === "string") {
+    return t("entscheidungBehaltenDatei", { cmd: p.cmd, zeitpunkt: stand.zeitpunkt, commit: stand.commit.slice(0, 12) });
+  }
+  return t("entscheidungBehalten", { cmd: p.cmd, lauf: p.lauf });
+}
+
+/**
+ * Die festen Zeilen der Entscheidung (E7), am Zeilenanfang, nach dem Muster der Zeilen fuer
+ * Verursacher: `Wiederholung:`, je Pruefung `Behalten:` oder `Läuft neu:` und die Summe der
+ * erwarteten Dauer der neu laufenden, als unvollstaendig gekennzeichnet, wenn eine fehlt.
+ */
+function entscheidungZeilen(entscheidung) {
+  const zeilen = [];
+  if (entscheidung.wiederholung) zeilen.push(t("entscheidungWiederholung", { grund: entscheidung.wiederholung }));
+  if (entscheidung.alles !== undefined) zeilen.push(t("grundlageAlles", { grund: entscheidung.alles }));
+  let summe = 0;
+  let unvollstaendig = false;
+  for (const p of entscheidung.pruefungen) {
+    if (p.behalten) {
+      zeilen.push(behaltenZeile(entscheidung, p));
+    } else if (typeof p.dauerMs === "number") {
+      summe += p.dauerMs;
+      zeilen.push(t("entscheidungNeu", { cmd: p.cmd, grund: p.grund, dauer: dauerText(p.dauerMs) }));
+    } else {
+      unvollstaendig = true;
+      zeilen.push(t("entscheidungNeuOhneDauer", { cmd: p.cmd, grund: p.grund }));
+    }
+  }
+  zeilen.push(t(unvollstaendig ? "entscheidungSummeUnvollstaendig" : "entscheidungSumme", { dauer: dauerText(summe) }));
+  for (const zeile of zeilen) aufStdout(`${zeile}\n`);
+}
+
+/**
+ * Die behaltenen Ergebnisse einer Entscheidung in der Form von `behaltenVorbereiten`: Map cmd →
+ * `{ eintrag, hashes, grund, stand }`, nur fuer Pruefungen der Auswahl (ein Testteil faehrt seine);
+ * `stand` ist der Stand des Herkunftslaufs fuer die neue Grundlage.
+ */
+function behaltenAusEntscheidung(entscheidung, auswahl) {
+  const behalten = new Map();
+  const inAuswahl = new Set(auswahl.laufen.map((e) => e.cmd));
+  for (const p of entscheidung.pruefungen) {
+    if (!p.behalten || !inAuswahl.has(p.cmd)) continue;
+    const stand = entscheidung.laeufe[p.lauf];
+    behalten.set(p.cmd, {
+      grund: p.grund,
+      hashes: stand.hashes,
+      stand,
+      eintrag: {
+        ergebnis: "gruen",
+        dauerMs: typeof p.dauerMs === "number" ? p.dauerMs : null,
+        lauf: p.lauf,
+        behalten: true,
+        behaltenGrund: p.grund,
+        meldungen: [],
+      },
+    });
+  }
+  return behalten;
+}
+
+/** Die Grundlage aus `--baseline`, mit `--baseline-not-green` als nicht gruener Prueflauf gekennzeichnet (Issue #3099). */
+function grundlageEingang(args) {
+  const eingang = grundlageLesen(args.grundlage);
+  return args.grundlageNichtGruen === true ? { ...eingang, nichtGruen: true } : eingang;
+}
+
+/**
+ * Die behaltenen Ergebnisse eines Prueflaufs mit `--baseline` (Issue #3060): Er entscheidet selbst
+ * und schreibt die festen Zeilen der Entscheidung zu Beginn (Issue #3061).
+ */
+function grundlageBehaltenVorbereiten(eingang, auswahl, hashes, frisch, abdeckung = null) {
+  const entscheidung = messdatenUebernehmen(grundlageEntscheiden(eingang, auswahl, hashes, frisch), auswahl, hashes, abdeckung);
+  entscheidungZeilen(entscheidung);
+  return behaltenAusEntscheidung(entscheidung, auswahl);
+}
+
+/**
+ * Der Stand, fuer den eine Entscheidung gilt (Issue #3079): die Datei-Abdruecke der Auswahl und
+ * der Abdruck der wirksamen Einstellungen. Zwischen Entscheidung und Uebernahme kann sich der
+ * Arbeitsstand aendern, ohne dass sich `HEAD` bewegt — etwa durch eine Installation im Teiljob.
+ */
+function entscheidungsStand(hashes) {
+  return { hashes, einstellungen: sha256(JSON.stringify(ladeConfig())) };
+}
+
+/**
+ * Warum der jetzige Stand nicht der der Entscheidung ist, oder `null` (Issue #3079): andere
+ * Dateien oder Abdruecke der Auswahl, andere Einstellungen.
+ */
+function entscheidungsStandAbweichung(stand, hashes) {
+  const dateien = [...new Set([...Object.keys(stand.hashes), ...Object.keys(hashes)])]
+    .filter((pfad) => !Object.hasOwn(stand.hashes, pfad) || !Object.hasOwn(hashes, pfad) || stand.hashes[pfad] !== hashes[pfad])
+    .sort(vergleicheText);
+  if (dateien.length > 0) return t("entscheidungAndererStand", { dateien: dateien.join(", ") });
+  if (stand.einstellungen !== entscheidungsStand(hashes).einstellungen) return t("entscheidungAndereEinstellungen");
+  return null;
+}
+
+/** Ob `e` die Form einer Entscheidung hat, deren behaltene Pruefungen einen Stand tragen. */
+function istEntscheidung(e) {
+  const objekt = (w) => w !== null && typeof w === "object" && !Array.isArray(w);
+  return objekt(e) && e.art === ENTSCHEIDUNG_ART && e.fassung === ENTSCHEIDUNG_FASSUNG
+    && typeof e.commit === "string" && objekt(e.umgebung) && objekt(e.stand) && objekt(e.stand.hashes) && typeof e.stand.einstellungen === "string"
+    && objekt(e.laeufe) && Array.isArray(e.pruefungen)
+    && e.pruefungen.every((p) => objekt(p) && typeof p.cmd === "string"
+      && (p.behalten !== true || (typeof p.lauf === "string" && objekt(e.laeufe[p.lauf]) && objekt(e.laeufe[p.lauf].hashes))));
+}
+
+/**
+ * Liest die Entscheidung aus `pfad` (`--decision`, Issue #3061): `{ entscheidung }` oder `{ grund }`,
+ * warum sie nicht gilt — fehlend, unlesbar, fuer einen anderen Commit, unter einer anderen
+ * Laufzeitumgebung getroffen (Issue #3097, wie bei `--baseline`) oder, mit `hashes`, fuer einen
+ * anderen Stand der Dateien oder Einstellungen (Issue #3079). Dann laeuft alles.
+ */
+export function entscheidungLesen(pfad, root = wurzel(), hashes = null) {
+  let e;
+  try {
+    e = JSON.parse(readFileSync(pfad, "utf-8"));
+  } catch (err) {
+    return { grund: err.code === "ENOENT" ? t("entscheidungFehlt", { pfad }) : t("entscheidungUnlesbar", { pfad, grund: err.message }) };
+  }
+  if (!istEntscheidung(e)) return { grund: t("entscheidungUnlesbar", { pfad, grund: t("grundlageKeineForm") }) };
+  const commit = hauptzweigVon("HEAD", root);
+  if (e.commit !== commit) return { grund: t("entscheidungAndererCommit", { alt: e.commit, neu: commit ?? "-" }) };
+  const umgebung = umgebungAbweichung(e.umgebung);
+  if (umgebung !== null) return { grund: umgebung };
+  const abweichung = hashes === null ? null : entscheidungsStandAbweichung(e.stand, hashes);
+  if (abweichung !== null) return { grund: abweichung };
+  return { entscheidung: e };
+}
+
+/**
+ * Die behaltenen Ergebnisse eines Laufs mit `--decision`; gilt die Entscheidung nicht, keine. Mit
+ * `--coverage-dir` laeuft eine behaltene Pruefung ohne uebernehmbare Messdatei erneut (Issue
+ * #3062); jede solche nennt eine Zeile `Läuft neu:`.
+ */
+function entscheidungBehaltenVorbereiten(pfad, auswahl, frisch, hashes = {}, abdeckung = null) {
+  const { entscheidung, grund } = entscheidungLesen(pfad, wurzel(), hashes);
+  if (entscheidung === undefined || frisch) {
+    aufStdout(`${t("entscheidungNichtUebernommen", { grund: grund ?? t("grundlageFrisch") })}\n`);
+    return new Map();
+  }
+  aufStdout(`${t("entscheidungUebernommen", { pfad })}\n`);
+  const mitMessdaten = messdatenUebernehmen(entscheidung, auswahl, hashes, abdeckung);
+  for (const p of mitMessdaten.pruefungen) {
+    if (p.behalten || !entscheidung.pruefungen.find((alt) => alt.cmd === p.cmd)?.behalten) continue;
+    aufStdout(`${typeof p.dauerMs === "number"
+      ? t("entscheidungNeu", { cmd: p.cmd, grund: p.grund, dauer: dauerText(p.dauerMs) })
+      : t("entscheidungNeuOhneDauer", { cmd: p.cmd, grund: p.grund })}\n`);
+  }
+  return behaltenAusEntscheidung(mitMessdaten, auswahl);
+}
+
+/**
+ * `--decide-only` (Issue #3061, E4, E7): trifft mit `--baseline` nur die Entscheidung, schreibt
+ * die festen Zeilen ins Protokoll und die Entscheidung nach `ziel` und faehrt keine Pruefung.
+ * Rueckgabe: der Exitcode — 1, wenn die Datei nicht geschrieben werden konnte.
+ */
+function nurEntscheiden(ziel, eingang, auswahl, hashes, frisch) {
+  const entscheidung = grundlageEntscheiden(eingang, auswahl, hashes, frisch);
+  entscheidungZeilen(entscheidung);
+  try {
+    mkdirSync(dirname(ziel), { recursive: true });
+    writeFileSync(ziel, JSON.stringify(entscheidung, null, 2) + "\n", "utf-8");
+  } catch (err) {
+    aufStderr(`${t("entscheidungNichtGeschrieben", { pfad: ziel, grund: err.message })}\n`);
+    return 1;
+  }
+  aufStdout(`${t("entscheidungGeschrieben", { pfad: ziel })}\n`);
+  return 0;
+}
+
+/**
+ * Schreibt die Grundlage des Laufs nach `ziel` (E4): je Pruefung Ergebnis, Dauer und Lauf der
+ * Herkunft, je Lauf die Datei-Abdruecke mit dem zweiten Abdruck ohne Blob- und Stempelzeilen — beide
+ * aus dem Stand vor dem ersten Kommando (Issue #3079) —, die
+ * Abdruecke der Einstellungen, die Laufzeitumgebung, den Stand des Hauptzweigs und die Kennung.
+ * Ein behaltenes Ergebnis traegt den Lauf seiner Herkunft. Scheitert das Schreiben, warnt eine
+ * Zeile: Ohne Grundlage faehrt der naechste Lauf alles, die sichere Richtung.
+ */
+function grundlageSchreiben(ziel, { auswahl, laufen, zeitpunkt, hashes, ohneBlobs, behalten }) {
+  const kennung = laufKennung(zeitpunkt);
+  const abdruecke = configAbdruecke(ladeConfig());
+  // Ohne Kennung des Build-Diensts belegen Zeitpunkt und Commit die Herkunft (Issue #3071). Im
+  // Build-Dienst nicht: Die Testteile eines Laufs schrieben sonst verschiedene Staende desselben Laufs.
+  const commit = kennung === zeitpunkt ? hauptzweigVon("HEAD") : null;
+  const laeufe = { [kennung]: { hashes, ohneBlobs: ohneBlobs ?? {}, rest: abdruecke.rest, ...(commit ? { zeitpunkt, commit } : {}) } };
+  const eintraege = laufen.map((e) => {
+    const herkunft = e.behalten === true ? behalten?.get(e.cmd) : null;
+    if (herkunft) laeufe[e.lauf] = herkunft.stand;
+    return {
+      cmd: e.cmd,
+      ...(e.gefahren ? { gefahren: e.gefahren } : {}),
+      ergebnis: e.ergebnis,
+      dauerMs: typeof e.dauerMs === "number" ? e.dauerMs : null,
+      lauf: herkunft ? e.lauf : kennung,
+    };
+  });
+  const grundlage = {
+    art: GRUNDLAGE_ART,
+    fassung: GRUNDLAGE_FASSUNG,
+    lauf: kennung,
+    zeitpunkt,
+    stufe: auswahl.stufe,
+    ...(auswahl.hotfix ? { hotfix: true } : {}),
+    ...(auswahl.nachholen?.anlass ? { nachholen: auswahl.nachholen.anlass } : {}),
+    ...(auswahl.teil ? { teil: auswahl.teil } : {}),
+    hauptzweig: hauptzweigVon(auswahl.basis),
+    umgebung: laufzeitumgebung(),
+    checks: abdruecke.checks,
+    gemeinsam: abdruecke.gemeinsam,
+    laufen: eintraege,
+    laeufe,
+    abgeschlossen: true,
+  };
+  try {
+    mkdirSync(dirname(ziel), { recursive: true });
+    writeFileSync(ziel, JSON.stringify(grundlage, null, 2) + "\n", "utf-8");
+    aufStdout(`${t("grundlageGeschrieben", { pfad: ziel })}\n`);
+  } catch (err) {
+    aufStdout(`${t("grundlageNichtGeschrieben", { pfad: ziel, grund: err.message })}\n`);
+  }
+}
+
+/**
  * Das Kommando, das ein Lauf als rot nennt (Issue #1072): das erste `rot`, erst ohne ein
  * solches das erste ungruene. Nach einem roten Teillauf stehen vor der roten Gruppe
  * nicht gestartete — die zu nennen, schickte den Leser zur falschen Pruefung.
@@ -4752,6 +6572,9 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
   // faehrt nichts. Die Faelle des uebernommenen Laufs stehen schon an seinen Eintraegen.
   const gewackeltKarte = gewackeltKarteVorher(vorige, karte);
   const formatFix = frueher.formatFix && typeof frueher.formatFix === "object" ? frueher.formatFix : null;
+  // Das Richtigstellen gehoert zum uebernommenen Lauf wie das Nachformatieren (Issue #3136): Seine
+  // Dateien liegen noch im Baum und gehoeren weiter in den Commit.
+  const { richtiggestellt } = frueher;
   // Der Mutationstest gehoert zum gemessenen Stand (Issue #1673): uebernommen, nicht neu gefahren.
   const mutation = mutationFeld(frueher);
   // Die Eintraege des gemessenen Stands gehen mit (Issue #2883); die der Budget-Zahlen haengen an
@@ -4760,6 +6583,8 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
   const meldungen = meldungenZusammen(budgetMeldungen(), uebernommeneMeldungen);
   const zeilen = [
     ...(frueher.teillauf === true ? [t("teillauf")] : []),
+    ...teillaufBehaltenZeilen(frueher.laufen),
+    ...richtigstellenZeilen(richtiggestellt),
     ...formatFixZeilen(formatFix),
     ...berichtszeilen(auswahl, frueher.laufen, {
       uebernommen: true, grenzeMs: pruefdauerObergrenzeMs(),
@@ -4767,16 +6592,23 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
     }),
     ...mutationZeilen(mutation, mutationEntfaellt(auswahl, ungruen !== null)),
     ...strengeLueckeZeilen(auswahl),
+    ...festgeschriebenBerichtszeilen(auswahl.festgeschrieben),
+    ...(auswahl[NODE_ZEILEN] ?? []),
   ];
   // Ein uebernommener Lauf zaehlt als Lauf ohne Zeit (Issue #1069): Seine Wanduhr steht
   // in `wartezeitMs`, in die Summe der Karte geht sie nicht ein.
   const wartezeitMs = msSeit(startNs);
   const wartezeitKarte = wartezeitKarteNach(vorige, karte, 0);
+  // Eine Uebernahme faehrt nichts und zaehlt nicht als Lauf (Issue #3044, E10).
+  const laeufeKarte = laeufeKarteNach(vorige, karte, null);
   const pfad = schreibeZusammenfassung({
     ...auswahl,
     laufen: frueher.laufen,
     zeitpunkt,
     hashes,
+    // Die Laeufe der Eintraege gehen mit (Issue #3041, E6): Sonst kennte der naechste Abschluss
+    // den Stand eines behaltenen Ergebnisses nicht mehr und behielte nichts.
+    ...nachweisFelder(frueher.laeufe ?? null, karte),
     configHash,
     abgeschlossen: true,
     dauerGesamtMs: frueher.dauerGesamtMs ?? null,
@@ -4790,6 +6622,7 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
     ...(frueher.teillauf === true ? { teillauf: true } : {}),
     // Das Nachformatieren gehoert zum uebernommenen Lauf (Issue #1672): Seine Aenderungen
     // liegen noch im Baum und gehoeren weiter in den Commit.
+    ...richtiggestelltFeld(richtiggestellt),
     ...(formatFix ? { formatFix } : {}),
     // `undefined` faellt beim Schreiben weg: ohne Mutationstest kein Feld.
     mutation,
@@ -4798,20 +6631,21 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
     hinweise: hinweiseVon(frueher.laufen),
     berichtszeilen: zeilen,
     wartezeitMs,
-    ...(wartezeitKarte ? { wartezeitKarte } : {}),
+    ...karteFelder({ wartezeitKarte, laeufeKarte }),
     // Eine Uebernahme faehrt nichts und zaehlt darum nicht (Issue #1388, E3): unveraendert weiter.
     ...(vorige?.festgefahren ? { festgefahren: vorige.festgefahren } : {}),
     ...(gewackeltKarte ? { gewackeltKarte } : {}),
     // Der Abgleich gehoert zum gemessenen Stand (Issue #1719): weitergetragen, nicht neu erhoben.
     ...(frueher.bereichsabgleich ? { bereichsabgleich: frueher.bereichsabgleich } : {}),
-  });
+  }, { karte });
   const befund = ungruen === null ? "gruen" : `rot: ${ungruen.cmd}`;
   aufStdout(`${t("standUnveraendert", { zeitpunkt: original, marke: UEBERNAHME_MARKE, befund })}\n`);
   bereichsabgleichMelden(frueher.bereichsabgleich);
-  berichtsblockSchreiben(zeilen, wartezeitZeile(wartezeitMs, wartezeitKarte));
+  berichtsblockSchreiben(zeilen, wartezeitZeile(wartezeitMs, wartezeitKarte), laeufeKarte, karte);
   meldungenAusgeben(meldungen);
   aufStdout(`\n${t("zusammenfassung", { pfad })}\n`);
-  return ungruen === null ? 0 : 1;
+  // Die festgeschriebenen Stellen werden in jedem Lauf neu gelesen (Issue #2986).
+  return mitFestgeschrieben(ungruen === null ? 0 : 1, auswahl);
 }
 
 /**
@@ -4905,6 +6739,8 @@ const BUDGET_GRENZEN = [
   GRENZE_ARBEIT,
   GRENZE_VEROEFFENTLICHEN,
   { feld: "stilleMin", einstellung: "checkLimits.silenceMin", vorgabeMs: HAENGEN_STILLE_VORGABE_MS },
+  // Die Frist des Code-Reviews (Issue #2955); SYNC: CODE_REVIEW_FRIST_VORGABE_MIN in kit/board/config-arten.mjs.
+  { feld: "codeReviewMin", einstellung: "checkLimits.codeReviewMin", vorgabeMs: 30 * 60_000 },
 ];
 
 /**
@@ -5398,6 +7234,9 @@ async function ausfuehren(args) {
   // festgefahrene Pruefung bekommt unbeaufsichtigt kein Ergebnis mehr, auch kein uebernommenes.
   const gebremst = bremsen(auswahl, vorige);
   if (gebremst !== null) return gebremst;
+  // Vor dem ersten Kommando und vor der Uebernahme (Issue #3137, E12): Eine abweichende
+  // Hauptversion von Node macht den Abschluss rot, auch wenn jede Pruefung gruen ist.
+  await nodeAbgleichEinsetzen(auswahl);
   // Ohne die Variablen des automatischen Laufs (Issue #1282): Was ein Pruefkommando misst,
   // haengt nicht davon ab, ob es unbeaufsichtigt laeuft. settings.json und die Kommandozeile setzen weiter.
   const env = { ...ohneLaufVariablen(umgebungsVariablen()), ...settingsEnv() };
@@ -5415,7 +7254,11 @@ async function ausfuehren(args) {
   // Lauf und der andere aus der Sitzung, bezeugten sie Verschiedenes.
   const zeitpunkt = new Date().toISOString();
   const hashes = blobHashes(auswahl.geaendert);
+  const ohneBlobs = grundlageAbdrueckeVorab(args, hashes);
   const configHash = configFingerabdruck();
+  // Die Blobs des Abschlusses im Objektspeicher (Issue #3040, E2): Nach einer Korrektur liest
+  // `behalteneErgebnisse` den Unterschied zu genau diesem Stand zeilenweise.
+  if (auswahl.abschluss === true) blobsAblegen(auswahl.geaendert);
 
   // Die Ankuendigung steht im Kommando und nicht in den Skills (Issue #758): Eine
   // Regel im Prompt wirkt nicht unter Druck — dieselbe Begruendung, aus der
@@ -5437,6 +7280,7 @@ async function ausfuehren(args) {
   for (const e of auswahl.ausgelassen) {
     aufStdout(`${t("ausgelassenVorab", { cmd: e.cmd, grund: e.grund })}\n`);
   }
+  nodeAbgleichAusgeben(auswahl);
 
   // Nach den Auslassungen und vor dem ersten Kommando (Issue #863): Was nicht
   // laeuft, steht auch im uebernommenen Bericht — sonst saehe ein uebernommener
@@ -5444,12 +7288,30 @@ async function ausfuehren(args) {
   // Vergleich genau diese Hashes braucht.
   // Der Integrationslauf misst immer (Issue #1982): Sein Ergebnis geht nach integration.json.
   const frisch = args.frisch || auswahl.integration !== undefined;
-  const frueher = frisch ? null : frueheresErgebnis(vorige, auswahl, hashes, configHash);
+  // Mit einer Grundlage (Issue #3060, E4) entscheidet allein sie, was behalten wird: keine
+  // Uebernahme der Zusammenfassung, kein Teillauf der zuletzt roten — beide messen gegen die
+  // ganze Config und einen Stand auf diesem Rechner.
+  const mitGrundlage = args.grundlage !== undefined || args.grundlageAus !== undefined || args.entscheidung !== undefined;
+  const frueher = frisch || mitGrundlage ? null : frueheresErgebnis(vorige, auswahl, hashes, configHash);
   if (frueher !== null) {
     return uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs, vorige, karte: args.karte });
   }
-  // Nach einer Korrektur zuerst die zuletzt roten (Issue #1072); `--fresh` faehrt sofort alles.
-  const rote = frisch ? null : zuletztRote(vorige, auswahl, hashes, configHash);
+  // Ein Abschluss faehrt nach einer Korrektur einen Durchgang ueber die Pruefungen ohne gueltiges
+  // gruenes Ergebnis und behaelt die uebrigen aus der Grundlage der Karte (Issue #3041, Plan
+  // #3036, E1, E8); `--fresh` behaelt nichts. Jeder andere Lauf faehrt nach einer Korrektur
+  // zuerst die zuletzt roten (Issue #1072) und danach alles; `--fresh` faehrt sofort alles.
+  const abschluss = auswahl.abschluss === true;
+  let behalten = abschluss && !frisch ? behaltenVorbereiten(auswahl, hashes, configHash, args.karte) : null;
+  // `--fresh` getippt behaelt auch aus der Grundlage nichts; `--coverage-dir` allein schon.
+  // `--decide-only` entscheidet nur und faehrt keine Pruefung (Issue #3061); `--decision`
+  // uebernimmt die Entscheidung, auch neben `--baseline`.
+  if (args.entscheidungNur !== undefined) return nurEntscheiden(args.entscheidungNur, grundlageEingang(args), auswahl, hashes, args.frischGetippt === true);
+  // Mit `--coverage-dir` kopiert der Lauf die Messdatei jeder behaltenen Pruefung aus der Ablage
+  // von `--baseline`; ohne uebernehmbare Messdatei laeuft sie erneut (Issue #3062, E5).
+  const abdeckung = args.abdeckung === undefined ? null : { verzeichnis: args.abdeckung, ablage: args.grundlage, herkunft: args.abdeckungHerkunft };
+  if (args.entscheidung !== undefined) behalten = entscheidungBehaltenVorbereiten(args.entscheidung, auswahl, args.frischGetippt === true, hashes, abdeckung);
+  else if (args.grundlage !== undefined) behalten = grundlageBehaltenVorbereiten(grundlageEingang(args), auswahl, hashes, args.frischGetippt === true, abdeckung);
+  const rote = frisch || abschluss || mitGrundlage ? null : zuletztRote(vorige, auswahl, hashes, configHash);
   // Vor dem ersten Kommando, damit er denselben Stand misst wie die Hashes (Issue #1719). Ein
   // eigenes Feld und nie ein Eintrag in `laufen` (Vertrag V1): Er haelt nie an.
   const bereichsabgleich = await bereichsabgleichErheben(auswahl);
@@ -5462,7 +7324,7 @@ async function ausfuehren(args) {
   const platz = await pruefplatzFuerLauf(plaetze, auswahl);
   const envLauf = plaetze ? plaetze.umgebungMitPlatz(env, platz) : env;
   try {
-    return await kommandosFahren({ auswahl, args, env: envLauf, zeitpunkt, hashes, configHash, startNs, vorige, rote, bereichsabgleich, platz, plaetze });
+    return await kommandosFahren({ auswahl, args, env: envLauf, zeitpunkt, hashes, ohneBlobs, configHash, startNs, vorige, rote, behalten, bereichsabgleich, platz, plaetze });
   } finally {
     plaetze?.pruefplatzFreigeben(platz);
   }
@@ -5475,7 +7337,7 @@ async function ausfuehren(args) {
  * Eigene Funktion, damit `ausfuehren` zeigt, wo die Kommandos beginnen: Ein
  * uebernommenes Ergebnis endet vorher und faehrt keines.
  */
-async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHash, startNs, vorige, rote = null, bereichsabgleich = null, platz = null, plaetze = null }) {
+async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, ohneBlobs = null, configHash, startNs, vorige, rote = null, behalten = null, bereichsabgleich = null, platz = null, plaetze = null }) {
   const grenzeMs = pruefdauerObergrenzeMs();
 
   // Woher die Zeilen dieses Laufs im Protokoll stammen (Issue #948). Einmal gebildet und
@@ -5498,6 +7360,8 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   const konfiguriert = (ladeConfig().buildChecks ?? []).map((c) => normalisiere(c));
   const ausloeserVon = (cmd) => ausloeserBestimmen(auswahl, konfiguriert.find((c) => c.cmd === cmd) ?? null);
   const gekennzeichnet = new Set(konfiguriert.filter((c) => c.gleichzeitig).map((c) => c.cmd));
+  // Pruefungen mit `retry: false` (Issue #3399): Ihr Rot steht nach dem ersten Lauf fest.
+  const ohneWiederholung = new Set(konfiguriert.filter((c) => c.retry === false).map((c) => c.cmd));
   // Der Beleg von `--release-only` laeuft vor allen Pruefungen (Issue #2249).
   const vorab = new Set([...konfiguriert.filter((c) => c.vorab === true), ...auswahl.laufen.filter((e) => e.beleg)].map((c) => c.cmd));
   const grenze = gleichzeitigGrenze(env);
@@ -5530,16 +7394,20 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   // Ein Teillauf (Issue #1072) fuehrt alle ausgewaehlten Kommandos in `laufen`, die nicht
   // gefahrenen auf `nicht gestartet` — darum steht er in keiner Fassung gruen, auch nicht
   // in der letzten. Die Marke `teillauf` und die Zeile davor sagen, warum.
-  let wartezeit = {};
-  if (args.karte !== undefined && vorige?.wartezeitKarte?.karte === args.karte) {
-    wartezeit = { wartezeitKarte: vorige.wartezeitKarte };
-  }
+  // Die Laeufe der Karte (Issue #3044, E10) gehen wie die Wartezeit unveraendert durch jede
+  // fruehere Fassung; erst die letzte zaehlt diesen Aufruf.
+  let wartezeit = karteVorher(vorige, args.karte);
+  // Die Pruefungen der Vorphase, die in diesem Aufruf gelaufen sind (Issue #3044, E13).
+  const vorabGefahren = [];
   // Die Folgen gleicher Fehlschlaege (Issue #1388, Plan #1386, E2, E3), fortgeschrieben aus
   // der vorigen Zusammenfassung wie die Wartezeit der Karte. Jede Fassung rechnet sie aus der
   // Basis und dem Stand neu — ein noch nicht gefahrenes Kommando aendert nichts. Nach einem
   // Teillauf ruecken dessen Ergebnisse in die Basis, damit der volle Lauf danach auf ihnen
   // aufsetzt und nicht auf dem Stand vor dem Aufruf.
   let festgefahrenBasis = vorige?.festgefahren;
+  // Der Stand dieses Aufrufs fuer die Bremse (Issue #3085): Ein Lauf auf demselben Stand zaehlt nicht.
+  const bremsStand = standAbdruck(hashes);
+  const festgefahrenVon = (stand) => festgefahrenNach(festgefahrenBasis, stand.laufen, bremsStand);
   // Die Wackler der Karte (Issue #1397, Plan #1395, E11): die aus frueheren Laeufen
   // derselben Karte, dahinter die dieses Aufrufs — die des Teillaufs eingeschlossen, auch
   // in den Fassungen, bevor der volle Lauf sie an seine Eintraege uebernommen hat.
@@ -5548,6 +7416,11 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   // Das Nachformatieren dieses Aufrufs (Issue #1672, Plan #1671, E1): `{ cmd, gereicht }`,
   // solange keiner lief `null`.
   let formatFix = null;
+  // Das Richtigstellen dieses Aufrufs (Issue #3136, Plan #3123, E9): je Pruefung, deren
+  // `fixCommand` lief, `{ cmd, fix, dateien, gereicht }`, bei rotem Ausgang dazu beide Laeufe.
+  // `nachRichtigstellen` nennt die Pruefungen, die danach ohne Wiederholung laufen.
+  const richtiggestellt = [];
+  const nachRichtigstellen = new Set();
   // Der Mutationstest dieses Aufrufs (Issue #1673, Plan #1671, E3): `{ cmd, ergebnis, exit,
   // dauerMs }`, solange keiner lief `undefined` — das Feld faellt dann beim Schreiben weg.
   // `mutationEntfallen` haelt fest, dass er wegen des roten Laufs nicht lief.
@@ -5560,16 +7433,26 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   const meldungenVon = (stand) => meldungenZusammen(budget, stand.meldungen ?? [], mutationMeldungen(mutation));
   const zeilenVon = (stand) => [
     ...(stand.teillauf ? [t("teillauf")] : []),
+    ...teillaufBehaltenZeilen(stand.laufen),
+    ...richtigstellenZeilen(richtiggestellt),
     ...formatFixZeilen(formatFix),
     ...berichtszeilen(auswahl, stand.laufen, { grenzeMs, frueher: gewackeltVorher ?? [] }),
+    ...ankuendigungZeilen(stand.laufen, festgefahrenVon(stand)),
     ...mutationZeilen(mutation, mutationEntfallen),
     ...strengeLueckeZeilen(auswahl),
+    ...festgeschriebenBerichtszeilen(auswahl.festgeschrieben),
+    ...(auswahl[NODE_ZEILEN] ?? []),
   ];
+  // `laeufe` und `karte` (Issue #3041, E6): je Lauf, den ein Eintrag nennt, dessen Hashes, und
+  // die Karte. `hashes` und `zeitpunkt` bezeugen weiter den Stand dieses Aufrufs.
   const schreibeStand = (stand, abgeschlossen) => schreibeZusammenfassung({
-    ...auswahl, laufen: stand.laufen, zeitpunkt, hashes, configHash, abgeschlossen,
+    ...auswahl, laufen: stand.laufen, zeitpunkt, hashes,
+    ...nachweisFelder(laeufeVon(stand.laufen, { zeitpunkt, hashes, behalten: stand.behalten }), args.karte),
+    configHash, abgeschlossen,
     dauerGesamtMs: dauerGesamt(stand.laufen), ...(stand.guete ? { guete: stand.guete } : {}),
     ...(stand.verursacher ? { verursacher: stand.verursacher } : {}),
     ...(stand.teillauf ? { teillauf: true } : {}),
+    ...richtiggestelltFeld(richtiggestellt),
     ...(formatFix ? { formatFix } : {}),
     mutation,
     hinweise: hinweiseVon(stand.laufen),
@@ -5577,25 +7460,34 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     berichtszeilen: zeilenVon(stand),
     ...wartezeit,
     ...pruefplatzFelderVon(plaetze, platz),
-    festgefahren: festgefahrenNach(festgefahrenBasis, stand.laufen),
+    festgefahren: festgefahrenVon(stand),
     ...(gewackeltVorher
       ? { gewackeltKarte: gewackeltKarteNach(gewackeltVorher, args.karte, [...stand.laufen, ...wacklerTeillauf], zeitpunkt) }
       : {}),
     ...(bereichsabgleich ? { bereichsabgleich } : {}),
-  });
+  }, { karte: args.karte });
 
   // Ein Durchgang ueber die ausgewaehlten Kommandos — alle oder, beim Teillauf, nur die
   // in `nur`. Beide folgen denselben Achsen (Plan #1066, E5): Mehrere rote Testgruppen
   // sind der Normalfall eines roten Laufs, und nacheinander kosteten sie die Minuten, die
   // der Teillauf sparen soll.
-  const durchgang = async (nur) => {
+  //
+  // Mit `mitBehalten` ist es der eine Durchgang eines Abschlusses (Issue #3041, E8): Die
+  // behaltenen Eintraege stehen von der ersten Fassung an gruen mit ihrem Lauf darin, ihre
+  // Meldungen unter denen des Laufs, und `nur` nennt die uebrigen. Das ist kein Teillauf: Die
+  // Zusammenfassung ist der ganze Nachweis.
+  const durchgang = async (nur, mitBehalten = null) => {
     // Die Verursacher stehen erst am Ende fest (Issue #947): Vor dem roten Befund gibt es
     // nichts zu erklaeren, und `schreibeStand` liest das Feld, statt es zu bekommen —
     // so traegt jede Fassung der Zusammenfassung den Stand, den sie bezeugt.
+    // Jeder Eintrag traegt seinen Lauf und dessen Meldungen (Issue #3041, E6).
     const stand = {
-      laufen: auswahl.laufen.map((e) => ({ ...e, ergebnis: "nicht gestartet", dauerMs: null })),
-      rot: false, guete: null, verursacher: null, teillauf: nur !== null, obergrenze: false,
-      meldungen: [],
+      laufen: auswahl.laufen.map((e) => (mitBehalten?.has(e.cmd)
+        ? { ...e, ...mitBehalten.get(e.cmd).eintrag }
+        : { ...e, ergebnis: "nicht gestartet", dauerMs: null, lauf: zeitpunkt, meldungen: [] })),
+      rot: false, guete: null, verursacher: null, teillauf: nur !== null && mitBehalten === null, obergrenze: false,
+      meldungen: [...(mitBehalten?.values() ?? [])].flatMap((b) => b.eintrag.meldungen),
+      behalten: mitBehalten,
     };
     const restzeit = () => (integrationsEnde === null ? Infinity : integrationsEnde - Date.now());
     // Vor jedem Start: Nach einem Rot oder an der Obergrenze beginnt keine weitere Pruefung.
@@ -5643,9 +7535,10 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       if (haengend) schreibe(haengeText);
       const bewertung = bewerten(eintrag, gruen, ausgabe, schreibe, code);
       stand.guete = bewertung.guete ?? stand.guete;
-      stand.meldungen.push(...meldungenAus(ausgabe), ...(bewertung.meldung ? [bewertung.meldung] : []));
       const pruefzeit = haengend ? null : pruefzeitMeldung(eintrag.cmd, dauerMs, herkunft.anlass, env);
-      if (pruefzeit) stand.meldungen.push(pruefzeit);
+      const eigene = [...meldungenAus(ausgabe), ...(bewertung.meldung ? [bewertung.meldung] : []), ...(pruefzeit ? [pruefzeit] : [])];
+      stand.meldungen.push(...eigene);
+      eintrag.meldungen.push(...eigene);
       return { bestanden: bewertung.bestanden, dauerMs, ausgabe, abgelegt: ausgabe + haengeText };
     };
 
@@ -5662,7 +7555,8 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       // Fund im Wortlaut, Abdruck und Art (Issue #2090, Plan #2087, A2, A3): woraus eine
       // Reparaturkarte entsteht. `fehler` bleibt fuer bestehende Leser.
       delete eintrag.handgriff;
-      Object.assign(eintrag, { abdruck: eintrag.fehler, ...fundVon(lauf.ausgabe) });
+      delete eintrag.ausstattung;
+      Object.assign(eintrag, { abdruck: eintrag.fehler, ...fundVon(lauf.ausgabe, { env }) });
     };
 
     // Ein Kommando fahren, bewerten und festhalten — fuer beide Phasen dieselbe Bahn.
@@ -5685,7 +7579,9 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       const erster = await fahren(eintrag, schreibe);
       let lauf = erster;
       let erstlauf = null;
-      if (!erster.bestanden && wiederholen && !stand.obergrenze) {
+      // Nach dem Richtigstellen laeuft die Pruefung genau einmal (Issue #3136): Ihr Rot steht fest.
+      // Mit `retry: false` (Issue #3399) nie: Ihr Rot ist kein Wackler, die Wiederholung kostete nur Zeit.
+      if (!erster.bestanden && wiederholen && !stand.obergrenze && !nachRichtigstellen.has(eintrag.cmd) && !ohneWiederholung.has(eintrag.cmd)) {
         // Die rote Ausgabe bleibt liegen (E17): Wer die Pruefung spaeter repariert, braucht sie.
         erstlauf = protokollAblegen(herkunft.lauf, nummer, eintrag, erster.abgelegt, "-erstlauf");
         if (erstlauf) schreibe(`${t("erstlaufAbgelegt", { pfad: erstlauf })}\n`);
@@ -5703,7 +7599,7 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
       if (!lauf.bestanden) rotFesthalten(eintrag, nummer, lauf, schreibe);
       zeile(lauf, wiederholt ? "wiederholung" : "");
       // Hinten angehaengt (E5): Gate und Runner lesen weiter allein `ergebnis`.
-      if (wiederholt && lauf.bestanden) eintrag.gewackelt = { erstDauerMs: erster.dauerMs, protokoll: erstlauf };
+      if (wiederholt && lauf.bestanden) eintrag.gewackelt = gewackeltVon(erster, erstlauf, env);
       if (wiederholt && !lauf.bestanden) eintrag.wiederholt = true;
       if (!lauf.bestanden) stand.rot = true;
     };
@@ -5720,26 +7616,32 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     // Grenze 1 oder einer einzigen gekennzeichneten ist die Dauer eine allein gemessene.
     const nebenAnderen = grenze > 1 && erste.length > 1;
 
-    // Die Vorphase laeuft wie die nachfolgende. An der Paketstufe, mit `--finish` und mit
-    // `--hotfix` bricht sie beim ersten Rot ab, und keine weitere Pruefung startet: So ist
-    // das Rot einer schnellen Pruefung nach Sekunden bekannt und nicht erst nach den langen
-    // gleichzeitigen. In der Push-Stufe und im Integrationslauf beendet ein Rot sie nicht
-    // (`weiterNachRot`, Issue #2089): Dort haelt allein die Obergrenze.
+    // Die Vorphase laeuft VOLLSTAENDIG durch, auch nach einem Rot (Issue #3399): Wer
+    // korrigiert, soll alle ihre Funde in einem Anlauf sehen, wie in der gleichzeitigen Phase.
+    // An der Paketstufe, mit `--finish` und mit `--hotfix` startet nach einem Rot darin keine
+    // weitere Phase: So ist das Rot einer schnellen Pruefung nach Sekunden bekannt und nicht
+    // erst nach den langen gleichzeitigen. In der Push-Stufe und im Integrationslauf geht es
+    // danach weiter (`weiterNachRot`, Issue #2089). Halten laesst sie allein die Obergrenze.
     for (const eintrag of vorphase) {
-      if (halt()) break;
+      if (anGrenze()) break;
       schreibeStand(stand, false);
       aufStdout(`\n$ ${befehlszeile(eintrag)} — ${eintrag.grund}\n`);
-      await einKommando(eintrag, (text) => aufStdout(text), false);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Vorphase laeuft allein vor den gleichzeitigen Pruefungen, ein Rot beendet sie
+      await einKommando(eintrag, (text) => aufStdout(text), false);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Vorphase laeuft allein vor den gleichzeitigen Pruefungen, nacheinander
+      if (!vorabGefahren.includes(eintrag.cmd)) vorabGefahren.push(eintrag.cmd);
     }
+    // Endet der Aufruf hier, weil die Vorphase rot war, zaehlt er als „vorab" (Issue #3044, E10).
+    stand.vorabRot = vorphase.some((e) => e.ergebnis === "rot") && halt();
 
     // Die erste Phase laeuft VOLLSTAENDIG durch, auch nach einem Rot: Wer korrigiert, soll
     // alle roten auf einmal sehen und nicht eine nach der anderen. Die Ausgabe jedes
     // Kommandos wird gesammelt und als geschlossener Block geschrieben, sobald er und alle
     // davor fertig sind — so steht sie in Config-Reihenfolge, gleich wer zuerst endet.
+    // Gestartet wird nach der zuletzt gemessenen Dauer, die laengste zuerst (Issue #3400): So
+    // laeuft der laengste Block nicht erst am Ende allein. Ohne Messung zuerst, in Config-Reihenfolge.
     // Nach einem Rot der Vorphase startet sie nur in der Push-Stufe und im Integrationslauf.
     const bloecke = new Map();
     let naechsterBlock = 0;
-    const warteschlange = halt() ? [] : [...erste];
+    const warteschlange = halt() ? [] : warteschlangeBilden(erste);
     const arbeiter = async () => {
       for (let eintrag = warteschlange.shift(); eintrag && !anGrenze(); eintrag = warteschlange.shift()) {
         let block = `\n$ ${befehlszeile(eintrag)} — ${eintrag.grund}\n`;
@@ -5773,13 +7675,17 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     return stand;
   };
 
-  // Zuerst die zuletzt roten (Issue #1072, Plan #1066, A3): Bleiben sie rot, endet der
-  // Aufruf damit — der volle Lauf braechte dasselbe Rot erst nach allen anderen. Werden
-  // sie gruen, folgt im selben Aufruf genau einmal der volle Lauf als Nachweis.
+  // Ohne `--finish` zuerst die zuletzt roten (Issue #1072, Plan #1066, A3): Bleiben sie rot,
+  // endet der Aufruf damit — der volle Lauf braechte dasselbe Rot erst nach allen anderen.
+  // Werden sie gruen, folgt im selben Aufruf genau einmal der volle Lauf als Nachweis.
+  // Mit `--finish` ein Durchgang ueber die Pruefungen ohne behaltenes Ergebnis, danach kein
+  // voller Lauf (Issue #3041, E8); behaelt er nichts, ist es der volle Lauf.
   // Nur ein echter Lauf raeumt die Ablage auf (Issue #1196, #2389); ein uebernommener endet
   // vorher in `uebernehmen` und reicht die Pfade mit `laufen` weiter.
   protokolleAufraeumen();
-  let stand = null;
+  // `rote` und `behalten` schliessen sich aus: `rote` gibt es nur ohne, `behalten` nur mit `--finish`
+  // oder `--baseline` (Issue #3060).
+  let stand = await behaltenDurchgang(behalten, auswahl, durchgang, args.grundlage === undefined && args.entscheidung === undefined ? "behaltenStart" : "grundlageStart");
   // Die Wackler des Teillaufs (Issue #1396, E4): Teillauf und voller Lauf sind je ein
   // Durchgang mit hoechstens einer Wiederholung; was im Teillauf gewackelt hat, geht in den
   // vollen Lauf ueber wie `festgefahrenBasis` — sonst verschwaende er mit dessen Eintraegen.
@@ -5788,7 +7694,7 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     stand = await durchgang(new Set(rote));
     if (!stand.rot) {
       aufStdout(`\n${t("teillaufGruen")}\n`);
-      festgefahrenBasis = festgefahrenNach(festgefahrenBasis, stand.laufen);
+      festgefahrenBasis = festgefahrenVon(stand);
       wacklerTeillauf = stand.laufen.filter((e) => e.gewackelt);
       stand = null;
     }
@@ -5798,9 +7704,22 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     wacklerUebernehmen(stand.laufen, wacklerTeillauf);
   }
 
+  // Das Richtigstellen (Issue #3136, Plan #3123, E9; fachliche Quelle #3091, Kriterium 3): Ist beim
+  // Abschluss einer Karte eine Pruefung mit `fixCommand` rot — nach ihrer Wiederholung —, laeuft ihr
+  // Kommando genau einmal, der gepruefte Stand wird neu aufgenommen wie nach dem Nachformatieren, und
+  // ein Durchgang ueber die roten und die beruehrten Pruefungen folgt, in dem sie ohne Wiederholung
+  // laeuft. Wird darin eine weitere Pruefung mit dem Feld rot — eine spaetere Phase startet nach einem Rot nicht —,
+  // folgt dasselbe fuer sie; je Pruefung hoechstens einmal. Neu aufgenommen heisst auch: Dateien,
+  // die erst das Kommando geaendert hat, stehen danach in `geaendert` und `hashes`, sonst wiese das
+  // Commit-Gate sie als ungeprueft ab. Ohne `--finish` und im Build-Dienst nie (`richtigstellKommandos`).
+  ({ stand, zeitpunkt, hashes, wacklerTeillauf } = await richtigstellen({ stand, zeitpunkt, hashes, wacklerTeillauf }, {
+    auswahl, args, env, configHash, durchgang, erledigt: nachRichtigstellen, richtiggestellt,
+  }));
+
   // Das Nachformatieren (Issue #1672, Plan #1671, E1): An der Paketstufe laeuft nach einem
   // roten Durchgang — mit `--finish` also erst nach der Wiederholung — `formatFixCommand`
-  // genau einmal, danach ein zweiter Durchgang ueber alles, nie ein dritter. So geschieht
+  // genau einmal, danach ein zweiter Durchgang, nie ein dritter — ohne `--finish` ueber alles,
+  // mit `--finish` ueber die roten und die vom Fix beruehrten (Issue #3043). So geschieht
   // es interaktiv wie unbeaufsichtigt, ohne dass jemand einen eigenen Schritt aufruft. An `push` und
   // `merge` nicht: Dort wird der Stand gemessen, der hinausgeht, und ein Fix aenderte ihn
   // ungesehen.
@@ -5818,12 +7737,16 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
     aufStdout(`\n${t("formatFixStart", { cmd: fixCmd })}\n\n$ ${fixCmd}\n`);
     const fix = await kommandoAusfuehren(fixCmd, env);
     aufStdout(fix.ausgabe);
+    const vorFix = nachFixGrundlage(auswahl, stand, { zeitpunkt, hashes, configHash, karte: args.karte, frisch: args.frisch === true });
     zeitpunkt = new Date().toISOString();
     hashes = blobHashes(auswahl.geaendert);
     // Die Bremse zaehlt den Aufruf als einen Versuch: Die Basis rueckt nicht weiter.
     wacklerTeillauf = [...wacklerTeillauf, ...stand.laufen.filter((e) => e.gewackelt)];
     wiederholen = false;
-    stand = await durchgang(null);
+    // Mit `--finish` dieselbe Regel wie nach einer Korrektur (Issue #3043, Plan #3036, E9): Es
+    // laufen die roten und die, deren Bereich der Fix beruehrt hat; die uebrigen behalten ihr
+    // gruenes Ergebnis aus dem Durchgang davor. `--fresh` und jeder Lauf ohne `--finish` fahren alles.
+    stand = await nachFixDurchgang(vorFix, { auswahl, hashes, configHash, karte: args.karte }, durchgang);
     wacklerUebernehmen(stand.laufen, wacklerTeillauf);
     formatFix = { cmd: fixCmd, gereicht: !stand.rot };
   }
@@ -5870,18 +7793,22 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, configHa
   // (Issue #1072) — beide sind Warten desselben Pakets.
   const wartezeitMs = msSeit(startNs);
   const wartezeitKarte = wartezeitKarteNach(vorige, args.karte, wartezeitMs);
-  wartezeit = { wartezeitMs, ...(wartezeitKarte ? { wartezeitKarte } : {}) };
+  const laeufeKarte = laeufeKarteNach(vorige, args.karte, aufrufVon(stand, herkunft.lauf, wartezeitMs, vorabGefahren));
+  wartezeit = { wartezeitMs, ...karteFelder({ wartezeitKarte, laeufeKarte }) };
   integrationAbschliessen(auswahl, integrationsLauf, stand);
   const pfad = schreibeStand(stand, true);
-  festgefahrenMelden(stand.laufen, festgefahrenNach(festgefahrenBasis, stand.laufen));
+  // Die Grundlage fuer den naechsten Prueflauf desselben Pruefzweigs (Issue #3060, E4).
+  if (args.grundlageAus !== undefined) grundlageSchreiben(args.grundlageAus, { auswahl, laufen: stand.laufen, zeitpunkt, hashes, ohneBlobs, behalten: stand.behalten });
+  festgefahrenMelden(stand.laufen, festgefahrenVon(stand));
   bereichsabgleichMelden(bereichsabgleich);
-  berichtsblockSchreiben([...(plaetze?.pruefplatzZeilen(platz) ?? []), ...zeilenVon(stand)], wartezeitZeile(wartezeitMs, wartezeitKarte));
+  berichtsblockSchreiben([...(plaetze?.pruefplatzZeilen(platz) ?? []), ...zeilenVon(stand), ...ausstattungBerichtszeilen(stand.laufen)], wartezeitZeile(wartezeitMs, wartezeitKarte), laeufeKarte, args.karte);
   meldungenAusgeben(meldungenVon(stand));
   aufStdout(`\n${t("zusammenfassung", { pfad })}\n`);
   // Ein haltender Mutationstest ohne auswertbaren Wert macht den Lauf rot (Issue #2108, Plan
   // #2102, A6), ohne Eintrag in `laufen`: Er bleibt kein buildChecks-Eintrag. Unter der Marke
   // meldet er nur (Issue #2883, Plan #2858, E11).
-  return stand.rot || mutationOhneUrteil(mutation) ? 1 : 0;
+  // Rot auch, wenn die festgeschriebenen Stellen der Karte den Abschluss nicht tragen (Issue #2986).
+  return mitFestgeschrieben(stand.rot || mutationOhneUrteil(mutation) ? 1 : 0, auswahl);
 }
 
 /** Die Werte von `ausgang` in `laufen[]` (Issue #2133), fest wie `ergebnis` und ohne Uebersetzung. */
@@ -5924,6 +7851,108 @@ function ausgangVon(e, stand, anlass) {
 function weiterNachRotIn(auswahl) {
   if (auswahl.abschluss || auswahl.hotfix) return false;
   return Boolean(auswahl.integration) || auswahl.stufe === "push";
+}
+
+/**
+ * Die `fixCommand` der Pruefungen, die dieser Lauf richtigstellen darf (Issue #3136, Plan #3123,
+ * E9): `Map` cmd → Kommando, getrimmt. Leer ausser beim Abschluss einer Karte (`--finish`) an der
+ * Paketstufe ohne `--only`, und leer im Build-Dienst — dort steht der Stand fest, und eine
+ * Korrektur aenderte ungesehen, was gemessen wird.
+ */
+function richtigstellKommandos(auswahl, env) {
+  const kommandos = new Map();
+  if (auswahl.abschluss !== true || auswahl.stufe !== STUFEN[0] || auswahl.nurBefehl !== undefined || imBuildDienst(env)) return kommandos;
+  for (const check of ladeConfig().buildChecks ?? []) {
+    const { cmd, fixCommand } = normalisiere(check);
+    if (typeof fixCommand === "string" && fixCommand.trim() !== "") kommandos.set(cmd, fixCommand.trim());
+  }
+  return kommandos;
+}
+
+/** Die roten Eintraege mit `fixCommand`, deren Kommando in diesem Aufruf noch nicht lief; haengende nicht. */
+function richtigstellFaellig(stand, kommandos, erledigt) {
+  if (kommandos.size === 0) return [];
+  return stand.laufen.filter((e) => e.ergebnis === "rot" && !e.haengend && kommandos.has(e.cmd) && !erledigt.has(e.cmd));
+}
+
+/**
+ * Das Richtigstellen eines Abschlusses (Issue #3136, Plan #3123, E9): solange ein Eintrag mit
+ * `fixCommand` rot ist, dessen Kommando noch nicht lief, eine Runde (`richtigstellRunde`), den Stand
+ * neu aufnehmen und einen Durchgang wie nach dem Nachformatieren. `lage` traegt, was der Aufrufer
+ * danach weiterfuehrt — `stand`, `zeitpunkt`, `hashes`, `wacklerTeillauf` —, und kommt neu zurueck;
+ * `richtiggestellt` und `erledigt` fuellt sie.
+ */
+async function richtigstellen(lage, { auswahl, args, env, configHash, durchgang, erledigt, richtiggestellt }) {
+  const kommandos = richtigstellKommandos(auswahl, env);
+  let { stand, zeitpunkt, hashes, wacklerTeillauf } = lage;
+  for (let faellig = richtigstellFaellig(stand, kommandos, erledigt); faellig.length > 0; faellig = richtigstellFaellig(stand, kommandos, erledigt)) {
+    const vorFix = nachFixGrundlage(auswahl, stand, { zeitpunkt, hashes, configHash, karte: args.karte, frisch: args.frisch === true });
+    const runde = await richtigstellRunde(faellig, kommandos, { auswahl, env, erledigt });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Durchgang davor entscheidet, ob eine weitere Pruefung richtigzustellen ist
+    zeitpunkt = new Date().toISOString();
+    hashes = standNeuAufnehmen(auswahl);
+    wacklerTeillauf = [...wacklerTeillauf, ...stand.laufen.filter((e) => e.gewackelt)];
+    stand = await nachFixDurchgang(vorFix, { auswahl, hashes, configHash, karte: args.karte }, durchgang);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Durchgang danach entscheidet, ob eine weitere Pruefung richtigzustellen ist
+    wacklerUebernehmen(stand.laufen, wacklerTeillauf);
+    const { laufen } = stand;
+    richtiggestellt.push(...runde.map((r) => richtigstellErgebnis(r, laufen.find((e) => e.cmd === r.cmd))));
+  }
+  return { stand, zeitpunkt, hashes, wacklerTeillauf };
+}
+
+/**
+ * Eine Runde des Richtigstellens: je faelliger Pruefung ihr `fixCommand` genau einmal, vermerkt in
+ * `erledigt`. Je Kommando die Dateien, die es geaendert hat — gemessen gegen den Stand unmittelbar
+ * davor —, und die Ablage des roten Laufs davor. Rueckgabe: `[{ cmd, fix, dateien, erstlauf }]`.
+ */
+async function richtigstellRunde(faellig, kommandos, { auswahl, env, erledigt }) {
+  const runde = [];
+  for (const eintrag of faellig) {
+    const fix = kommandos.get(eintrag.cmd);
+    erledigt.add(eintrag.cmd);
+    const vorher = blobHashes(geaenderteDateien(auswahl.basis));
+    aufStdout(`\n${t("richtigstellenStart", { cmd: eintrag.cmd, fix })}\n\n$ ${fix}\n`);
+    const lauf = await kommandoAusfuehren(fix, env);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: jedes Kommando misst die Dateien, die es selbst geaendert hat
+    aufStdout(lauf.ausgabe);
+    const dateien = unterschiedeneDateien(vorher, blobHashes(geaenderteDateien(auswahl.basis)));
+    runde.push({ cmd: eintrag.cmd, fix, dateien, erstlauf: eintrag.protokoll ?? null });
+  }
+  return runde;
+}
+
+/**
+ * Nimmt den geprueften Stand nach dem Richtigstellen neu auf: `geaendert` um die Dateien, die erst
+ * ein Kommando geaendert hat, ihre Blobs im Objektspeicher (wie beim Abschluss) und die Hashes.
+ */
+function standNeuAufnehmen(auswahl) {
+  auswahl.geaendert = [...new Set([...auswahl.geaendert, ...geaenderteDateien(auswahl.basis)])].sort(vergleicheText);
+  blobsAblegen(auswahl.geaendert);
+  return blobHashes(auswahl.geaendert);
+}
+
+/** Das Feld `richtiggestellt` der Zusammenfassung — nur, wenn ein Kommando lief. */
+function richtiggestelltFeld(liste) {
+  return Array.isArray(liste) && liste.length > 0 ? { richtiggestellt: liste } : {};
+}
+
+/** Der Eintrag in `richtiggestellt`: gruen ohne, rot mit den Ablagen beider Laeufe. */
+function richtigstellErgebnis({ cmd, fix, dateien, erstlauf }, eintrag) {
+  if (eintrag?.ergebnis === "gruen") return { cmd, fix, dateien, gereicht: true };
+  return { cmd, fix, dateien, gereicht: false, erstlauf, zweitlauf: eintrag?.protokoll ?? null };
+}
+
+/**
+ * Die Zeilen des Richtigstellens fuer den Block `Fuer den Abschlussbericht:` (Issue #3136; fachliche
+ * Quelle #3091, Kriterium 5): je Pruefung `Richtiggestellt: <Pruefung> — <Dateien>` oder, blieb sie
+ * rot, eine Zeile mit beiden Laeufen; nach einer geaenderten Datei der Hinweis auf den Commit.
+ */
+function richtigstellenZeilen(liste) {
+  if (!Array.isArray(liste) || liste.length === 0) return [];
+  const ohneAblage = t("richtigstellenLaufOhneAblage");
+  const zeilen = liste.map((r) => (r.gereicht
+    ? t("richtiggestellt", { cmd: r.cmd, dateien: r.dateien.length > 0 ? r.dateien.join(", ") : t("richtigstellenKeineDatei") })
+    : t("richtigstellenNichtGereicht", { cmd: r.cmd, fix: r.fix, erst: r.erstlauf ?? ohneAblage, zweit: r.zweitlauf ?? ohneAblage })));
+  const geaendert = liste.some((r) => r.dateien.length > 0);
+  return geaendert ? [...zeilen, t("berichtHinweis", { text: t("richtigstellenArbeitsbaum") })] : zeilen;
 }
 
 /** `formatFixCommand` aus der Config, getrimmt, oder `null`, wenn keines gesetzt ist. */
@@ -6001,6 +8030,10 @@ function dauerTabelleAnhaengen(pfad, basis, args) {
 function runAufrufen(rest) {
   const aufruf = wurzel();
   const { dauerTabelle: tabellenPfad, ...args } = parseArgs(rest);
+  // Getippt oder nicht (Issue #3060): `--coverage-dir` setzt `frisch` auch, und mit ihm behielte
+  // der Prueflauf im Build-Dienst nie etwas aus der Grundlage.
+  args.frischGetippt = args.frisch === true;
+  grundlagePfadeAufloesen(args, aufruf);
   const abdeckung = abdeckungVorbereiten(args, aufruf);
   const code = ausfuehren(arbeitsverzeichnisSetzen(args));
   if (tabellenPfad === undefined && abdeckung === null) return code;
@@ -6069,13 +8102,24 @@ function abdeckungVorbereiten(args, aufruf) {
   mkdirSync(verzeichnis, { recursive: true });
   args.abdeckung = verzeichnis;
   args.frisch = true;
-  return { verzeichnis };
+  // Die Herkunft der kopierten Messdateien (Issue #3062): cmd → `{ lauf, entfallen }`, gefuellt
+  // von `messdatenUebernehmen`, gelesen von `vollstaendigSchreiben`.
+  args.abdeckungHerkunft = new Map();
+  return { verzeichnis, herkunft: args.abdeckungHerkunft };
 }
 
 /** Der Index von `cmd` in `buildChecks`, oder `null`, wenn es dort nicht steht. */
 function indexInBuildChecks(cmd) {
   const index = (ladeConfig().buildChecks ?? []).findIndex((c) => normalisiere(c).cmd === cmd);
   return index === -1 ? null : index;
+}
+
+/** Ob `cmd` in `buildChecks` als Pruefung gefuehrt ist, die nur Texte liest (`textOnly`, Issue #3135). */
+function nurTexteIn(cmd) {
+  return (ladeConfig().buildChecks ?? []).some((c) => {
+    const n = normalisiere(c);
+    return n.cmd === cmd && n.nurTexte === true;
+  });
 }
 
 /** Die lcov-Datei einer Pruefung unter `verzeichnis`, oder `null`, wenn sie keine bekommt. */
@@ -6113,11 +8157,31 @@ function abdeckungsErgebnis(e) {
  * verwertbar ist. Eine nicht gestartete hat keine Datei. Auch nach einem roten Lauf und an der
  * Obergrenze — gerade dann sagt die Datei, welche Abdeckung fehlt.
  */
-function vollstaendigSchreiben({ verzeichnis }) {
-  let laufen = [];
+/** Laufen und Zeitpunkt der Zusammenfassung dieses Laufs; ohne sie keine Pruefung. */
+function zusammenfassungFuerAbdeckung() {
   try {
-    laufen = JSON.parse(readFileSync(join(wurzel(), SUMMARY_DATEI), "utf-8")).laufen ?? [];
-  } catch { /* ohne Zusammenfassung: keine Pruefung */ }
+    const daten = JSON.parse(readFileSync(join(wurzel(), SUMMARY_DATEI), "utf-8"));
+    return { laufen: daten.laufen ?? [], zeitpunkt: typeof daten.zeitpunkt === "string" ? daten.zeitpunkt : null };
+  } catch {
+    return { laufen: [], zeitpunkt: null };
+  }
+}
+
+/**
+ * Die Felder eines Eintrags von `vollstaendig.json`, die nur manche Pruefungen tragen: `nurTexte`
+ * an einer so gefuehrten Pruefung (Issue #3135) — ohne das Feld bleibt die Datei, wie sie vor dem
+ * Paket war — und `behalten` samt `herkunft` an einer behaltenen (Issue #3062).
+ */
+function zusatzFuerAbdeckung(e, herkunft) {
+  const nurTexte = nurTexteIn(e.cmd) ? { nurTexte: true } : {};
+  const behalten = e.behalten === true && herkunft.has(e.cmd)
+    ? { behalten: true, herkunft: herkunft.get(e.cmd) }
+    : {};
+  return { ...nurTexte, ...behalten };
+}
+
+function vollstaendigSchreiben({ verzeichnis, herkunft = new Map() }) {
+  const { laufen, zeitpunkt } = zusammenfassungFuerAbdeckung();
   const pruefungen = [];
   for (const e of laufen) {
     const pfad = abdeckungsDatei(e, verzeichnis);
@@ -6130,9 +8194,155 @@ function vollstaendigSchreiben({ verzeichnis }) {
       } catch { /* keine Datei entstanden */ }
     }
     const datei = text === null ? null : basename(pfad);
-    pruefungen.push({ index: indexInBuildChecks(e.cmd), kommando: e.cmd, ergebnis, datei, verwertbar: lcovVerwertbar(text) });
+    pruefungen.push({ index: indexInBuildChecks(e.cmd), kommando: e.cmd, ergebnis, datei, verwertbar: lcovVerwertbar(text), ...zusatzFuerAbdeckung(e, herkunft) });
   }
-  writeFileSync(join(verzeichnis, VOLLSTAENDIG_DATEI), `${JSON.stringify({ pruefungen }, null, 2)}\n`, "utf-8");
+  // Der Lauf dieses Verzeichnisses (Issue #3062): Aus ihm stammt jede Messdatei ohne `herkunft`.
+  const lauf = zeitpunkt === null ? {} : { lauf: laufKennung(zeitpunkt) };
+  writeFileSync(join(verzeichnis, VOLLSTAENDIG_DATEI), `${JSON.stringify({ ...lauf, pruefungen }, null, 2)}\n`, "utf-8");
+}
+
+// --- Messdateien behaltener Pruefungen (Issue #3062, Plan #3056, E5) ---------------------------
+
+/** Alle `vollstaendig.json` unter `dir`, rekursiv und sortiert. */
+function vollstaendigDateien(dir) {
+  let eintraege;
+  try {
+    eintraege = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const aus = [];
+  for (const e of eintraege) {
+    const pfad = join(dir, e.name);
+    if (e.isDirectory()) aus.push(...vollstaendigDateien(pfad));
+    else if (e.isFile() && e.name === VOLLSTAENDIG_DATEI) aus.push(pfad);
+  }
+  return aus.sort(vergleicheText);
+}
+
+/**
+ * Die Messdateien des vorigen Laufs aus der Ablage von `--baseline` (Entscheidung des Pakets):
+ * je `vollstaendig.json` darin, auch in Unterverzeichnissen, je Pruefung mit Datei ihr Kommando →
+ * `{ pfad, lauf, entfallen }`. `lauf` ist bei einer behaltenen ihr Lauf der Herkunft, sonst der
+ * Lauf des Verzeichnisses. Zugeordnet wird ueber das Kommando, nicht ueber `<index>.lcov`: Stelle
+ * und Testteil koennen sich verschieben. Das erste Vorkommen eines Kommandos gilt.
+ */
+function messdatenDesVorigenLaufs(ablage) {
+  const quelle = new Map();
+  if (ablage === undefined) return quelle;
+  let dir = ablage;
+  try {
+    if (!statSync(ablage).isDirectory()) dir = dirname(ablage);
+  } catch {
+    return quelle;
+  }
+  for (const datei of vollstaendigDateien(dir)) {
+    for (const [kommando, vorher] of messdatenAus(datei)) if (!quelle.has(kommando)) quelle.set(kommando, vorher);
+  }
+  return quelle;
+}
+
+/** Die Messdateien aus einer `vollstaendig.json`: Paare Kommando → `{ pfad, lauf, entfallen }`. */
+function messdatenAus(datei) {
+  let daten;
+  try {
+    daten = JSON.parse(readFileSync(datei, "utf-8"));
+  } catch {
+    return [];
+  }
+  const eigener = typeof daten?.lauf === "string" ? daten.lauf : null;
+  const pruefungen = Array.isArray(daten?.pruefungen) ? daten.pruefungen : [];
+  return pruefungen.filter((p) => typeof p?.kommando === "string").map((p) => {
+    const behalten = p.behalten === true && typeof p.herkunft?.lauf === "string";
+    const entfallen = behalten && Array.isArray(p.herkunft.entfallen) ? p.herkunft.entfallen.filter((e) => typeof e === "string") : [];
+    return [p.kommando, {
+      pfad: typeof p.datei === "string" ? join(dirname(datei), basename(p.datei)) : null,
+      lauf: behalten ? p.herkunft.lauf : eigener,
+      entfallen,
+    }];
+  });
+}
+
+/** Ob der Pfad einer `SF:`-Zeile die Datei `pfad` (relativ zum Projekt) meint. */
+function sfMeint(sf, pfad) {
+  const norm = sf.replaceAll("\\", "/");
+  return norm === pfad || norm.endsWith(`/${pfad}`);
+}
+
+/**
+ * `text` ohne die Datensaetze (`SF:` bis `end_of_record`) der Dateien `geaendert` (E5): Ihre
+ * Zeilennummern stammen aus einem alten Stand. Rueckgabe: `{ text, entfallen }` mit den Dateien,
+ * deren Datensatz entfiel. Exportiert fuer die Tests.
+ */
+export function lcovOhneDateien(text, geaendert) {
+  const zeilen = text.split(/\r?\n/);
+  const aus = [];
+  const entfallen = new Set();
+  let block = [];
+  let weg = null;
+  for (const zeile of zeilen) {
+    block.push(zeile);
+    const z = zeile.trim();
+    if (z.startsWith("SF:")) weg = geaendert.find((pfad) => sfMeint(z.slice(3), pfad)) ?? null;
+    if (z === "end_of_record") {
+      if (weg === null) aus.push(...block);
+      else entfallen.add(weg);
+      block = [];
+      weg = null;
+    }
+  }
+  aus.push(...block);
+  return { text: aus.join("\n"), entfallen: [...entfallen].sort(vergleicheText) };
+}
+
+/**
+ * Uebernimmt die Messdateien der behaltenen Pruefungen einer Entscheidung (Issue #3062, Plan #3056,
+ * E5): Fuer jede behaltene `node --test`-Pruefung der Auswahl, die mit `--coverage-dir` eine
+ * lcov-Datei bekaeme, kopiert sie die Messdatei des vorigen Laufs nach `<verzeichnis>/<index>.lcov`
+ * — ohne die Datensaetze der Dateien, deren Abdruck sich seit dem Lauf der Herkunft geaendert hat —
+ * und vermerkt Lauf und entfallene Dateien in `abdeckung.herkunft`. Fehlt die Messdatei, stammt sie
+ * aus einem anderen Lauf, ist sie unverwertbar oder bleibt nach dem Entfernen kein Datensatz, wird
+ * die Pruefung nicht behalten und laeuft erneut. Ohne `--coverage-dir` bleibt alles, wie es ist.
+ * Rueckgabe: die Entscheidung mit angepassten `pruefungen`.
+ */
+function messdatenUebernehmen(entscheidung, auswahl, hashes, abdeckung) {
+  if (abdeckung === null || abdeckung === undefined) return entscheidung;
+  const quelle = messdatenDesVorigenLaufs(abdeckung.ablage);
+  const eintraege = new Map(auswahl.laufen.map((e) => [e.cmd, e]));
+  const pruefungen = entscheidung.pruefungen.map((p) => {
+    const eintrag = eintraege.get(p.cmd);
+    if (!p.behalten || eintrag === undefined) return p;
+    const ziel = abdeckungsDatei(eintrag, abdeckung.verzeichnis);
+    if (ziel === null) return p;
+    const nicht = (grund) => {
+      const { lauf: _lauf, ...rest } = p;
+      return { ...rest, behalten: false, grund };
+    };
+    if (abdeckung.ablage === undefined) return nicht(t("messdatenOhneAblage"));
+    const vorher = quelle.get(p.cmd);
+    if (vorher === undefined || vorher.pfad === null) return nicht(t("messdatenFehlt"));
+    if (vorher.lauf !== p.lauf) return nicht(t("messdatenAndererLauf", { quelle: vorher.lauf ?? "-", lauf: p.lauf }));
+    let text = null;
+    try {
+      text = readFileSync(vorher.pfad, "utf-8");
+    } catch { /* fehlt: unten wie unverwertbar */ }
+    if (text === null) return nicht(t("messdatenFehlt"));
+    if (!lcovVerwertbar(text)) return nicht(t("messdatenUnverwertbar"));
+    const geaendert = unterschiedeneDateien(entscheidung.laeufe[p.lauf]?.hashes ?? {}, hashes);
+    const gefiltert = lcovOhneDateien(text, geaendert);
+    if (!lcovVerwertbar(gefiltert.text)) return nicht(t("messdatenLeer"));
+    try {
+      writeFileSync(ziel, gefiltert.text, "utf-8");
+    } catch (err) {
+      return nicht(t("messdatenNichtKopiert", { grund: err.message }));
+    }
+    const entfallen = [...new Set([...vorher.entfallen, ...gefiltert.entfallen])].sort(vergleicheText);
+    abdeckung.herkunft?.set(p.cmd, { lauf: p.lauf, entfallen });
+    return p;
+  });
+  const laeufe = {};
+  for (const p of pruefungen) if (p.behalten) laeufe[p.lauf] = entscheidung.laeufe[p.lauf];
+  return { ...entscheidung, pruefungen, laeufe };
 }
 
 /** Der Teil als `i/n` (Issue #2188), ohne Teil `null`. */
@@ -6371,6 +8581,7 @@ function pruefeKombinationen(args) {
   pruefeNachholen(args);
   pruefeReleaseOnly(args);
   pruefeNurBefehl(args);
+  pruefeGrundlage(args);
   if (args.abschluss !== true) return;
   if (args.stufe === "push" || args.stufe === "merge") {
     fail(t("abschlussMitStufe", { stufe: args.stufe, paket: configWert("buildChecks[].stufe", STUFEN[0]) }));
@@ -6378,6 +8589,29 @@ function pruefeKombinationen(args) {
   if (args.bereich !== undefined) {
     fail(t("abschlussMitBereich"));
   }
+}
+
+/**
+ * Was `--baseline` und `--baseline-out` verlangen (Issue #3060, Plan #3056, E4): einen Pfad und
+ * `--stage push` ohne `--area`. Jede andere Stufe weist ab, ausdruecklich auch `merge`: Der Plan
+ * nimmt sie aus, und ein stiller Rueckfall saehe aus wie Behalten. `--finish`, `--integration`,
+ * `--only` und `--release-only` schliesst schon die Stufe aus.
+ */
+function pruefeGrundlage(args) {
+  for (const [feld, schalter] of [["grundlage", "--baseline"], ["grundlageAus", "--baseline-out"], ["entscheidungNur", "--decide-only"], ["entscheidung", "--decision"]]) {
+    const wert = args[feld];
+    if (wert !== undefined && (wert === "" || wert.startsWith("--"))) fail(t("grundlageOhneWert", { schalter }));
+  }
+  // `--baseline-not-green` sagt etwas ueber die Grundlage und gilt nur mit ihr (Issue #3099).
+  if (args.grundlageNichtGruen === true && args.grundlage === undefined) fail(t("nichtGruenOhneGrundlage"));
+  // `--decide-only` verlangt die Grundlage und steht allein (Issue #3061).
+  if (args.entscheidungNur !== undefined) {
+    if (args.grundlage === undefined) fail(t("entscheidungOhneGrundlage"));
+    if (args.entscheidung !== undefined || args.grundlageAus !== undefined || args.teil !== undefined) fail(t("entscheidungNurAllein"));
+  }
+  if (args.grundlage === undefined && args.grundlageAus === undefined && args.entscheidung === undefined) return;
+  if (args.stufe !== "push") fail(t("grundlageNurPush", { stufe: stufeGetippt(args.stufe ?? STUFEN[0]) }));
+  if (args.bereich !== undefined) fail(t("grundlageMitBereich"));
 }
 
 /**
@@ -6462,7 +8696,7 @@ const NUR_RUN_SCHALTER = { "--fresh": "frisch", "--retry": "wiederholen" };
  * E5) — Anker und Umfang bestimmt er selbst. Bei `plan` zeigt er dieselbe Auswahl. Ebenso
  * `--hotfix` (Issue #2051, Plan #2038, A2): der verkuerzte Push-Lauf eines Hotfix.
  */
-const WERTLOSE_SCHALTER = { ...NUR_RUN_SCHALTER, "--integration": "integration", "--hotfix": "hotfix", "--catch-up": "nachholen", "--release-only": "releaseOnly" };
+const WERTLOSE_SCHALTER = { ...NUR_RUN_SCHALTER, "--integration": "integration", "--hotfix": "hotfix", "--catch-up": "nachholen", "--release-only": "releaseOnly", "--baseline-not-green": "grundlageNichtGruen" };
 
 /**
  * Die frueheren deutschen Namen des Befehls, der Optionen und des Stufenwerts, je Eintrag
@@ -6527,6 +8761,12 @@ const WERT_OPTIONEN = Object.freeze({
   "--release-stage": "releaseStufe",
   "--in": "in",
   "--only": "nurBefehl",
+  // Die Grundlage des Prueflaufs (Issue #3060, Plan #3056, E4), geprueft in `pruefeGrundlage`.
+  "--baseline": "grundlage",
+  "--baseline-out": "grundlageAus",
+  // Die Entscheidung vorab (Issue #3061, Plan #3056, E4, E7), geprueft in `pruefeGrundlage`.
+  "--decide-only": "entscheidungNur",
+  "--decision": "entscheidung",
 });
 
 function parseArgs(rest) {
@@ -6587,6 +8827,7 @@ function parseArgs(rest) {
 function planArgs(rest) {
   const args = parseArgs(rest);
   if (args.abdeckung !== undefined) fail(t("abdeckungNurRun"));
+  if (["grundlage", "grundlageAus", "entscheidungNur", "entscheidung"].some((feld) => args[feld] !== undefined)) fail(t("grundlageNurRun"));
   return args;
 }
 
@@ -6862,8 +9103,250 @@ async function kurzwegAufrufen(rest) {
   return ergebnis.kurzweg ? 0 : 1;
 }
 
+// --- finding-test (Issue #3254, Plan #3219 E10, E12, E17) -------------------------------------
+
+/**
+ * Der Ablageordner der Fundmessung, relativ zur Projektwurzel (Plan #3219 E12): Hier legt die
+ * Messung die Tests der Belege ab, unter Namen, die sie selbst vergibt, und nur hier faehrt
+ * `finding-test` einen Test. Eine Ebene unter der Wurzel wie `test/`, damit ein Test mit
+ * denselben relativen Importen laedt wie einer dort.
+ */
+export const FUND_ABLAGE = ".kit-fundmessung";
+/** Die Namen, die das Kit vergibt: `fund-<n>` mit einer oder zwei Endungen, etwa `fund-3.test.mjs`. */
+export const FUND_DATEINAME = /^fund-[1-9]\d{0,5}(?:\.[a-z][a-z0-9]{0,9}){1,2}$/;
+/** Der Nachweis steht neben der Datei, mit dieser Endung angehaengt. */
+export const NACHWEIS_ENDUNG = ".nachweis.json";
+/** Die eigene Frist des Tests; die Umgebungsvariable setzt sie herab (Tests) oder herauf. */
+export const FUND_TEST_FRIST_MS = 5 * 60_000;
+export const FUND_TEST_FRIST_ENV = "KIT_FINDING_TEST_TIMEOUT_MS";
+/** Die Werte von `geladen` und `zusicherungGescheitert` im Nachweis. */
+export const NACHWEIS = Object.freeze({ ja: "ja", nein: "nein", offen: "nicht unterscheidbar" });
+/** Die Werte von `grund` im Nachweis. */
+export const NACHWEIS_GRUND = Object.freeze({
+  gruen: "gruen",
+  zusicherung: "Zusicherung gescheitert",
+  ladefehler: "Ladefehler",
+  absturz: "Absturz",
+  unklar: "nicht unterscheidbar",
+  frist: "Frist abgelaufen",
+  keineEinstellung: "keine Einstellung",
+  startFehler: "Start gescheitert",
+});
+/** So viel vom Ende der Ausgabe traegt der Nachweis. */
+const NACHWEIS_AUSGABE_ZEICHEN = 4_000;
+
+/**
+ * Woran der Bericht eines Testbefehls einen Ladefehler und eine gescheiterte Zusicherung zeigt
+ * (Plan #3219 E10): node:test, Jest und Vitest, Maven und JUnit, pytest. Ein Merkmal je Zeile genuegt.
+ */
+const LADEFEHLER_MERKMALE = [
+  /\bSyntaxError\b/, /ERR_MODULE_NOT_FOUND/, /Cannot find (?:module|package)\b/, /ERR_REQUIRE_ESM/,
+  /\bModuleNotFoundError\b/, /\bImportError\b/, /COMPILATION ERROR/, /error: cannot find symbol/,
+];
+const ZUSICHERUNG_MERKMALE = [/\bAssertionError\b/, /ERR_ASSERTION/, /AssertionFailedError/, /expect\(received\)/, /ComparisonFailure/];
+
+/** Der Name, den die Messung fuer ihren `nummer`-ten Test vergibt; ein unpassender wirft. */
+export function fundDateiname(nummer, endung = ".test.mjs") {
+  const name = `fund-${nummer}${endung}`;
+  if (!FUND_DATEINAME.test(name)) throw new Error(`finding-test: '${name}' does not match ${FUND_DATEINAME}`);
+  return name;
+}
+
+/** Der Pfad des Nachweises zu `datei`, in derselben Form wie `datei`. */
+export function fundNachweisPfad(datei) {
+  return `${datei}${NACHWEIS_ENDUNG}`;
+}
+
+/** Zerlegt eine Kommandozeile an Leerraum; einfache und doppelte Anfuehrungszeichen halten zusammen. */
+function woerterVon(zeile) {
+  const woerter = [];
+  let wort = null;
+  let zeichen = null;
+  for (const z of zeile) {
+    if (zeichen !== null) {
+      if (z === zeichen) zeichen = null;
+      else wort += z;
+    } else if (z === '"' || z === "'") {
+      zeichen = z;
+      wort ??= "";
+    } else if (/\s/.test(z)) {
+      if (wort !== null) woerter.push(wort);
+      wort = null;
+    } else {
+      wort = (wort ?? "") + z;
+    }
+  }
+  if (wort !== null) woerter.push(wort);
+  return woerter;
+}
+
+/**
+ * Der Aufruf `{ befehl, args }` aus `findingMeasurement.testCommand` fuer `datei`, ohne Shell: Das
+ * Kommando zerfaellt in Woerter, erst danach ersetzt `datei` jedes `{file}`. Der Name wird darum nie
+ * zerlegt oder gedeutet. Ohne Kommando oder ohne `{file}` darin: `null` — es gibt nichts zu fahren.
+ */
+export function fundTestAufruf(kommando, datei) {
+  if (typeof kommando !== "string") return null;
+  const woerter = woerterVon(kommando);
+  if (woerter.length === 0 || !woerter.some((w) => w.includes("{file}"))) return null;
+  const [befehl, ...args] = woerter.map((w) => w.replaceAll("{file}", () => datei));
+  return { befehl, args };
+}
+
+/**
+ * Was der Bericht des Testbefehls zeigt (Plan #3219 E10): `{ geladen, zusicherungGescheitert, grund }`.
+ * Gescheitert an einer Zusicherung ist ein Test nur, wenn sein Bericht das zeigt und keinen
+ * Ladefehler; zeigt er beides oder keines, haelt der Nachweis fest, dass es nicht zu unterscheiden ist.
+ */
+export function fundTestBewerten({ code, signal = null, haengend = false, startFehler = null, ausgabe = "" }) {
+  const nachweis = (geladen, zusicherungGescheitert, grund) => ({ geladen, zusicherungGescheitert, grund });
+  const { ja, nein, offen } = NACHWEIS;
+  if (haengend) return nachweis(offen, offen, NACHWEIS_GRUND.frist);
+  if (startFehler) return nachweis(nein, nein, NACHWEIS_GRUND.startFehler);
+  if (code === 0) return nachweis(ja, nein, NACHWEIS_GRUND.gruen);
+  if (signal) return nachweis(offen, offen, NACHWEIS_GRUND.absturz);
+  const ladefehler = LADEFEHLER_MERKMALE.some((m) => m.test(ausgabe));
+  const zusicherung = ZUSICHERUNG_MERKMALE.some((m) => m.test(ausgabe));
+  if (zusicherung && !ladefehler) return nachweis(ja, ja, NACHWEIS_GRUND.zusicherung);
+  if (ladefehler && !zusicherung) return nachweis(nein, nein, NACHWEIS_GRUND.ladefehler);
+  return nachweis(offen, offen, NACHWEIS_GRUND.unklar);
+}
+
+/** Der echte Pfad des Ablageordners, wenn er ein Ordner direkt unter der Wurzel ist, sonst `null`. */
+function fundAblageEcht(root) {
+  try {
+    const ablage = join(root, FUND_ABLAGE);
+    if (!lstatSync(ablage).isDirectory()) return null;
+    const echt = realpathSync(ablage);
+    return echt === join(realpathSync(root), FUND_ABLAGE) ? echt : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Prueft `datei` vor jeder Ausfuehrung: kein `..`, direkt im Ablageordner, ein Name des Kits, eine
+ * gewoehnliche Datei und kein Verweis, der Ablageordner selbst kein Verweis. Jeder Verstoss bricht ab.
+ */
+function fundDateiPruefen(datei) {
+  const abweisen = (schluessel) => fail(t("fundTestAbgewiesen", { datei, grund: t(schluessel, { ablage: FUND_ABLAGE }) }));
+  const root = wurzel();
+  if (datei.split(/[\\/]/).includes("..")) abweisen("fundGrundPunkte");
+  const absolut = resolve(root, datei);
+  if (dirname(absolut) !== resolve(root, FUND_ABLAGE)) abweisen("fundGrundOrdner");
+  const name = basename(absolut);
+  if (!FUND_DATEINAME.test(name)) abweisen("fundGrundName");
+  const ablageEcht = fundAblageEcht(root);
+  if (ablageEcht === null) abweisen("fundGrundAblage");
+  let art = null;
+  try {
+    art = lstatSync(absolut);
+  } catch {
+    abweisen("fundGrundFehlt");
+  }
+  if (!art.isFile()) abweisen("fundGrundVerweis");
+  return { pfad: posix.join(FUND_ABLAGE, name), ablageEcht };
+}
+
+/**
+ * Die Namen, die der Test eines Belegs aus der Umgebung des Aufrufers erhaelt (Issue #3274): was
+ * ein Testbefehl zum Finden seiner Werkzeuge, seines Heims, seines Temp-Verzeichnisses und seiner
+ * Sprache braucht, und nichts sonst. Der Test ist Code aus der Antwort eines fremden Pruefmodells;
+ * jeder Zugangsschluessel in seiner Umgebung — des Runners (`TBX_TOKEN`) oder des Modells
+ * (`ANTHROPIC_API_KEY`) — stuende ihm offen und gelangte ueber seine Ausgabe in den Nachweis.
+ * Darum eine Erlaubnisliste statt einer Sperrliste: Ein Schluessel unter einem Namen, den niemand
+ * kennt, faellt genauso weg. `NODE_TEST_CONTEXT` steht nicht darauf — laeuft `checks.mjs` selbst
+ * unter `node --test`, berichtete ein `node --test` darunter sonst an einen Elternlauf, den es
+ * nicht gibt. `NODE_OPTIONS` ebenfalls nicht: Es laedt Code in jeden Node-Prozess des Tests.
+ */
+export const FUND_TEST_UMGEBUNG = Object.freeze([
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "TZ", "TERM",
+  "JAVA_HOME",
+  // Windows: ohne sie startet dort kaum ein Befehl.
+  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+]);
+/** Die Praefixe, deren Namen der Test ebenso erhaelt: die Einstellungen der Sprache. */
+const FUND_TEST_UMGEBUNG_PRAEFIXE = Object.freeze(["LC_"]);
+
+/**
+ * Die Umgebung des Tests: aus der des Aufrufers allein die Namen aus `FUND_TEST_UMGEBUNG` und mit
+ * den Praefixen daneben, ohne Ruecksicht auf Gross- und Kleinschreibung (unter Windows `Path`).
+ */
+export function fundTestUmgebung(env) {
+  const erlaubt = new Set(FUND_TEST_UMGEBUNG);
+  return Object.fromEntries(Object.entries(env).filter(([name, wert]) => {
+    const gross = name.toUpperCase();
+    return typeof wert === "string" && (erlaubt.has(gross) || FUND_TEST_UMGEBUNG_PRAEFIXE.some((p) => gross.startsWith(p)));
+  }));
+}
+
+/** `--file <datei>` und nichts sonst. */
+function findingTestDatei(rest) {
+  if (rest.length > 0 && rest[0] !== "--file") fail(t("unbekanntesArgument", { arg: rest[0] }));
+  if (rest.length > 2) fail(t("unbekanntesArgument", { arg: rest[2] }));
+  if (typeof rest[1] !== "string" || rest[1] === "") fail(t("fundTestOhneDatei"));
+  return rest[1];
+}
+
+/**
+ * Schreibt den Nachweis neben die Datei. Der Test konnte im Ablageordner schreiben: Einen Nachweis,
+ * den er vorab hinterlegt hat, ersetzt dieser, und an einem Verweis an seiner Stelle wird nicht
+ * vorbeigeschrieben (`wx`). Ist der Ablageordner inzwischen ein anderer, entsteht kein Nachweis.
+ */
+function fundNachweisSchreiben(geprueft, daten) {
+  const root = wurzel();
+  if (fundAblageEcht(root) !== geprueft.ablageEcht) fail(t("fundTestAbgewiesen", { datei: geprueft.pfad, grund: t("fundGrundVeraendert") }));
+  const ziel = join(root, fundNachweisPfad(geprueft.pfad));
+  rmSync(ziel, { force: true });
+  writeFileSync(ziel, `${JSON.stringify(daten, null, 2)}\n`, { flag: "wx" });
+  return fundNachweisPfad(geprueft.pfad);
+}
+
+/**
+ * `finding-test --file <datei>` (Issue #3254, Plan #3219 E12): faehrt den Test eines Belegs mit
+ * `findingMeasurement.testCommand` und eigener Frist und schreibt je Datei einen Nachweis. Er laeuft
+ * innerhalb der Abschirmung der aufrufenden Sitzung; `board.mjs`, `night.mjs` und
+ * `worktree.mjs code-review-run` fahren ihn nie selbst. Er schreibt nichts ausser dem Nachweis —
+ * weder Zusammenfassung noch Ausfuehrungsprotokoll noch Grundlage der Checks. Exit 0, wenn der
+ * Nachweis steht; eine abgewiesene Datei endet mit einem Fehler, ohne Ausfuehrung und ohne Nachweis.
+ */
+async function findingTest(rest) {
+  const geprueft = fundDateiPruefen(findingTestDatei(rest));
+  const config = ladeConfig({ ohneDateiLeer: true });
+  const kommando = config.fundMessung?.testKommando ?? config.findingMeasurement?.testCommand;
+  const aufruf = fundTestAufruf(kommando, geprueft.pfad);
+  // Die Fristen liest das Kit aus der eigenen Umgebung, der Test erhaelt nur die Erlaubnisliste (Issue #3274).
+  const eigene = umgebungsVariablen();
+  const env = fundTestUmgebung(eigene);
+  const fristMs = positiveZahl(eigene, FUND_TEST_FRIST_ENV, FUND_TEST_FRIST_MS);
+  let lauf = { code: null, ausgabe: "", dauerMs: 0 };
+  if (aufruf !== null) {
+    if (umgebung.signale !== false) gruppenHandlerSetzen();
+    const start = process.hrtime.bigint();
+    const ergebnis = await startAusfuehren(aufruf, env, { grenzeMs: fristMs, fristMs: haengenFristMs(eigene), gruppeNachEnde: true });
+    lauf = { ...ergebnis, dauerMs: Math.round(Number(process.hrtime.bigint() - start) / 1e6) };
+  }
+  const bewertung = aufruf === null
+    ? { geladen: NACHWEIS.offen, zusicherungGescheitert: NACHWEIS.offen, grund: NACHWEIS_GRUND.keineEinstellung }
+    : fundTestBewerten(lauf);
+  const pfad = fundNachweisSchreiben(geprueft, {
+    datei: geprueft.pfad,
+    befehl: aufruf === null ? null : [aufruf.befehl, ...aufruf.args],
+    ...bewertung,
+    exit: lauf.code ?? null,
+    signal: lauf.signal ?? null,
+    ...(lauf.startFehler ? { startFehler: lauf.startFehler } : {}),
+    dauerMs: lauf.dauerMs,
+    fristMs,
+    zeitpunkt: new Date().toISOString(),
+    ausgabe: lauf.ausgabe.slice(-NACHWEIS_AUSGABE_ZEICHEN),
+  });
+  aufStdout(`${t("fundTestNachweis", { pfad, grund: bewertung.grund })}\n`);
+  return 0;
+}
+
 /** Die Befehle, die ihre Argumente unveraendert an eine Funktion geben. */
-const EINFACHE_BEFEHLE = Object.freeze({ run: runAufrufen, "release-only": releaseOnly });
+const EINFACHE_BEFEHLE = Object.freeze({ run: runAufrufen, "release-only": releaseOnly, "finding-test": findingTest });
 
 /**
  * Rueckgabe: der Exitcode — fuer `run`, `areas suggest` und `areas compare` als Promise
@@ -6881,7 +9364,7 @@ function main(argv = process.argv.slice(2)) {  // NOSONAR S3800: Zahl oder Promi
     // `--retry` wirkt nur bei `run` (Issue #1396, E3): Die Auswahl von `plan` bleibt dieselbe.
     const { wiederholen, ...args } = planArgs(rest);
     const ausgeben = (auswahl) => {
-      aufStdout(JSON.stringify(auswahl, null, 2) + "\n");
+      aufStdout(JSON.stringify(vorphaseNennen(auswahl), null, 2) + "\n");
       return 0;
     };
     // Mit `--finish` waehlt die Auswahl nach Tests und kommt als Promise (Issue #1980).

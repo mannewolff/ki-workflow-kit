@@ -8,7 +8,7 @@
  *
  *   - gruen: Das Ergebnis steht in `.claude/integration.json`; das schreibt `checks.mjs`.
  *   - rot: die Reparaturkarten legt kit/board/reparatur.mjs an (Issue #2095, Plan #2087, E5),
- *     je rote Pruefung und Plan eine, und eine vorhandene Karte derselben Pruefung bekommt den
+ *     je rote Pruefung und Plan eine (Schalter `jePlan`, Issue #2990, Plan #2669, A10), und eine vorhandene Karte derselben Pruefung bekommt den
  *     neuen Fund als Kommentar. Die Pakete wandern nicht zurueck. Die Plaene der angelegten und
  *     kommentierten Karten kommen als `gesperrtePlaene` zurueck: Der Lauf setzt kein weiteres
  *     Paket davon um.
@@ -40,14 +40,16 @@ import { pathToFileURL } from "node:url";
 
 import { CHECKS_PATH, NACHBAR_CHECKS, ZUSTAND, board, boardRoh, log } from "./grundlagen.mjs";
 import { nodeBinaer } from "./node-pfad.mjs";
-import { erkenneLabel, erkenneMarker, labelName, markerName, markerWerte, prozessSprache, text } from "../board/namen.mjs";
+import { teilVollstaendig } from "./teil-laden.mjs";
+import { erkenneLabel, erkenneMarker, labelName, markerName, markerWerte, prozessSprache, SPRACHEN, text } from "../board/namen.mjs";
 import { parseDeps } from "./abhaengigkeiten.mjs";
 import { ausgabe } from "../board/ausgabe.mjs";
 import { meldungBauen } from "../board/meldung.mjs";
 import { eintragen as meldungEintragen } from "./meldungen.mjs";
+import { standSetzen } from "./laufstand.mjs";
 import {
-  bodyHash, geaenderteKarteAnhalten, herkunftDerKarte, kartentitelKuerzen, reparaturKarten as kartenAusZusammenfassung, reparaturlisteLesen, reparaturlisteSchreiben,
-  summeAusBuildDienst,
+  bodyHash, fallBestimmen, fallLesen, fallZeilen, geaenderteKarteAnhalten, gleicheUrsache, herkunftDerKarte, kartentitelKuerzen, nacharbeitZaehlen,
+  reparaturKarten as kartenAusZusammenfassung, reparaturlisteLesen, reparaturlisteSchreiben, summeAusBuildDienst, testdateienDes, ursacheVon,
 } from "../board/reparatur.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-integration.mjs.
@@ -58,8 +60,10 @@ export { TEXTE };
 const t = (schluessel, werte = {}) => text(TEXTE, schluessel, werte);
 
 // Ergebnisdatei und Obergrenze aus checks.mjs (Issue #1982). Abgefangen wie in wartend.mjs: Fehlt
-// checks.mjs, wirft der Lauf erst, wenn er gebraucht wird.
-const checks = await import(pathToFileURL(NACHBAR_CHECKS).href).catch(() => null);
+// checks.mjs, wirft der Lauf erst, wenn er gebraucht wird. teilVollstaendig wartet, bis jeder Export
+// belegt ist: Unter Node 26.14.0 kaeme der Namensraum sonst zu frueh, wenn checks.mjs gerade selbst
+// asynchron auswertet (Issue #3125).
+const checks = await teilVollstaendig(import(pathToFileURL(NACHBAR_CHECKS).href), { ersatz: null });
 
 /** Die Vorgabe der Obergrenze des Integrationslaufs (E9) — die Konstante aus checks.mjs, sonst 20 Minuten. */
 export const INTEGRATION_OBERGRENZE_MS = checks?.INTEGRATION_OBERGRENZE_MS ?? 20 * 60_000;
@@ -147,6 +151,8 @@ const VORGABEN = Object.freeze({
   ausgabe: (root) => ausgabe({ wurzel: root }),
   // Der Eintrag in die Ablage des Laufs (Issue #2887): `menschKarte` legt keine Karte mehr an.
   eintragen: meldungEintragen,
+  // Der Laufstand `wartet` an der sofort geschriebenen Sammelmeldung (Issue #3340, Plan #3331, E9).
+  standSetzen,
 });
 const abh = { ...VORGABEN };
 
@@ -242,7 +248,7 @@ async function kartenAnlegen(summe, { root, reparatur = false }) {
   const aufruf = boardStreng(root);
   let erg;
   try {
-    erg = await kartenAusZusammenfassung(summe, { board: aufruf, autor: ZUSTAND.LAUF?.modell ?? null, selbst: reparatur, liste: eigeneListe(root) });
+    erg = await kartenAusZusammenfassung(summe, { board: aufruf, autor: ZUSTAND.LAUF?.modell ?? null, selbst: reparatur, liste: eigeneListe(root), jePlan: true });
   } catch (e) {
     log(t("reparaturGescheitert", { fehler: e.message }));
     return { karten: [], gesperrtePlaene: [], handgriffe: [] };
@@ -280,7 +286,8 @@ function reparaturKarten({ stand, root }) {
 // --- Reparaturkarte je Ursache (Issue #2152, Plan #2145, E9) ---
 //
 // Die Kartenpruefung legt keine Karte je Plan an, sondern je Ursache: den roten Pruefbefehl aus
-// der Zeile `Verursacher (<cmd>): …`, ohne sie den roten Job. Eine offene `kit:repair`-Karte mit
+// der Zeile `Verursacher (<cmd>): …` mit der roten Testdatei, die ihr Text nennt (Issue #2990,
+// Plan #2669, A10, E10), ohne die Zeile den roten Job. Eine offene `kit:repair`-Karte mit
 // derselben Zeile `Ursache:` bekommt das neue Ergebnis als Kommentar. Die Karte traegt keine
 // Zeile `Plan:` — sie nennt alle Plaene des Buendels und sperrt darum keinen. Jeder Board-Aufruf
 // geht ueber `boardRoh` und wirft bei einem Fehler: Der Pruefprozess meldet ihn, statt zu enden.
@@ -328,10 +335,44 @@ function anlassVon(karten, text) {
 /**
  * Die offene eigene `kit:repair`-Karte dieser Ursache, sonst `null` (Issue #2321). Die Ursache kommt
  * aus der Liste, nicht aus dem Body: Eine fremde Karte mit passender Zeile `Ursache:` zaehlt nicht,
- * und eine eigene bleibt die Karte ihrer Ursache, auch wenn jemand diese Zeile geaendert hat.
+ * und eine eigene bleibt die Karte ihrer Ursache, auch wenn jemand diese Zeile geaendert hat. Eine
+ * Karte mit genau dieser Ursache geht vor; ein alter Eintrag ohne `plaene` und ohne Testdatei gilt
+ * als Karte jeder Ursache desselben Kommandos (A10). Eine durch eine neue Karte abgeloeste Karte
+ * (`abgeloestDurch` im Listeneintrag, Issue #3030) ist nicht mehr die Karte ihrer Ursache, auch
+ * wenn sie noch in In review liegt.
  */
 function offeneKarteDerUrsache(offen, ursache, liste) {
-  return offen.find((k) => liste.eintrag(k?.id, "ursache")?.ursache === ursache) ?? null;
+  const eintrag = (k) => {
+    const e = liste.eintrag(k?.id, "ursache");
+    return e?.abgeloestDurch ? null : e;
+  };
+  return offen.find((k) => eintrag(k)?.ursache === ursache)
+    ?? offen.find((k) => eintrag(k) && gleicheUrsache(eintrag(k).ursache, ursache, !Array.isArray(eintrag(k).plaene)))
+    ?? null;
+}
+
+/**
+ * Die Ursache einer roten Pruefung je Karte (A10): das Kommando mit seiner roten Testdatei
+ * `testdatei` (Issue #3024), ohne sie das Kommando allein. Ein Fund des Code-Reviews oder der
+ * Codeanalyse behaelt seine Kennung.
+ */
+const ursacheDerPruefung = ({ cmd, testdatei = null, codeReview, codeanalyse }) => (codeReview || codeanalyse ? cmd : ursacheVon(cmd, testdatei));
+
+/**
+ * Die Ursachen einer roten Pruefung je Testdatei (Issue #3024, Plan #2669 A10): Eine Ursache mit den
+ * roten `testdateien`, die checks.mjs als Zeile `Rote Testdateien (<cmd>): …` schreibt, wird eine je
+ * Testdatei. Ohne sie gilt eine Testdatei, die der Text nennt — der Text der Zeile `Verursacher`
+ * nennt nur Karten und Commits, eine schon zusammengesetzte Ursache `<cmd> — <testdatei>` aus dem
+ * Veroeffentlichungslauf traegt ihre im Kommando. Ein Fund des Code-Reviews oder der Codeanalyse
+ * bleibt eine Ursache.
+ */
+function jeTestdatei(ursachen) {
+  return ursachen.flatMap((u) => {
+    if (u.codeReview || u.codeanalyse) return [u];
+    const dateien = testdateienDes(u, u.text);
+    if (dateien.length === 0) return [u];
+    return dateien.map((testdatei) => ({ ...u, testdatei }));
+  });
 }
 
 /** Der Abschnitt `## Kontext` einer Karte: oben der Teil fuer den PO, darunter die Einzelheiten (Issue #2296, Plan #2238 A5). */
@@ -399,8 +440,9 @@ function analyseZeilen({ bedingungen = [], funde = [], unvollstaendig = null }) 
 
 /**
  * Legt je Ursache eine Reparaturkarte an oder schreibt das neue Ergebnis an die offene Karte
- * derselben Ursache (E9). `ursachen` ist `[{ cmd, text }]` mit dem Text der Zeile `Verursacher`
- * (oder `null`), `karten` das Buendel der Pruefung. Eine Ursache des Code-Reviews (Issue #2540,
+ * derselben Ursache (E9). `ursachen` ist `[{ cmd, text, testdateien? }]` mit dem Text der Zeile
+ * `Verursacher` (oder `null`) und den roten Testdateien der Zeile `Rote Testdateien` (Issue #3024):
+ * Je Testdatei entsteht eine eigene Ursache. `karten` ist das Buendel der Pruefung. Eine Ursache des Code-Reviews (Issue #2540,
  * Plan #2533 E5) traegt dazu `codeReview: { titel, funde: [{ fundstelle, grund }] }`: `cmd` ist
  * die Kennung des Funds, der Titel `Code-Review: <Kennung>`. Eine Ursache der Codeanalyse (Issue
  * #2652, Plan #2645 E1, E5) traegt `codeanalyse: { bedingungen, funde, unvollstaendig }` aus
@@ -414,20 +456,25 @@ function analyseZeilen({ bedingungen = [], funde = [], unvollstaendig = null }) 
  * ist `halt` sein Grund: Karte und Kommentar nennen dann den Halt und den Neustart statt eines
  * Versuchs (Issue #2783).
  */
-export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adresse = null, modell = null, root = process.cwd(), grund = null, halt = null }) {
+export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adresse = null, modell = null, root = process.cwd(), grund = null, halt = null, auszug = [], beiseitegelegt = [] }) {
   const aufruf = boardStreng(root, grund);
   const repair = labelName("repair");
   const eigene = eigeneListe(root);
   const liste = aufruf("issue", "list");
-  const offen = (Array.isArray(liste) ? liste : []).filter((k) => (k?.labels ?? []).includes(repair) && k?.status !== "done");
+  // Eine beiseitegelegte Karte ist nicht mehr die offene Karte ihrer Ursache (Issue #2995, Plan #2669 A17):
+  // Tritt die Ursache wieder auf, entsteht eine neue Karte, die auf sie verweist.
+  const beiseite = Array.isArray(beiseitegelegt) ? beiseitegelegt : [];
+  const offen = (Array.isArray(liste) ? liste : [])
+    .filter((k) => (k?.labels ?? []).includes(repair) && k?.status !== "done" && !beiseite.some((b) => String(b?.karte) === String(k?.id)));
   const plaene = [...new Set(karten.map((id) => planDesPakets(id, root)).filter((p) => p !== null))];
   const kurz = String(commit ?? "").slice(0, 12) || "?";
   const ergebnis = [];
-  for (const { cmd, text, codeReview = null, codeanalyse = null } of ursachen) {
+  for (const { cmd, text, testdatei = null, codeReview = null, codeanalyse = null } of jeTestdatei(ursachen)) {
     try {
-      ergebnis.push(karteDerUrsache({ cmd, text, codeReview, codeanalyse, karten, plaene, adresse, kurz, offen, eigene, modell, root, aufruf, halt }));
+      const ende = (Array.isArray(auszug) ? auszug : []).filter((a) => a?.cmd === cmd).map((a) => String(a.ende ?? ""));
+      ergebnis.push(karteDerUrsache({ cmd, text, testdatei, codeReview, codeanalyse, karten, plaene, adresse, commit, kurz, offen, eigene, modell, root, aufruf, halt, ende, beiseite }));
     } catch (e) {
-      ergebnis.push({ ursache: cmd, fehler: e.message, ...(e.roh ? { roh: e.roh } : {}) });
+      ergebnis.push({ ursache: ursacheDerPruefung({ cmd, testdatei, codeReview, codeanalyse }), fehler: e.message, ...(e.roh ? { roh: e.roh } : {}) });
     }
   }
   return ergebnis;
@@ -440,8 +487,15 @@ export function reparaturkartenJeUrsache({ commit, ursachen, karten = [], adress
  */
 const haltTeil = (halt) => (halt === null ? null : { was: t("poUrsacheHaltWas"), handlungen: [t("poUrsacheHaltHandlung")], zeile: t("ursacheHalt", { grund: halt }) });
 
-/** Karte oder Kommentar fuer eine Ursache (E9); Rueckgabe der Eintrag fuer `reparaturkartenJeUrsache`. Wirft, wenn das Board scheitert. */
-function karteDerUrsache({ cmd, text, codeReview, codeanalyse, karten, plaene, adresse, kurz, offen, eigene, modell, root, aufruf, halt = null }) {
+/**
+ * Karte oder Kommentar fuer eine Ursache (E9); Rueckgabe der Eintrag fuer `reparaturkartenJeUrsache`.
+ * Hat das Kit eine fruehere Karte derselben Ursache beiseitegelegt (`beiseite`, Issue #2995, oder
+ * dauerhaft in der Reparaturliste vermerkt, Issue #3030), traegt die neue Karte die Zeile
+ * `Frühere Karte: #N` und die Rueckgabe `frueher`; der Listeneintrag der frueheren haelt die
+ * Abloesung als `abgeloestDurch` fest. Wirft, wenn das Board scheitert.
+ */
+function karteDerUrsache({ cmd: pruefung, text, testdatei = null, codeReview, codeanalyse, karten, plaene, adresse, commit = null, kurz, offen, eigene, modell, root, aufruf, halt = null, ende = [], beiseite = [] }) {
+  const cmd = ursacheDerPruefung({ cmd: pruefung, testdatei, codeReview, codeanalyse });
   const anlass = anlassVon(karten, text);
   const angehalten = haltTeil(halt);
   const zeilen = [...(angehalten ? [angehalten.zeile, ""] : []), ...ursacheZeilen({ anlass, karten, plaene, text, adresse, codeReview, codeanalyse })];
@@ -458,21 +512,125 @@ function karteDerUrsache({ cmd, text, codeReview, codeanalyse, karten, plaene, a
   }
   // Eine Ursache des Code-Reviews hat eigene Saetze und den Titel aus der Kennung (Issue #2540).
   const art = codeReview ? "review" : "ursache";
+  const frueher = fruehereKarte(beiseite, cmd, abh.listeLesen(root));
   let was = codeanalyse ? "poAnalyseUrsacheWas" : "poUrsacheWas";
   if (codeReview) was = "poReviewUrsacheWas";
   const kontext = kontextAbschnitt({
     was: angehalten?.was ?? t(was),
     handlungen: angehalten?.handlungen,
-    einzelheiten: [t(`${art}Kontext`, { commit: kurz }), "", `${markerName("ursache", prozessSprache())} ${cmd}`, "", ...zeilen],
+    einzelheiten: [t(`${art}Kontext`, { commit: kurz }), "", `${markerName("ursache", prozessSprache())} ${cmd}`,
+      ...(frueher ? [`${markerName("fruehereKarte", prozessSprache())} #${frueher}`] : []),
+      ...(codeReview || codeanalyse ? [] : fallZeilen(faelleDerUrsache({ plaene, karten, auszug: [text ?? "", ...ende].join("\n"), aufruf }))), "", ...zeilen],
   });
   const body = [kontext, "", t(`${art}Aufgabe`, { ursache: cmd }), "", t(`${art}Ak`, { ursache: cmd }), "", t("abhaengigkeitenKeine")].join("\n");
   const id = karteAnlegen(codeReview?.titel ?? t("ursacheTitel", { ursache: cmd }), body, "task", { reparatur: { root }, modell, aufruf });
   // Gehasht wird der Stand am Board: `issue create` ergaenzt den Body um die Zeile des Autor-Modells.
   const amBoard = aufruf("issue", "get", id);
-  eigene.eintragen({ karte: id, art: "ursache", ursache: cmd, plan: null, hash: bodyHash(amBoard?.body) });
+  // `commit` ist der volle Hash der roten Pruefung (Issue #2994, Plan #2669 A17): An ihm misst das
+  // Beiseitelegen, ob eine spaetere Pruefung den Stand der roten enthaelt.
+  eigene.eintragen({ karte: id, art: "ursache", ursache: cmd, plaene, hash: bodyHash(amBoard?.body), commit: commit ?? null, ...(frueher ? { frueher } : {}) });
+  // Die Abloesung steht dauerhaft in der Liste (Issue #3030): Sie gilt auch, wenn der Eintrag unter
+  // `beiseitegelegt` entfaellt und die fruehere Karte noch in In review liegt.
+  const alt = frueher ? eigene.eintrag(frueher, "ursache") : null;
+  if (alt) eigene.eintragen({ ...alt, abgeloestDurch: id });
   offen.push({ id, body: amBoard?.body, labels: [labelName("repair")] });
-  return { ursache: cmd, karte: id, neu: true, anlass };
+  return { ursache: cmd, karte: id, neu: true, anlass, ...(frueher ? { frueher } : {}) };
 }
+
+/**
+ * Die beiseitegelegte Karte der Ursache `ursache` (Issue #2995), die juengste zuerst; sonst `null`.
+ * Zuerst aus `beiseite`, dann aus der Reparaturliste `liste`: Ein Eintrag mit `beiseitegelegt` und
+ * ohne `abgeloestDurch` (Issue #3030) bleibt die fruehere Karte, auch nachdem ihr Eintrag unter
+ * `beiseitegelegt` mit Done entfallen ist.
+ */
+function fruehereKarte(beiseite, ursache, liste = []) {
+  const vermerkt = (Array.isArray(liste) ? liste : [])
+    .filter((e) => e?.art === "ursache" && e.beiseitegelegt && !e.abgeloestDurch)
+    .sort((a, b) => Number(a.karte) - Number(b.karte));
+  const suchen = (eintraege) => eintraege.findLast((b) => b?.ursache === ursache) ?? eintraege.findLast((b) => gleicheUrsache(String(b?.ursache ?? ""), ursache, true));
+  const treffer = suchen(beiseite) ?? suchen(vermerkt);
+  return treffer ? String(treffer.karte) : null;
+}
+
+/**
+ * Die Faelle einer Ursache (Issue #2991, Plan #2669 A15): je Plan des Buendels der Abgleich ueber
+ * `issue pinned-coverage` (der Leser aus #2985), verglichen mit dem Auszug der roten Ausgabe und dem
+ * Text der Zeile `Verursacher`. Ein Plan, der sich nicht abgleichen laesst, ist nicht bestimmbar;
+ * die Karte entsteht trotzdem.
+ */
+function faelleDerUrsache({ plaene, karten, auszug, aufruf }) {
+  const abgleiche = plaene.map((plan) => {
+    try {
+      return { plan, abgleich: aufruf("issue", "pinned-coverage", String(plan)) ?? null };
+    } catch {
+      return { plan, abgleich: null };
+    }
+  });
+  return fallBestimmen({ plaene: abgleiche, auszug, verursacher: karten.length > 0 });
+}
+
+/**
+ * Die vermeidbare Nacharbeit je Plan des Buendels `karten` (Issue #2991, Kriterium 3): die Plaene
+ * der Karten und je Plan und Fall die Zahl der Reparaturkarten mit `Vermeidbare Nacharbeit: ja` im
+ * Abschlussbericht. Gelesen wird ueber `tracker` (`getIssue`, `listIssues`), den die Pruefung je
+ * Karte fuer ihre Kommentare ohnehin haelt; voll gelesen werden nur Karten, deren Zeile `Fall:`
+ * einen dieser Plaene nennt oder die ihn als Zeile `Plan:` tragen. Gezaehlt werden Reparaturkarten
+ * jedes Zustands (Issue #3028): die Liste aus `listAlleMitBody`, wo der Tracker sie fuehrt (GitHub
+ * und GitLab liefern ueber `listIssues()` nur offene), dazu archivierte Karten ueber die Suche des
+ * Boards (`sucheFachplaene`, `karteNachNummer`). Rueckgabe `{ plaene, zaehlung }`, ohne Plan oder
+ * ohne lesenden Tracker `null`; ein Fehler am Board wirft.
+ */
+export async function nacharbeitJePlan({ karten = [], tracker }) {
+  if (typeof tracker?.getIssue !== "function" || typeof tracker?.listIssues !== "function") return null;
+  const plaene = [];
+  for (const id of karten) {
+    const plan = planVon((await tracker.getIssue(String(id)))?.body);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: je Karte ein Lesezugriff, der Reihe nach
+    if (plan !== null && !plaene.includes(plan)) plaene.push(plan);
+  }
+  if (plaene.length === 0) return null;
+  const betroffen = (body) => fallLesen(body).some((f) => (f.plan === null ? plaeneVon(body) : [f.plan]).some((p) => plaene.includes(p)));
+  const reparaturen = [];
+  const liste = typeof tracker.listAlleMitBody === "function" ? await tracker.listAlleMitBody() : await tracker.listIssues();
+  for (const k of liste ?? []) {
+    if (!betroffen(k?.body)) continue;
+    const voll = await tracker.getIssue(String(k.id));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: je Reparaturkarte ein Lesezugriff, der Reihe nach
+    reparaturen.push({ id: String(k.id), body: voll?.body ?? k.body, kommentare: Array.isArray(voll?.comments) ? voll.comments : [] });
+  }
+  const bekannt = new Set((liste ?? []).map((k) => String(k?.id)));
+  for (const archiv of await archivierteReparaturen(tracker, bekannt)) {
+    if (betroffen(archiv.body)) reparaturen.push(archiv);
+  }
+  return { plaene, zaehlung: nacharbeitZaehlen(reparaturen, plaene) };
+}
+
+// Die Begriffe der Archivsuche: die Zeile `Vermeidbare Nacharbeit:` in jeder Sprache, ohne Doppelpunkt.
+const NACHARBEIT_BEGRIFFE = [...new Set(SPRACHEN.map((s) => markerName("vermeidbareNacharbeit", s).replace(/:\s*$/, "")))];
+// Treffer je Begriff, wie bei der Suche nach Vermerken (kit/night/codereview.mjs).
+const NACHARBEIT_SUCHE_GRENZE = 100;
+
+/**
+ * Die archivierten Karten, die die Suche des Boards zum Urteil `Vermeidbare Nacharbeit` findet
+ * (Issue #3028), je `{ id, body, kommentare }`, ohne die Nummern aus `bekannt`. Archivierte Karten
+ * fuehrt keine Spaltenliste, `getIssue` meldet sie als fehlend; gelesen wird darum ueber
+ * `karteNachNummer`. Ein Tracker ohne Archivsuche liefert keine.
+ */
+async function archivierteReparaturen(tracker, bekannt) {
+  if (typeof tracker.sucheFachplaene !== "function" || typeof tracker.karteNachNummer !== "function") return [];
+  const nummern = new Set();
+  for (const begriff of NACHARBEIT_BEGRIFFE) {
+    const { treffer = [] } = (await tracker.sucheFachplaene(begriff, { limit: NACHARBEIT_SUCHE_GRENZE })) ?? {};  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Suche der API drosselt
+    for (const hit of treffer) if (hit?.archiviert === true && !bekannt.has(String(hit.nummer))) nummern.add(String(hit.nummer));
+  }
+  const karten = [];
+  for (const nummer of nummern) {
+    const karte = await tracker.karteNachNummer(nummer);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
+    if (karte) karten.push({ id: nummer, body: karte.body ?? "", kommentare: Array.isArray(karte.comments) ? karte.comments : [] });
+  }
+  return karten;
+}
+
+/** Alle Plannummern aus den ganzen Zeilen `Plan: Issue #N` eines Bodys. */
+const plaeneVon = (body) => markerWerte(String(body ?? ""), PLAN).map((r) => /^[^\S\n]*Issue[^\S\n]*#(\d+)[^\S\n]*$/.exec(r)?.[1]).filter(Boolean);
 
 /** Die Reparaturkarte `karte` am Board, wie `issue get` sie liefert; ein Fehler wirft (Issue #2841). */
 export function reparaturkarteLesen({ karte, root = process.cwd() }) {
@@ -508,6 +666,14 @@ const schluesselTeil = (text) => String(text).replaceAll(/\s+/g, " ").replaceAll
  * `eintrag` ist der Schluessel. Es entsteht keine Karte; die schreibt die Sammelmeldung am Laufende.
  */
 export function menschKarte(grenzeMs, { funde = null, runden = 0, lauf = null } = {}) {
+  const eintrag = menschEintrag(grenzeMs, { funde, runden });
+  const wo = lauf ?? { id: ZUSTAND.LAUF?.start ?? null, root: process.cwd() };
+  const { schluessel } = abh.eintragen(wo, eintrag);
+  return { id: null, art: "mensch", eintrag: schluessel, plan: null, pakete: [] };
+}
+
+/** Der Eintrag `{ regel, gegenstand, text, grenze, wert }` aus `menschKarte`, ohne ihn abzulegen. */
+function menschEintrag(grenzeMs, { funde, runden }) {
   let eintrag;
   if (funde) {
     const pruefungen = funde.pruefungen.length > 0 ? funde.pruefungen.map((cmd) => `\`${cmd}\``).join(", ") : t("keine");
@@ -524,25 +690,51 @@ export function menschKarte(grenzeMs, { funde = null, runden = 0, lauf = null } 
       grenze: `${Math.round(grenzeMs / 60_000)} min`, wert: t("menschWert"),
     };
   }
-  const wo = lauf ?? { id: ZUSTAND.LAUF?.start ?? null, root: process.cwd() };
-  const { schluessel } = abh.eintragen(wo, eintrag);
-  return { id: null, art: "mensch", eintrag: schluessel, plan: null, pakete: [] };
+  return eintrag;
 }
 
 /**
  * Der Eintrag aus `menschKarte` fuer einen Prozess ohne Laufende des Runners, die Pruefung je Karte
  * (Issue #2887): Er schreibt die Sammelmeldung sofort ueber `notice flush` und liefert ihre Nummer
  * als `id` — `null`, wenn derselbe Eintrag am Board schon offen steht. Ein Board-Fehler wirft.
+ *
+ * Die Karte ist die Uebergabe des Reparatur-Kreislaufs an den Menschen und wird bei ihrer Anlage
+ * gemeldet (Issue #3340, Plan #3331, E9): Sie bekommt den Laufstand `wartet` mit dem Satz fuer den
+ * PO des Eintrags als Handgriff, unter der Kennung aus `sofortLauf` — `ZUSTAND.LAUF_STEMPEL` ist in
+ * der Pruefung je Karte nie gesetzt, und `standSetzen` schriebe ohne Kennung still nichts. Bei
+ * `id: null` steht die fruehere Meldung schon; ein gescheitertes Setzen haelt nichts an.
  */
 export function menschKarteSofort(auftrag, root = process.cwd()) {
   const lauf = sofortLauf(root);
   const mensch = menschKarte(0, { ...auftrag, lauf });
   const geschrieben = boardStreng(root)("notice", "flush", "--run", lauf.id);
-  return { ...mensch, id: geschrieben?.karte ?? null };
+  const id = geschrieben?.karte ?? null;
+  if (id !== null) {
+    const { text: handgriff } = menschEintrag(0, { funde: auftrag?.funde ?? null, runden: auftrag?.runden ?? 0 });
+    try {
+      abh.standSetzen(id, "wartet", handgriff, { lauf: lauf.id, repoRoot: root });
+    } catch (err) {
+      log(t("menschStandFehler", { karte: id, fehler: err?.message ?? String(err) }));
+    }
+  }
+  return { ...mensch, id };
 }
 
-/** Der Lauf eines Prozesses ohne Laufende des Runners: die Lauf-ID des Runners, sonst ein Stempel der Pruefung je Karte. */
-const sofortLauf = (root) => ({ id: ZUSTAND.LAUF?.start ?? `kartenpruefung-${new Date(abh.jetzt()).toISOString().replaceAll(/\D/g, "").slice(0, 14)}`, root });
+/** Der Stempel der Pruefung je Karte, einmal je Prozess gebildet (Issue #2951). */
+let kartenpruefungLauf = null;
+
+/**
+ * Der Lauf eines Prozesses ohne Laufende des Runners: die Lauf-ID des Runners, sonst `KIT_NIGHT_RUN`,
+ * sonst ein Stempel der Pruefung je Karte, der fuer den ganzen Prozess gilt — zeitversetzte Meldungen
+ * derselben Pruefung landen so in einer Sammelmeldung statt in einer je Sekunde (Issue #2951).
+ */
+function sofortLauf(root, env = process.env) {
+  const run = String(env.KIT_NIGHT_RUN ?? "").trim();
+  if (ZUSTAND.LAUF?.start) return { id: ZUSTAND.LAUF.start, root };
+  if (run) return { id: run, root };
+  kartenpruefungLauf ??= `kartenpruefung-${new Date(abh.jetzt()).toISOString().replaceAll(/\D/g, "").slice(0, 14)}`;
+  return { id: kartenpruefungLauf, root };
+}
 
 /**
  * Ein Eintrag `{ regel, gegenstand, text, grenze, wert }` der Sammelmeldung fuer einen Prozess ohne
@@ -754,6 +946,14 @@ export function kartenpruefungStattText(gestartet) {
 }
 
 /**
+ * Die Zeile, mit der ein Lauf in Pro mit Build-Dienst am Laufende statt der Pruefung je Karte die
+ * Uebertragung startet (Issue #3245, Plan #3219, E2); `gestartet` sagt, ob der Start gelang.
+ */
+export function uebertragungStattText(gestartet) {
+  return t(gestartet ? "uebertragungStatt" : "uebertragungStattNicht");
+}
+
+/**
  * Die Zeile in Community (Plan #2131, A2): Die Vorbereitung gehoert zu Pro, der Lauf endet mit
  * dem lokalen Integrationslauf. `meldung` ist die Pro-Meldung in der Projektsprache.
  */
@@ -814,7 +1014,7 @@ export function herausgenommenAusKommentar(body) {
 }
 
 /** Die Lauf-ID eines Kommentars (`Lauf-ID:`), sonst `null`. */
-const laufIdAusKommentar = (body) => markerWerte(body, "laufId", { eingerueckt: false }).map((w) => w.trim()).find((w) => w !== "") ?? null;
+export const laufIdAusKommentar = (body) => markerWerte(body, "laufId", { eingerueckt: false }).map((w) => w.trim()).find((w) => w !== "") ?? null;
 
 /**
  * Nur die Funde, denen zu trauen ist (Issues #2860, #2901): je Fund die Patch-Kennungen, die ein
@@ -824,7 +1024,7 @@ const laufIdAusKommentar = (body) => markerWerte(body, "laufId", { eingerueckt: 
  * nur der Rechner, der es festgehalten hat. Der Verfasser zaehlt darum nicht: Ein fremder Kommentar
  * nimmt nichts heraus, was der Lauf nicht herausgenommen hat, und hebt keine echte Herausnahme auf.
  */
-function vertrauteFunde(funde, vertraut) {
+export function vertrauteFunde(funde, vertraut) {
   const erlaubt = new Map();
   for (const { laufId, karte, patches } of vertraut ?? []) {
     const schluessel = `${laufId}\u0000${karte}`;
@@ -871,10 +1071,10 @@ export async function herausgenommenLesen(tracker, karten, { vertraut = null } =
  */
 export function patchKennungen(repoRoot, commits) {
   const kennungen = new Map();
-  const liste = [...new Set(commits ?? [])];
+  const liste = commitIds(commits);
   if (liste.length === 0) return kennungen;
   const optionen = { cwd: repoRoot, encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 };
-  const show = spawnSync("git", ["show", "--no-color", "--no-ext-diff", "--pretty=format:commit %H%n", "-p", ...liste], optionen);
+  const show = spawnSync("git", ["show", "--no-color", "--no-ext-diff", "--pretty=format:commit %H%n", "-p", "--end-of-options", ...liste], optionen);
   if (show.status !== 0) throw new Error(`git show: ${(show.stderr || "").trim()}`);
   const pid = spawnSync("git", ["patch-id", "--stable"], { ...optionen, input: show.stdout });
   if (pid.status !== 0) throw new Error(`git patch-id: ${(pid.stderr || "").trim()}`);
@@ -885,15 +1085,37 @@ export function patchKennungen(repoRoot, commits) {
   return kennungen;
 }
 
-/** Die Karten der Commits in `repoRoot`: `Map` Commit -> Karten aus `kartenDesCommits`. Ein Fehler von git wirft. */
+/** Eine vollstaendige Commit-ID: 40 (SHA-1) oder 64 (SHA-256) Hex-Zeichen. */
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+/**
+ * Die Commits `commits` ohne Doppelte, jeder eine vollstaendige Commit-ID (Issue #3233): Was keine
+ * ist, etwa ein aus einer Commitnachricht gelesenes `--output=<pfad>`, kommt nie in die Argumente
+ * eines Git-Aufrufs, und der Aufruf wirft.
+ */
+function commitIds(commits) {
+  const liste = [...new Set(commits ?? [])];
+  const fremd = liste.find((c) => typeof c !== "string" || !COMMIT_ID.test(c));
+  if (fremd !== undefined) throw new Error(`keine vollstaendige Commit-ID: ${JSON.stringify(String(fremd).slice(0, 80))}`);
+  return liste;
+}
+
+/**
+ * Die Karten der Commits in `repoRoot`: `Map` Commit -> Karten aus `kartenDesCommits`. Die Datensaetze
+ * trennt NUL, das keine Commitnachricht enthaelt, und nur Commits aus `commits` kommen in die `Map`
+ * (Issue #3233). Ein Fehler von git wirft.
+ */
 export function kartenJeCommit(repoRoot, commits) {
-  if ((commits ?? []).length === 0) return new Map();
-  const res = spawnSync("git", ["show", "-s", "--format=%H%x00%B%x01", ...commits], { cwd: repoRoot, encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
+  const liste = commitIds(commits);
+  if (liste.length === 0) return new Map();
+  const res = spawnSync("git", ["show", "-s", "-z", "--format=%H%n%B", "--end-of-options", ...liste], { cwd: repoRoot, encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
   if (res.status !== 0) throw new Error(`git show: ${(res.stderr || "").trim()}`);
+  const gesucht = new Set(liste.map((c) => c.toLowerCase()));
   const karten = new Map();
-  for (const eintrag of String(res.stdout ?? "").split("\x01")) {
-    const [commit, nachricht] = eintrag.replace(/^\s+/, "").split("\x00");
-    if (commit) karten.set(commit.trim(), kartenDesCommits(nachricht));
+  for (const eintrag of String(res.stdout ?? "").split("\0")) {
+    const umbruch = eintrag.indexOf("\n");
+    const commit = (umbruch < 0 ? eintrag : eintrag.slice(0, umbruch)).trim();
+    if (gesucht.has(commit.toLowerCase())) karten.set(commit, kartenDesCommits(umbruch < 0 ? "" : eintrag.slice(umbruch + 1)));
   }
   return karten;
 }

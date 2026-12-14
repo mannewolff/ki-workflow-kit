@@ -38,6 +38,7 @@ Dies ist der Kern des Regeltexts, jede Sitzung liest ihn. Die Kapitel liegen unt
 |---------|---------|------|
 | Ein Arbeitspaket umsetzen und abschließen, Prüfkommandos starten oder ihr Ergebnis lesen, den Abschlussbericht schreiben | `implementation` | 2, 3 |
 | Ein Issue oder Dokument anlegen oder in seiner Form lesen, Titel-Präfixe | `documents` | 2, 3 |
+| Anforderung, Plan, Pakete, `[Task]` oder Idee ausarbeiten: Grobspezifikation und Architekturdokument lesen | `big-picture` | 2, 3 |
 | Veröffentlichen oder ausliefern: Pflichtchecks und ihre Stufen, Strenge, Worktree der Schritte 7 und 8 | `release` | 2 |
 | Einen unbeaufsichtigten Lauf starten oder seinen Stand lesen: Betriebsarten, Kette, Zeitabbruch, festgefahrene Prüfung, Laufstand | `runner` | 2 |
 | Ziel einer Kette, Vorbereitung der Veröffentlichung, Prüfung je Karte, Prüflauf | `run-goals` | 2 |
@@ -51,11 +52,11 @@ Dies ist der Kern des Regeltexts, jede Sitzung liest ihn. Die Kapitel liegen unt
 
 <!-- rule: R-stop-go -->
 
-1. **GO (Schritt 4):** Issue nach Ready ziehen. Claude wartet. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Eine zweite Ausnahme gilt in Pro-Projekten: Eine Reparaturkarte mit dem Label `kit:repair`, die der Reparatur-Kreislauf aus einem roten Ergebnis der Pruefung je Karte angelegt hat, zieht der Runner selbst nach Ready und setzt sie ohne GO um, auch wenn gerade niemand einen Lauf gestartet hat; sie behebt nur einen Fund dieser Pruefung, jede andere Karte desselben Plans bleibt gesperrt, und nach gruener Nachpruefung steht sie in In review (Kreislauf: „Unbeaufsichtigter Betrieb (optional)“, Absatz zur Pruefung je Karte). Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung` (`goal:implementation`, `goal:push-prepared`); beide wirken nur zusammen mit `kit:night`. Der naechste Push (Schritt 7) nimmt die Entscheidungen des Laufs mit an. Im Fernbetrieb gibt der Kunde das GO per Knopf am Board (Kapitel `remote-operation`, Regel `R-remote-approval`).
+1. **GO (Schritt 4):** Issue nach Ready ziehen. Claude wartet. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Eine zweite Ausnahme gilt in Pro-Projekten: Eine Reparaturkarte mit dem Label `kit:repair`, die der Reparatur-Kreislauf aus einem roten Ergebnis der Pruefung je Karte angelegt hat, zieht der Runner selbst nach Ready und setzt sie ohne GO um, auch wenn gerade niemand einen Lauf gestartet hat; sie behebt nur einen Fund dieser Pruefung, jede andere Karte desselben Plans bleibt gesperrt, und nach gruener Nachpruefung steht sie in In review (Kreislauf: „Unbeaufsichtigter Betrieb (optional)“, Absatz zur Pruefung je Karte). Eine dritte gilt in Pro im Veröffentlichungslauf: Er behebt die bestätigten Funde seiner ersten Runde ohne GO (Regel `R-publish-run-findings`). Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung` (`goal:implementation`, `goal:push-prepared`); beide wirken nur zusammen mit `kit:night`. Der naechste Push (Schritt 7) nimmt die Entscheidungen des Laufs mit an. Im Fernbetrieb gibt der Kunde das GO per Knopf am Board (Kapitel `remote-operation`, Regel `R-remote-approval`).
 
 <!-- rule: R-stop-push -->
 
-2. **Push (Schritt 7):** Trigger-Phrase `push main`. Claude pusht nicht autonom. Im Fernbetrieb tritt die Freigabe am Board nach Regel `R-remote-approval` an die Stelle der Phrase. **Pro.** Die getippte Phrase `push main unattended` gibt den Stand frei, der am Ende des Veröffentlichungslaufs grün geprüft ist, samt seinen Reparaturen; das ist kein vierter Stop-Punkt (Kapitel `publish-run`).
+2. **Push (Schritt 7):** Trigger-Phrase `push main`. Claude pusht nicht autonom. Im Fernbetrieb tritt die Freigabe am Board nach Regel `R-remote-approval` an die Stelle der Phrase. **Pro.** Die getippte Phrase `push main unattended` gibt den Stand, der am Ende des Laufs grün geprüft ist, samt Reparaturen frei, auf dem Rechner des Taktgebers mit Bestätigung an der Tafel (Kapitel `publish-confirmation`); kein vierter Stop-Punkt (Kapitel `publish-run`).
 
 <!-- rule: R-stop-merge -->
 
@@ -149,7 +150,7 @@ Empfehlung: <Nummer der Möglichkeit und Grund>
 
 <!-- rule: R-halt-without-recommendation -->
 
-Kann die Sitzung nichts empfehlen, steht statt `Empfehlung:` die Zeile `Keine Empfehlung: <ein Satz, warum es keine gibt>`; eine Empfehlung wird nicht erzwungen. Die technische Begründung — was gemessen wurde, welche Grenze, welche Stelle — steht getrennt darunter nach der Trennzeile `### Einzelheiten für den Support`. Eine Sitzung schreibt den Halt nicht von Hand, sondern mit `node .claude/kit/board.mjs issue stop-question <id> --file <json>`: Das Kommando prüft Form und Wortwahl und schreibt den Kommentar.
+Kann die Sitzung nichts empfehlen, steht statt `Empfehlung:` die Zeile `Keine Empfehlung: <ein Satz, warum es keine gibt>`. Die technische Begründung — was gemessen wurde, welche Grenze, welche Stelle — steht getrennt darunter nach der Trennzeile `### Einzelheiten für den Support`. Eine Sitzung schreibt den Halt nicht von Hand, sondern mit `node .claude/kit/board.mjs issue stop-question <id> --file <json>`: Das Kommando prüft Form und Wortwahl und schreibt den Kommentar.
 
 <!-- rule: R-follow-up-sentence -->
 
@@ -181,7 +182,7 @@ Mitteilung übernommen, ungeprüft — <Reichweite>. Folge: <ein Satz; „Keine 
 
 <!-- rule: R-message-reach -->
 
-Reichweite ist entweder „gilt, bis du Entwarnung gibst" (ein voruebergehender Zustand) oder „gilt für dieses Gespräch" (eine Tatsache). Die Unterscheidung trifft das System; der Mensch kennzeichnet nichts. Weil die Annahme in der Antwort steht, ist eine Fehleinordnung sofort sichtbar und in drei Worten zu korrigieren.
+Reichweite ist entweder „gilt, bis du Entwarnung gibst" (ein voruebergehender Zustand) oder „gilt für dieses Gespräch" (eine Tatsache). Die Unterscheidung trifft das System; der Mensch kennzeichnet nichts. So ist eine Fehleinordnung sofort sichtbar und in drei Worten zu korrigieren.
 
 <!-- rule: R-message-consequence -->
 
@@ -209,7 +210,7 @@ Reichweite ist entweder „gilt, bis du Entwarnung gibst" (ein voruebergehender 
 
 <!-- rule: R-message-recognition -->
 
-Erkannt wird eine Mitteilung am Inhalt; wer eindeutig sein will, schreibt „Mitteilung:" davor. Ein Pflichtmarker ist das ausdruecklich nicht.
+Erkannt wird eine Mitteilung am Inhalt; wer eindeutig sein will, schreibt „Mitteilung:" davor; Pflicht ist das nicht.
 
 ---
 
@@ -217,7 +218,7 @@ Erkannt wird eine Mitteilung am Inhalt; wer eindeutig sein will, schreibt „Mit
 
 <!-- rule: R-lane-1 -->
 
-**Bahn 1 — Kleine Änderung** (direkt; kein Plan/Issue/GO): genau eine Datei / ein Asset / eine Config; keine Flyway-Migration; kein neuer/geänderter Endpoint; kein Datenmodell; ≤ 1 Modul; keine sicherheitsrelevante Logik → direkt umsetzen, ein Commit, kein Push ohne Trigger. **Auch dieser Commit setzt einen grünen `node .claude/kit/checks.mjs run` auf dem zu committenden Stand voraus** — das Commit-Gate ist mechanisch und kennt keine Bahn. Dasselbe gilt für jeden Commit von Hand. Was das Gate nicht leistet — `--no-verify` und der frische Klon ohne Installer-Lauf — steht unter „Git-Workflow (strikt bindend)“.
+**Bahn 1 — Kleine Änderung** (direkt; kein Plan/Issue/GO): genau eine Datei / ein Asset / eine Config; keine Flyway-Migration; kein neuer/geänderter Endpoint; kein Datenmodell; ≤ 1 Modul; keine sicherheitsrelevante Logik → direkt umsetzen, ein Commit, kein Push ohne Trigger. **Auch dieser Commit, auch einer von Hand, setzt einen grünen `node .claude/kit/checks.mjs run` auf dem zu committenden Stand voraus** — das Commit-Gate ist mechanisch und kennt keine Bahn. Was das Gate nicht leistet (`--no-verify`, frischer Klon), sagt Regel `R-commit-gate-limits`.
 
 <!-- rule: R-lane-2 -->
 
@@ -237,11 +238,11 @@ Erkannt wird eine Mitteilung am Inhalt; wer eindeutig sein will, schreibt „Mit
 
 <!-- rule: R-lane-scope-not-decisive -->
 
-Der Umfang allein entscheidet also nicht mehr: Eine Aenderung an zwoelf Dateien ohne Abwaegung ist Bahn 3, eine Architekturaenderung an einer einzigen Datei mit mehreren vertretbaren Schnitten ist Bahn 2.
+Der Umfang allein entscheidet nicht: Eine Aenderung an zwoelf Dateien ohne Abwaegung ist Bahn 3, eine Architekturaenderung an einer einzigen Datei mit mehreren vertretbaren Schnitten ist Bahn 2.
 
 <!-- rule: R-lane-meta-rule -->
 
-**Meta-Regel:** Vor Beginn jeder neuen Aufgabe die Bahn laut benennen ("Das ist Bahn 1/2/3, ich …"); im Zweifel Bahn 2 — das deckt auch den unklaren Abwaegungsbedarf.
+**Meta-Regel:** Vor Beginn jeder neuen Aufgabe die Bahn laut benennen ("Das ist Bahn 1/2/3, ich …"); im Zweifel Bahn 2.
 
 ---
 
@@ -334,7 +335,7 @@ Vier Regeln, die unabhaengig von der Pruefstufe gelten und die den Rahmen des Pr
 
 ### W1 — Die drei Stop-Punkte bleiben menschlich `[Urteil]`
 
-GO (Issue nach Ready ziehen), Push (`push main`), Merge (`merge production`). Eine Trigger-Phrase, die innerhalb einer Mitteilung zitiert wird, ist kein getippter Trigger. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung`; der Push bleibt auch beim Ziel `push-vorbereitet` beim Menschen. Die Phrasen `hotfix production` und `rollback production` (Pro) werden wie `push main` und `merge production` nur getippt, nie im Runner ausgeloest; die Hotfix-Phrase ersetzt Push und Merge fuer genau einen Fix und keinen weiteren Stand. Der Runner startet weder Hotfix noch Zurückkehren. `push main unattended` gibt nur den grünen Endstand des Veröffentlichungslaufs frei, mit dem Zusatz `merge production` auch den Start von `/merge-production`; den Pull Request führt der Mensch zusammen. `push sicherung` ist kein Stop-Punkt. Der Runner pusht nie auf Haupt- oder Veröffentlichungszweig: In Pro bringt die Prüfung je Karte jede fertige Karte auf `<pushCheck.branch>-<rechner>`, bei eingeschaltetem Sichern zusätzlich auf `sicherung/<rechner>`. Fundstellen: Regel `R-stop-go`, Regel `R-stop-push`, Regel `R-stop-merge`, Regel `R-stop-hotfix-rollback`, Regel `R-stop-backup`, Regel `R-message-limits`, Regel `R-chain`, Regel `R-chain-goal`, Regel `R-publish-run`.
+GO (Issue nach Ready ziehen), Push (`push main`), Merge (`merge production`). Eine Trigger-Phrase, die innerhalb einer Mitteilung zitiert wird, ist kein getippter Trigger. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung`; der Push bleibt auch beim Ziel `push-vorbereitet` beim Menschen. Die Phrasen `hotfix production` und `rollback production` (Pro) werden wie `push main` und `merge production` nur getippt, nie im Runner ausgeloest; die Hotfix-Phrase ersetzt Push und Merge fuer genau einen Fix und keinen weiteren Stand. Der Runner startet weder Hotfix noch Zurückkehren. Der Veröffentlichungslauf behebt die bestätigten Funde seiner ersten Runde ohne GO (Regel `R-publish-run-findings`). `push main unattended` gibt nur den grünen Endstand des Veröffentlichungslaufs frei, mit dem Zusatz `merge production` auch den Start von `/merge-production`; den Pull Request führt der Mensch zusammen. `push sicherung` ist kein Stop-Punkt. Der Runner pusht nie auf Haupt- oder Veröffentlichungszweig: In Pro bringt die Prüfung je Karte jede fertige Karte auf `<pushCheck.branch>-<rechner>`, bei eingeschaltetem Sichern zusätzlich auf `sicherung/<rechner>`. Fundstellen: Regel `R-stop-go`, Regel `R-stop-push`, Regel `R-stop-merge`, Regel `R-stop-hotfix-rollback`, Regel `R-stop-backup`, Regel `R-message-limits`, Regel `R-chain`, Regel `R-chain-goal`, Regel `R-publish-run`, Regel `R-publish-run-findings`.
 
 ### W2 — Der Git-Workflow ist strikt bindend `[Urteil]`
 

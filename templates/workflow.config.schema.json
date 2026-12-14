@@ -130,17 +130,32 @@
               "gleichzeitig": {
                 "type": "boolean",
                 "default": false,
-                "description": "Ob diese Prüfung in \"checks.mjs run\" neben anderen laufen darf. Gekennzeichnete Einträge laufen in einer ersten Phase gleichzeitig (höchstens zwei, übersteuerbar über die Umgebungsvariable KIT_CHECKS_GLEICHZEITIG), die übrigen danach nacheinander in Config-Reihenfolge. Die gleichzeitige Phase läuft vollständig durch, damit alle roten bekannt sind; die nachfolgende bricht beim ersten Rot ab und startet nach einem Rot der ersten Phase nicht. Die Ausgabe steht je Prüfung als geschlossener Block in Config-Reihenfolge, und der Bericht vermerkt bei einer gleichzeitig gemessenen Dauer, dass sie neben anderen gemessen wurde. Nur für Prüfungen, die sich nicht gegenseitig stören (eigene Dateien, eigene Ports). Fehlendes Feld = false = die Prüfung läuft nacheinander wie bisher. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+                "description": "Ob diese Prüfung in \"checks.mjs run\" neben anderen laufen darf. Gekennzeichnete Einträge laufen in einer ersten Phase gleichzeitig (höchstens zwei, übersteuerbar über die Umgebungsvariable KIT_CHECKS_GLEICHZEITIG) und starten in der Folge ihrer zuletzt gemessenen Dauer im Ausführungsprotokoll, die längste zuerst (maßgeblich ist die letzte grüne Messung ohne Teillauf; ungemessene starten zuerst, bei Gleichstand gilt die Config-Reihenfolge, ohne die Datei die Config-Reihenfolge); die übrigen danach nacheinander in Config-Reihenfolge. Die gleichzeitige Phase läuft vollständig durch, damit alle roten bekannt sind; die nachfolgende bricht beim ersten Rot ab und startet nach einem Rot der ersten Phase nicht. Die Ausgabe steht je Prüfung als geschlossener Block in Config-Reihenfolge, und der Bericht vermerkt bei einer gleichzeitig gemessenen Dauer, dass sie neben anderen gemessen wurde. Nur für Prüfungen, die sich nicht gegenseitig stören (eigene Dateien, eigene Ports). Fehlendes Feld = false = die Prüfung läuft nacheinander wie bisher. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
               },
               "vorab": {
                 "type": "boolean",
                 "default": false,
-                "description": "Ob diese Prüfung in \"checks.mjs run\" vor allen anderen läuft. Gekennzeichnete Einträge laufen in einer Vorphase nacheinander in Config-Reihenfolge, noch vor den mit \"concurrent\" gekennzeichneten; ein Rot dort startet keine weitere Prüfung. Gedacht für schnelle Prüfungen (Lint, kurze Tests), deren Rot nach Sekunden bekannt sein soll statt erst nach den langen gleichzeitigen. Ein Eintrag mit \"upfront\" und \"concurrent\" zugleich ist ein Fehler. Fehlendes Feld = false = die Prüfung läuft in ihrer bisherigen Phase. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+                "description": "Ob diese Prüfung in \"checks.mjs run\" vor allen anderen läuft. So kennzeichnet ein Projekt seine schnellen Prüfungen: Gekennzeichnete Einträge laufen in einer Vorphase nacheinander in Config-Reihenfolge, noch vor den mit \"concurrent\" gekennzeichneten; die Vorphase läuft auch nach einem Rot zu Ende, damit alle ihre Funde auf einmal bekannt sind; danach startet keine weitere Phase, und mit --finish beginnt der volle Lauf nicht, solange eine davon rot ist. Gedacht für schnelle Prüfungen (Lint, kurze Tests), deren Rot nach Sekunden bekannt sein soll statt erst nach den langen gleichzeitigen. Ein Eintrag mit \"upfront\" und \"concurrent\" zugleich ist ein Fehler. Fehlendes Feld = false = die Prüfung läuft in ihrer bisherigen Phase. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+              },
+              "retry": {
+                "type": "boolean",
+                "default": true,
+                "description": "Ob diese Prüfung bei Rot einmal auf demselben Stand wiederholt wird, wenn \"checks.mjs run\" mit --finish oder --retry fährt. false = ihr Rot steht nach dem ersten Lauf fest: kein zweiter Lauf, kein Feld \"wiederholt\", keine Ablage \"-erstlauf\". Gedacht für Prüfungen, die nie wackeln (Lint, Formatprüfung), deren Wiederholung nur Zeit kostet. Fehlendes Feld = true = eine rote Prüfung wird wie bisher einmal wiederholt. Nur true oder false; jeder andere Wert bricht den Prüflauf ab. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
               },
               "deferOnHotfix": {
                 "type": "boolean",
                 "default": false,
                 "description": "Ob ein Hotfix diese Prüfung auf den nächsten regulären Weg verschiebt: Mit \"--hotfix\" läuft die Auswahl ohne sie, und \"push main\" holt sie nach. Fehlendes Feld = false = die Prüfung läuft auch vor einem Hotfix. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+              },
+              "nurTexte": {
+                "type": "boolean",
+                "default": false,
+                "description": "Ob diese Prüfung nur Texte liest und darum keine Messdaten zur Testabdeckung liefert: Grün und ohne verwertbare Messdatei ist sie im Prüflauf vor dem Veröffentlichen keine Lücke der Testabdeckung, sondern steht als Prüfung ohne Messdaten. Gemessen wird sie trotzdem; nennt ihre Messdatei eine Datei außerhalb von test/, führt sie Code aus, und der Prüflauf ist rot. Fehlendes Feld = false = eine grüne Prüfung ohne Messdaten ist ein Einrichtungsfehler wie bisher. Nur true oder false; jeder andere Wert bricht den Prüflauf ab. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
+              },
+              "fixCommand": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Kommando, das richtigstellt, was diese Prüfung bemängelt, etwa eine veraltete eingebettete Kopie oder eine falsche Lizenzkennung: Ist die Prüfung beim Abschluss einer Karte (\"checks.mjs run --finish\") rot, läuft es genau einmal, der geprüfte Stand wird neu aufgenommen, und die Prüfung läuft erneut. Grün steht im Abschlussbericht die Zeile \"Richtiggestellt: <Prüfung> — <Dateien>\", und die Dateien gehören in den Commit der Karte; rot bleibt rot und nennt beide Läufe. Ohne \"--finish\" und im Build-Dienst läuft es nie. Fehlendes Feld = die Prüfung wird nicht richtiggestellt, ihr Rot hält den Abschluss an wie bisher. Ein nicht leeres Kommando; jeder andere Wert bricht den Prüflauf ab. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
               },
               "weight": {
                 "type": "integer",
@@ -383,7 +398,7 @@
             "aus",
             "an"
           ],
-          "description": "Ob in Pro vor dem Veröffentlichen ein Modell den Code liest, das ihn nicht geschrieben hat: \"on\" es läuft von selbst mit der Prüfung je Karte, \"off\" es läuft nur, wenn jemand es von Hand anstößt."
+          "description": "Ob in Pro vor dem Veröffentlichen ein Modell den Code liest, das ihn nicht geschrieben hat: \"on\" es läuft von selbst im Veröffentlichungslauf und bei push main, \"off\" es läuft nur, wenn jemand es von Hand anstößt."
         },
         "auslieferungNachholen": {
           "type": "boolean",
@@ -428,6 +443,11 @@
       "type": "boolean",
       "description": "false hält fest, dass das Projekt bewusst auf das Commit-Gate verzichtet; ohne diesen Verzicht gilt ein fehlendes Gate als Mangel der Einrichtung. Der Installer schreibt false, wenn die Frage nach dem Commit-Gate verneint wird, und entfernt das Feld bei Zustimmung. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "default": true
+    },
+    "nodeAbgleich": {
+      "type": "boolean",
+      "default": false,
+      "description": "Ob der Abschluss einer Karte und der Runner die Hauptversion von Node auf diesem Rechner mit der jeder Prüfmaschine des Build-Diensts abgleichen. Gelesen wird jede Angabe node-version eines Jobs unter .github/workflows/, der checks.mjs aufruft. Weicht die Hauptversion ab, ist der Abschluss einer Karte (checks.mjs run --finish) rot und nennt beide Versionen und die Handlung, und der Runner beginnt keine Karte und schreibt einen Eintrag der Sammelmeldung. Ist die Version nicht zu ermitteln — ein Ausdruck statt einer Zahl, keine Angabe, kein Build-Dienst oder ein anderer Code-Host als GitHub —, steht eine Zeile da, und nichts hält an. Fehlendes Feld = false = kein Abgleich, keine Workflow-Datei wird gelesen. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert."
     },
     "hotfixMinutes": {
       "type": "integer",
@@ -481,7 +501,7 @@
     },
     "release": {
       "type": "object",
-      "description": "Wie die Prüfung je Karte Version und Änderungsprotokoll in den geprüften Stand legt. Die Befehle unter commands laufen im geprüften Stand der Reihe nach; ihr Ergebnis liegt als eigener Release-Commit oben auf. Fehlt das Feld oder ist commands leer, entsteht kein Release-Commit. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "description": "Wie die Prüfung je Karte Version und Änderungsprotokoll in den geprüften Stand legt. Die Befehle unter commands laufen im geprüften Stand der Reihe nach; ihr Ergebnis liegt als eigener Release-Commit oben auf. Stehen Karten eines anderen Rechners im Stand, laufen sie nicht, und es entsteht kein Release-Commit. Fehlt das Feld oder ist commands leer, entsteht kein Release-Commit. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "additionalProperties": false,
       "properties": {
         "commands": {
@@ -1048,6 +1068,18 @@
       "required": [],
       "additionalProperties": false
     },
+    "fundMessung": {
+      "type": "object",
+      "description": "Wie das Kit einen Fund aus Code-Review und Prüfung auf Auftragstreue an einem Test misst; in der Datei heißt der Block findingMeasurement. Optional — fehlt der Block oder ein Feld darin, gibt es den Beleg „Test“ nicht, und ein Fund wird nur am Urteil des Build-Diensts und an der genannten Stelle gemessen. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "properties": {
+        "testKommando": {
+          "type": "string",
+          "description": "Kommando, mit dem das Projekt eine einzelne Testdatei fährt, mit dem Platzhalter {file} für deren Pfad, etwa \"node --test {file}\". Damit fährt das Kit den Test, den ein Prüfer als Beleg „Test“ eines Funds mitgibt, abgeschirmt in einer eigenen Sitzung; ohne die Einstellung gibt es den Beleg „Test“ nicht. Ein Wert ohne {file} ist ungültig."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
     "pruefGrenzen": {
       "type": "object",
       "description": "Die Zeitgrenzen der Prüfläufe: wann eine Prüfung als hängend abgebrochen wird und ab welcher Dauer das Kit eine lange Prüfung meldet. Sie stehen in einem eigenen Block und nicht unter `night`, weil sie auch interaktiv gelten. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
@@ -1069,6 +1101,12 @@
           "minimum": 1,
           "default": 15,
           "description": "Stille in Minuten, nach der eine Prüfung als hängend gilt: Gibt sie so lange nichts aus, bricht das Kit sie ab, und sie steht als hängend rot im Lauf. Eine Prüfung, die laufend etwas ausgibt, wird nie nach ihrer Dauer abgebrochen; im Build-Dienst gilt die Stille nicht."
+        },
+        "codeReviewMin": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30,
+          "description": "Frist in Minuten für das Code-Review vor dem Veröffentlichen, auf jedem Weg: Bei 'push main' über den Veröffentlichungsstand endet sie so lange nach dem Beginn der Auslieferung, abzüglich einer Minute für Push und Folgeschritte; auf dem vollen Weg und im Veröffentlichungslauf ist sie eine eigene Frist dieser Länge. Ist sie aufgebraucht, endet das Code-Review als Ausfall. Ohne gültige Zahl gilt die Vorgabe."
         }
       },
       "required": [],

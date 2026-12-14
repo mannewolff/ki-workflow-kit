@@ -29,7 +29,7 @@ import { spawnSync } from "node:child_process";
 import { abschnittsTitel, zerlegeAbschnitte } from "./dokumente.mjs";
 import { traegtLabel } from "./geschuetzt.mjs";
 import { text } from "./namen.mjs";
-import { blockBefund, bloeckeLesen, feldMuster, fundstelleLesen, rollenTeil } from "./sicherheit.mjs";
+import { belegLesen, blockBefund, bloeckeLesen, feldMuster, fundstelleLesen, rollenTeil } from "./sicherheit.mjs";
 import { erzeugteGeaenderte, kartennummerAusBotschaft, ohnePfade } from "../checks.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-auftragstreue.mjs.
@@ -60,6 +60,8 @@ const FELDER = Object.freeze({
   Art: "art",
   // Die Karte eines bekannten Funds (Issue #2842); angenommen wird sie in kit/board/sicherheit.mjs.
   Bekannt: "bekanntRoh",
+  // Die offene Karte, die einen Fund WICHTIG baut (Issue #2992); angenommen in kit/board/sicherheit.mjs.
+  Baut: "bautRoh",
 });
 const FELD = feldMuster(FELDER);
 
@@ -105,6 +107,7 @@ function commitsDesBereichs(wurzel, von, bis) {
  */
 function befundAus(block, wurzeln) {
   const befund = blockBefund(block, FELDER, FELD);
+  befund.beleg = belegLesen(block.zeilen);
   const { datei, fundstelle } = fundstelleLesen(befund.fundstelleRoh, wurzeln);
   befund.karte = /#?(\d+)/.exec(befund.karteRoh ?? "")?.[1] ?? "?";
   const abweichung = String(befund.abweichungRoh ?? "").replaceAll("`", "").trim().toLowerCase();
@@ -131,6 +134,32 @@ const zeilenOhneBeiwerk = (teil) => teil.split(/\r?\n/).map((zeile) => zeile.rep
 /** Die Nummern der Karten, die `muster` am Anfang einer Zeile des Teils trifft. */
 const kartenDerZeilen = (zeilen, muster) => new Set(zeilen.map((zeile) => muster.exec(zeile)?.[1]).filter(Boolean));
 
+// Ein Kriterium zum Ergebnis der Pruefung, das der Pruefer ohne Urteil im Auftrag nicht bewertet
+// (Issue #3186): `Unbewertet: „<Wortlaut>“ — <Grund>` unter der Zeile seiner Karte. SYNC: kit/rollen/auftragstreue.md
+const UNBEWERTET = /^Unbewertet: ?(.*)$/i;
+// Die Karte einer Zeile in beiden Formen der Rolle: `Karte #N…` und die Fundzeile `Karte: #N`
+// (Issue #3200). SYNC: kit/rollen/auftragstreue.md
+const KARTE_EINER_ZEILE = /^Karte:? ?#(\d+)\b/i;
+
+/**
+ * Die unbewerteten Kriterien des Teils (Issue #3186): `[{ karte, anforderung }]`, die Karte aus der
+ * letzten Zeile davor, die mit einer Karte beginnt, auch der Fundzeile `Karte: #N` (Issue #3200;
+ * sonst `?`), die Anforderung im Wortlaut ohne Anfuehrungszeichen und ohne den Grund hinter dem
+ * Gedankenstrich. Sie sind kein Fund.
+ */
+function unbewerteteKriterien(zeilen) {
+  const liste = [];
+  let karte = "?";
+  for (const zeile of zeilen) {
+    karte = KARTE_EINER_ZEILE.exec(zeile)?.[1] ?? karte;
+    const treffer = UNBEWERTET.exec(zeile);
+    if (!treffer) continue;
+    const wortlaut = treffer[1].split(/ [—–-] (?=[^—–-]*$)/)[0];
+    liste.push({ karte, anforderung: wortlaut.trim().replaceAll(ANFUEHRUNG, "").trim() });
+  }
+  return liste;
+}
+
 /** Eine Kartennummer ohne `#` und Leerraum, gleich ob als Zahl oder Text gegeben. */
 const nummerOhneRaute = (nr) => String(nr).trim().replace(/^#/, "");
 
@@ -153,7 +182,8 @@ function kartenOhneErgebnis(zeilen, befunde, karten) {
  * `Karte #N: keine Abweichung` — eine Fehlermeldung des Pruefers ist kein Ergebnis, auch wenn sie
  * eine Karte nennt (Issue #2718, #2737); `ausfall` auch, sobald eine erwartete Karte weder Fund
  * noch diese Zeile hat (Issue #2759), die gelesenen Funde stehen dann daneben. Erwartet sind die Karten `karten` des Auftrags und jede, mit
- * der eine Zeile des Teils beginnt; sonst `ok`. `wurzeln` wie bei `reviewAuswerten`.
+ * der eine Zeile des Teils beginnt; sonst `ok`. `wurzeln` wie bei `reviewAuswerten`. Zeilen
+ * `Unbewertet: …` stehen als `unbewertet` daneben und sind kein Fund (Issue #3186).
  */
 export function auftragstreueAuswerten(antwort, { wurzeln = [], karten = [] } = {}) {
   const teil = typeof antwort === "string" ? rollenTeil(antwort, "auftragstreue") : "";
@@ -166,7 +196,8 @@ export function auftragstreueAuswerten(antwort, { wurzeln = [], karten = [] } = 
   const offen = kartenOhneErgebnis(zeilen, befunde, karten);
   if (offen.length > 0) return { ergebnis: "ausfall", grund: t("kartenOhneErgebnis", { karten: offen.map((nr) => `#${nr}`).join(", ") }), befunde };
   const ergebnis = befunde.some((b) => b.schweregrad === "KRITISCH") ? "kritisch" : "ok";
-  return { ergebnis, befunde };
+  const unbewertet = unbewerteteKriterien(zeilen);
+  return unbewertet.length > 0 ? { ergebnis, befunde, unbewertet } : { ergebnis, befunde };
 }
 
 /** Die Karte aus der Kennung einer Reparaturkarte der Auftragstreue (E4), sonst `null`. */
@@ -212,12 +243,32 @@ async function bereichLesen(board, reihenfolge, nur, karten) {
   return kartenLesen(board, reihenfolge, karten, { nachsichtig: true });
 }
 
+// Die Urteile der Pruefung, die ein Auftrag als Beleg nennt; jedes andere ist „kein Urteil“ (Issue #3186).
+const URTEILE = Object.freeze(["gruen", "rot"]);
+
 /**
- * Der Text des Auftrags einer Karte: Kopf, Kriterium, Reparaturen, die Patches ihrer Commits. Dateien
- * mit dem Git-Attribut `linguist-generated` fehlen im Patch, je Commit nennt eine Zeile sie (Issue #2762).
+ * Die feste Zeile zum Ergebnis der Pruefung fuer den gelesenen Stand (Issue #3186, Regel
+ * `R-card-order-fidelity`): Urteil, Commit und die Adresse des Laufs im Build-Dienst, ohne Adresse
+ * das Urteil der Pruefung auf diesem Rechner. Ohne `pruefung`, ohne Commit oder mit einem anderen
+ * Urteil als `gruen` und `rot` sagt sie, dass kein Urteil vorliegt. An ihr allein misst der Pruefer
+ * ein Kriterium zum Ergebnis der Pruefung.
  */
-function auftragText(wurzel, { karte, titel, kriterium, commits, reparaturen }, kuerzen) {
-  const teile = [t("kartenKopf", { karte, titel }), t("kriteriumKopf"), kriterium, ""];
+export function pruefungsZeile(pruefung) {
+  const urteil = String(pruefung?.urteil ?? "");
+  const commit = String(pruefung?.commit ?? "").trim();
+  if (!URTEILE.includes(urteil) || commit === "") return t("pruefungOhne");
+  const werte = { urteil: t(`urteil_${urteil}`), commit: commit.slice(0, 12) };
+  const adresse = String(pruefung.adresse ?? "").trim();
+  return adresse === "" ? t("pruefungLokal", werte) : t("pruefungMitLauf", { ...werte, adresse });
+}
+
+/**
+ * Der Text des Auftrags einer Karte: Kopf, die Zeile zum Ergebnis der Pruefung (Issue #3186),
+ * Kriterium, Reparaturen, die Patches ihrer Commits. Dateien mit dem Git-Attribut
+ * `linguist-generated` fehlen im Patch, je Commit nennt eine Zeile sie (Issue #2762).
+ */
+function auftragText(wurzel, { karte, titel, kriterium, commits, reparaturen, pruefung }, kuerzen) {
+  const teile = [t("kartenKopf", { karte, titel }), pruefungsZeile(pruefung), t("kriteriumKopf"), kriterium, ""];
   if (reparaturen.length > 0) teile.push(t("reparaturen", { karten: reparaturen.map((r) => `#${r}`).join(", ") }), "");
   teile.push(t("aenderungKopf", { anzahl: commits.length }));
   let anzahl = 0;
@@ -255,9 +306,11 @@ function imBuendel(nur, ziel) {
  * Mit `nur` (Kartennummern, das Buendel des Code-Reviews) werden nur diese Karten geprueft, eine
  * Reparaturkarte als die Karte aus ihrer Kennung, je Karte mit allen ihren Commits ab `von`
  * (Issue #2720); eine unlesbare Karte ausserhalb des Buendels bricht dabei nicht ab (Issue #2737).
+ * `pruefung` `{ urteil, commit, adresse }` ist das Urteil der Pruefung fuer den gelesenen Stand; jeder
+ * Auftrag nennt es in seiner zweiten Zeile (`pruefungsZeile`, Issue #3186).
  * Fehler: `commit-unbekannt`, `dokument-nicht-lesbar`, `git-gescheitert`.
  */
-export async function kartenDesBereichs({ wurzel, von, bis = "HEAD", board, kuerzen = ohneKuerzung, nur = null }) {
+export async function kartenDesBereichs({ wurzel, von, bis = "HEAD", board, kuerzen = ohneKuerzung, nur = null, pruefung = null }) {
   for (const ref of [von, bis]) {
     if (!commitDa(wurzel, ref)) return { ok: false, fehler: "commit-unbekannt", commit: ref };
   }
@@ -294,7 +347,7 @@ export async function kartenDesBereichs({ wurzel, von, bis = "HEAD", board, kuer
     }
     const reparaturen = reihenfolge.filter((r) => ziel.get(r) === nr);
     const eigene = commits.filter((c) => c.karte === nr || reparaturen.includes(c.karte));
-    const auftrag = auftragText(wurzel, { karte: nr, titel, kriterium, commits: eigene, reparaturen }, kuerzen);
+    const auftrag = auftragText(wurzel, { karte: nr, titel, kriterium, commits: eigene, reparaturen, pruefung }, kuerzen);
     if (auftrag.fehler) return auftrag.fehler;
     blobsGekuerzt += auftrag.anzahl;
     blobsErhalten += auftrag.erhalten;

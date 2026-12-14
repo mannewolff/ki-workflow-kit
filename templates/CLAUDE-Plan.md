@@ -200,6 +200,27 @@ war (kanban-kit Plan #1447), hielt die Kette richtig an. Steht der Vertrag in fe
 im Plan, wird der Abgleich gegen den gebauten Stand zur Pflicht und die Frage an den
 Menschen zum Halt vor den Paketen.
 
+## P15 — Der Plan nennt sein festgeschriebenes Verhalten `[maschinell]`
+
+In `## Betroffene Bereiche` steht vor `### Vorgeschichte` der Unterabschnitt
+`### Festgeschriebenes Verhalten` mit genau einer von drei Formen: der Zeile
+`Gesucht nach:` mit je Stelle einer Zeile
+`- <Pfad> — <Test|Text|Verweis> — Bezug: <Baustein|Einstellung|Meldung|Anker> — <was gilt>`;
+`Keine Stelle gefunden.` mit der Zeile `Gesucht nach:`; oder
+`Keine bewusste Verhaltensänderung.` Einzelheiten stehen in Regel `R-pinned-behavior`.
+`issue check-form --art plan` meldet einen Verstoß, wenn der Unterabschnitt fehlt oder keine
+der drei Formen trägt.
+
+**Geltung:** Wie bei F12 schützt ein Stichtag die Pläne, die schon am Board liegen: P15 gilt
+für Pläne, die am 2026-12-03 oder später angelegt wurden, und beim Prüfen einer Datei
+(`--body-file`) immer.
+
+*Warum Gate:* Am 2026-11-24 änderte ein Vorhaben bewusst das Verhalten des Kits, und die
+Prüfungen und Seitenverweise, die das alte Verhalten festschrieben, standen in keiner seiner
+Karten. Jede Karte schloss grün ab; erst die Prüfung je Karte fand drei rote Stellen, daraus
+wurden Reparaturkarten. Ein Hinweis hätte nichts aufgehalten, und genau diese Lücke war die
+Ursache (Plan #2669, A4). Das Gate ist ein Form-Gate wie P14, kein prozessweites Gate.
+
 ---
 
 ## Ausdruecklich kein Gate

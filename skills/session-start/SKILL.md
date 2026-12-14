@@ -69,10 +69,10 @@ Fehlt eine der beiden Dateien im Vault: leise überspringen, kein Fehler. Nur di
 
 ### 4. Projekt-spezifische Docs lesen (beide Modi)
 
-Lies alle Dateien aus `projectDocs` relativ zum Projektverzeichnis. Einträge können konkrete Dateinamen oder Glob-Muster sein:
+Lies alle Dateien aus `projectDocs` relativ zum Projektverzeichnis. Einträge können konkrete Dateinamen oder Glob-Muster sein. Die Dateien aus `projectDocsExcluded` (`CLAUDE-project.md`, `CLAUDE-architecture.md`) werden nicht gelesen, auch wenn ein Muster sie trifft: Grobspezifikation und Architekturdokument liest nur die Planung (Kapitel `big-picture`).
 
 ```bash
-find . -maxdepth 1 -name "CLAUDE-*" -type f
+find . -maxdepth 1 -name "CLAUDE-*" ! -name "CLAUDE-project.md" ! -name "CLAUDE-architecture.md" -type f
 ```
 
 Fehlende Dateien und Muster ohne Treffer leise überspringen (kein Fehler).
@@ -185,7 +185,7 @@ node .claude/kit/board.mjs release attach-card --version <v> --issue <n>
 node .claude/kit/board.mjs app card-check-state --fetch
 ```
 
-Das Feld `zeile` steht unverändert als eigene Zeile unter der Kopfzeile. Den Stand legt der Skill nicht selbst aus. Ist `zeile` leer, erscheint nichts. Exit ungleich 0 bleibt still, kein Fehler: Die Ausnahme der unbekannten Achse aus Schritt 3 gilt auch für ein Kit, das `card-check-state` noch nicht kennt.
+Das Feld `zeile` steht unverändert als eigene Zeile unter der Kopfzeile. Den Stand legt der Skill nicht selbst aus. Nennt sie „noch nicht voll geprüft“ mit den wartenden Karten, ist das ein neutraler Stand, keine Auffälligkeit (Plan #3219, E6): Der Skill führt ihn nicht unter Auffälligkeiten oder Warnungen und schlägt keine Handlung vor; die volle Prüfung läuft vor dem Veröffentlichen. Ist `zeile` leer, erscheint nichts. Exit ungleich 0 bleibt still, kein Fehler: Die Ausnahme der unbekannten Achse aus Schritt 3 gilt auch für ein Kit, das `card-check-state` noch nicht kennt.
 
 ### 7. Zusammenfassung ausgeben
 

@@ -81,9 +81,11 @@ der Zusammenfassung dieses Laufs die Reparaturkarten an:
 node .claude/kit/board.mjs issue repair --summary <pfad>/.claude/checks-summary.json
 ```
 
-Der Befehl legt je Ursache und Plan eine Karte im Backlog an und kommentiert stattdessen eine
+Der Befehl legt je Ursache eine Karte im Backlog an und kommentiert stattdessen eine
 schon offene Karte derselben Ursache; ein Fund an der Umgebung wird keine Karte, sondern ein
-Handgriff. Die Meldung nennt die angelegten und die kommentierten Karten mit Nummer und die
+Handgriff. Eine Ursache ist das rote Prüfkommando mit seiner roten Testdatei, sonst das Kommando
+allein; die Karte nennt alle Verursacher, auch aus verschiedenen Plänen, und trägt je Plan eine
+Zeile `Plan: Issue #N` (Regel `R-repair-cards`). Die Meldung nennt die angelegten und die kommentierten Karten mit Nummer und die
 Handgriffe, jeden mit seinem einen Schritt. Nach Ready zieht der Skill keine Karte: Das GO
 für die Reparatur gibt der Mensch. Scheitert der Aufruf, steht das mit seinem Grund in der
 Meldung; der Halt bleibt, wie er ist.

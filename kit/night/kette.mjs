@@ -38,9 +38,10 @@ import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnleg
   laufMelden, resteText, schreibeErgebnisstand, schrittBeginnen, schrittEnden, vergleicheText,
   prueferVorgaengeBuchen, vermerkeOhneArbeit, vorgangAbschliessen } from "./grundlagen.mjs";
 import { ABBRUCH_BUDGET_MS, LAUF_KONTEXT, LAUF_ORDNER, RECHNER, abgeben, laufIdAus, exitText, journalLesen, laufAnhalten,
-  anhaltenLaeuft, laufLebt, laufPositionSetzen, pulsZustandSetzen, standSetzen } from "./laufstand.mjs";
-import { UMSETZUNG_WARTEN_MS, VORBEREITUNG_DATEI, abschlussDesLaufs, aufUmsetzungWarten, befundeZurueckUndVorschlagen, buildDienstPunkt,
-  kartenpruefungAktiv, kartenpruefungStarten, kitStandAbgeben, kitStandInBaum,
+  anhaltenLaeuft, laufLebt, laufPositionSetzen, menschenschrittGemeldetIn, menschenschrittMeldung, pulsZustandSetzen,
+  standSetzen } from "./laufstand.mjs";
+import { UMSETZUNG_WARTEN_MS, VORBEREITUNG_DATEI, abschlussDesLaufs, aufMenschenschrittWarten, aufUmsetzungWarten, befundeZurueckUndVorschlagen, buildDienstPunkt,
+  kartenpruefungAktiv, kartenpruefungStarten, kitStandAbgeben, kitStandInBaum, uebertragungNachPaket, uebertragungStarten,
   prozessLaeuft, pruefzweigDesLaufs, reparaturRundenLesen, reparaturRundenSetzen, umsetzungLockNehmen, vorbereitungErgaenzen,
   trackerImWorktreeUmleiten, vorbereitungImBuildDienst, vorbereitungLaeuftAufheben, vorbereitungLaeuftSetzen, worktreeAnlegen,
   worktreeEntfernen, worktreesAufraeumen } from "./kitstand.mjs";
@@ -51,12 +52,12 @@ import { flatten, kennzahlenAddieren, ketteBudgetDefaults, kostenAddieren, KETTE
   KETTE_ZIELE, PLANREVIEW_LABELS, pruefreihenVon, SESSION_ABHAENGIGKEITEN, varianteVon, zielVon, zielLabelName,
   istZielLabel, kennzeichenName, kennzeichenNamen, kitLabel, LOKALER_KOMMENTARKOPF } from "./session.mjs";
 import { berichtFuerKette, berichtSchreiben, hatFachplanReviewMarker, hatPlanReviewMarker, kommentareVon, planReviewWert,
-  pruefBericht, vorbereitungsBericht, wartendeMenschenschritte } from "./bericht.mjs";
+  amMenschenschritt, menschenschrittOffen, pruefBericht, vorbereitungsBericht, wartendeMenschenschritte } from "./bericht.mjs";
 import { GRUND_WARTEND, KLAEREN_LABEL, WARTEND_ANKER, geschuetztAmBoardVermerken, getrenntUmsetzen, getrenntVerfuegbar, hatKlaerenLabel,
   laufeRunde, laufMeldung, pruefeIssueGates, rundenMerker, traegtLabel, vermerkBauen, gateVermerk, wartendVermerk, wartendeSession,
   eintraegeDerKarte, planEntscheidungenMelden, sammelmeldungAmLaufende } from "./wartend.mjs";
 import { sichernNachPaket } from "./sicherung.mjs";
-import { integrationAusVorbereitung, integrationFahren, kartenpruefungStattText, menschKarte,
+import { integrationAusVorbereitung, integrationFahren, kartenpruefungStattText, menschKarte, uebertragungStattText,
   vorbereitungProText, vorbereitungStattText } from "./integration.mjs";
 
 import { haltFormFehler, haltFragenLesen, haltMeldungBauen, meldungBauen } from "../board/meldung.mjs";
@@ -157,7 +158,8 @@ export function ketteAnbinden(haken) {
  * `kartenpruefung` der Start der Pruefung je Karte nach den Paketen einer Kette in Pro (Issue #2155),
  * `abschluss` die Wahl, wie die Stufe umsetzung endet (`abschlussDesLaufs`, Issue #2155),
  * `getrennt` die Frage, ob die Stufe umsetzung ueber den gemeinsamen Kern baut, und `kern` dieser
- * Kern (`getrenntUmsetzen`, Issue #2556).
+ * Kern (`getrenntUmsetzen`, Issue #2556), `melden` die Laufmeldung an den Leitstand nach der Meldung
+ * der Menschenschritte (`laufMelden`, Issue #3335).
  *
  * `laufeKette` nimmt sie als Parameter, nach dem Muster von `ToolboxIssueTracker({ jetzt,
  * schlaf, zufall })`: Ein Test im selben Prozess setzt Attrappen ein, der Runner ruft ohne.
@@ -180,9 +182,11 @@ export const KETTE_ABHAENGIGKEITEN = Object.freeze({
   runde: laufeRunde,
   kreislauf: kreislaufAbgeben,
   kartenpruefung: kartenpruefungStarten,
+  uebertragung: uebertragungStarten,
   abschluss: abschlussDesLaufs,
   getrennt: getrenntVerfuegbar,
   kern: getrenntUmsetzen,
+  melden: () => laufMelden(),
 });
 
 // Die Abhaengigkeiten des laufenden Laufs; `laufeKette` setzt sie fuer seine Dauer. Modul-
@@ -626,7 +630,8 @@ const KETTE_MINDEST_REST_MS = 60 * 1000;
 // Stoerungen: Die Kette lief durch, hat aber etwas Bestelltes nicht getan. Sie haelt
 // niemanden auf — anders als `angehalten` wartet keine Frage auf einen Menschen —, und
 // sie ist kein Fehler — anders als `abgebrochen` ist nichts schiefgegangen.
-const KETTE_AUSGAENGE = ["fertig", "unvollstaendig", "angehalten", "abgebrochen"];
+// `wartet` (Plan #3331, E4): Die Kette hat umgesetzt, was ging, und ein Menschenschritt ist offen.
+const KETTE_AUSGAENGE = ["fertig", "wartet", "unvollstaendig", "angehalten", "abgebrochen"];
 
 /**
  * Der Anfang des Grundes, den eine Kette traegt, deren bestellte Umsetzung ausblieb
@@ -1678,7 +1683,32 @@ async function stufePakete(kette, planId) {
     stand.korrekturrunden += paketStand.korrekturrunden;
     if (form !== null) return form;
   }
+  festgeschriebenAbgleichen(stand, planId);
   return { ausgang: "fertig", ids: stand.ids };
+}
+
+/**
+ * Nach dem Schnitt die Stellen des festgeschriebenen Verhaltens vergeben (Issue #2985, Plan
+ * #2669 A5, E3): `issue pinned-coverage <plan> --fix`. Die Stellen ohne Paket — eine Text- oder
+ * Verweis-Stelle, die keine Aufgabe nennt — stehen in `stand.festgeschrieben.ohnePaket` und
+ * damit je als Zeile im Bericht der Stufe. Scheitert der Abgleich, haelt die Kette nicht an: Der
+ * Grund steht im Protokoll und unter `stand.festgeschrieben.fehler`.
+ */
+function festgeschriebenAbgleichen(stand, planId) {
+  let res;
+  try {
+    res = abh.boardRoh("issue", "pinned-coverage", String(planId), "--fix");
+  } catch (e) {
+    res = { status: 1, json: null, text: e.message };
+  }
+  if (res?.status !== 0 || !res.json) {
+    stand.festgeschrieben = { fehler: String(res?.text ?? "").slice(0, 300) };
+    log(t("festgeschriebenFehler", { id: planId, grund: stand.festgeschrieben.fehler }));
+    return;
+  }
+  const ohnePaket = (res.json.ohnePaket ?? []).map(({ pfad, art }) => ({ pfad, art }));
+  stand.festgeschrieben = { form: res.json.form ?? null, geschrieben: res.json.geschrieben ?? [], ohnePaket };
+  log(t("festgeschriebenVergeben", { id: planId, geschrieben: stand.festgeschrieben.geschrieben.length, ohne: ohnePaket.length }));
 }
 
 /**
@@ -1821,6 +1851,9 @@ let NICHT_BEGONNEN_GESAMT = 0;
 /** Die offenen Menschenschritte ueber alle Ketten des Laufs — fuer die Schlusszeile (Issue #1281). */
 const MENSCHENSCHRITTE_OFFEN = new Set();
 
+/** Die Menschenschritte und Pakete daran ueber alle wartenden Ketten des Laufs — fuer die Schlusszeile (Plan #3331, E4). */
+const WARTET_AUF_DICH = { ids: new Set(), haengen: new Set() };
+
 /**
  * Fuehrt Pakete als nicht begonnen mit ihrem Grund — im Bericht und im Protokoll. `zusatz`
  * traegt, was `wartendeMenschenschritte` liest (Issue #1281): `mensch` beim Menschenschritt,
@@ -1852,6 +1885,15 @@ function gateVermerken(karte, id, gate) {
     const res = abh.boardRoh("issue", "comment", id, "--text", gateVermerk(gate));
     if (res.status !== 0) log(t("abhaengigkeitNicht", { id, text: res.text.slice(0, 200) }));
   }
+}
+
+/**
+ * Den Kommentar an einem abhaengigen Paket schreibt die Stufe erst an ihrem Ende (Plan #3331, E14):
+ * Wird sein Menschenschritt im Lauf erledigt, setzt sie es noch um. Jedes andere Gate wie bisher sofort.
+ */
+function gateVermerkenOderAufschieben(lauf, karte, id, gate) {
+  if (lauf.gateAmEnde && gate.unmet && gate.art !== "geschuetzt") lauf.gateAmEnde.set(String(id), { karte, gate });
+  else gateVermerken(karte, id, gate);
 }
 
 function gateZusatz(karte, gate) {
@@ -1924,7 +1966,7 @@ export async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = nul
   }
   const gate = pruefeIssueGates(karte);
   if (gate) {
-    gateVermerken(karte, id, gate);
+    gateVermerkenOderAufschieben(lauf, karte, id, gate);
     paketeNichtBegonnen(lauf.stand, [id], (gate.kommentar ?? gate.log).replace(/^(?:Nachtlauf|Night run):\s*/, ""), gateZusatz(karte, gate));
     return null;
   }
@@ -1939,9 +1981,12 @@ export async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = nul
     return null;
   }
 
-  abh.board("issue", "move", id, "ready");
+  // Eine Fundkarte des Code-Reviews zieht das Kit nie nach Ready (Regel `R-publish-run-findings`,
+  // Issue #3281): Sie geht aus dem Backlog nach In progress, und die Session beginnt sie dort.
+  const fundBehebung = traegtLabel(karte.labels, "reviewFinding");
+  abh.board("issue", "move", id, fundBehebung ? "in_progress" : "ready");
   lauf.gezogen.add(id);
-  log(t("paketGezogen", { id, zaehler }));
+  log(t(fundBehebung ? "fundkarteGezogen" : "paketGezogen", { id, zaehler }));
   // Test-Hook wie NIGHT_MELDEN_ERZWINGEN: Von aussen laesst sich hier sonst keine
   // Ausnahme ausloesen, und der Wurf-Pfad der Rueckstellpflicht bliebe ungeprueft —
   // genau der Pfad, der ein Paket in Ready zuruecklassen wuerde.
@@ -1951,7 +1996,7 @@ export async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = nul
   // Plan #2481, E5); der Reparaturlauf hat keine, dort stehen sie am Paket.
   const vorgang = kette.karte ? { einheit: String(kette.karte.id) } : undefined;
   const ausgang = await imArbeitsbaum(arbeitsbaum,
-    () => abh.runde({ id, title: karte.title, labels: karte.labels }, kette.args, lauf.salvageAttempted, lauf.pruefungen, vorgang));
+    () => abh.runde({ id, title: karte.title, labels: karte.labels, ...(fundBehebung ? { fundBehebung } : {}) }, kette.args, lauf.salvageAttempted, lauf.pruefungen, vorgang));
   rundeVerbuchen(kette, id);
   // Die Eintraege des Pakets fuer die Sammelmeldung (Issue #2891, Plan #2858, E4): wie im Lauf ueber
   // Ready aus Zusammenfassung und Abschlussbericht, hier ohne dessen Schleife.
@@ -1959,7 +2004,11 @@ export async function umsetzePaket(kette, id, lauf, zaehler, { arbeitsbaum = nul
   // Die Umsetzungsstufe laeuft nicht durch `laufEndetNachRunde` und sichert selbst (Issue #2469,
   // Plan #2461 E9). Ein Reparaturlauf im Arbeitsbaum sichert nicht: Dort rueckt der lokale
   // `mainBranch` nicht vor.
-  if (ausgang === "erfolg" && !arbeitsbaum) await sichernNachPaket(lauf, id);
+  // Danach in Pro mit Build-Dienst die Uebertragung (Issue #3245, Plan #3219, E2).
+  if (ausgang === "erfolg" && !arbeitsbaum) {
+    await sichernNachPaket(lauf, id);
+    await uebertragungNachPaket(kette.repoRoot, id, { abschluss: abh.abschluss, starten: abh.uebertragung });
+  }
   if (ausgang === "angehalten") {
     lauf.stand.angehalten.push(id);
     // Die Art je Paket (Issue #1050): Stufengrund und Bericht nennen sie.
@@ -2002,8 +2051,43 @@ export async function imArbeitsbaum(arbeitsbaum, fn) {
   }
 }
 
-/** Die Pakete der Reihe nach (E16), bis eines hart stoppt oder der Kostendeckel erreicht ist. */
+/**
+ * Die Pakete der Reihe nach (E16), bis eines hart stoppt oder der Kostendeckel erreicht ist. Danach
+ * wartet die Stufe auf einen offenen Menschenschritt, an dem noch Pakete haengen, und setzt die frei
+ * gewordenen ueber denselben Weg um (Plan #3331, E6, E14). Die Gate-Kommentare an abhaengigen Paketen
+ * stehen erst am Ende, nur an denen, die dann noch warten.
+ */
 async function umsetzungSchleife(kette, paketIds, lauf) {
+  return mitGateAmEnde(lauf, async () => {
+    const ergebnis = await paketeDerReihe(kette, paketIds, lauf);
+    if (ergebnis.ausgang !== "fertig") return ergebnis;
+    return menschenschritteAbwarten(kette, lauf, (ids) => paketeDerReihe(kette, ids, lauf));
+  });
+}
+
+/**
+ * Faehrt `fn` mit aufgeschobenen Gate-Kommentaren an abhaengigen Paketen (Plan #3331, E14) und
+ * schreibt sie danach, auch nach einem Wurf — beide Wege der Stufe umsetzung.
+ */
+async function mitGateAmEnde(lauf, fn) {
+  lauf.gateAmEnde = new Map();
+  try {
+    return await fn();
+  } finally {
+    gateAmEndeVermerken(lauf);
+  }
+}
+
+/** Die Gate-Kommentare, die `umsetzePaket` aufgeschoben hat — nur an Paketen, die noch warten (E14). */
+function gateAmEndeVermerken(lauf) {
+  for (const [id, { karte, gate }] of lauf.gateAmEnde ?? []) {
+    if (lauf.stand.nichtBegonnen.some((e) => e.id === id && e.unmet)) gateVermerken(karte, id, gate);
+  }
+  lauf.gateAmEnde = null;
+}
+
+/** Der Kern von `umsetzungSchleife`: die Pakete `paketIds` der Reihe nach. */
+async function paketeDerReihe(kette, paketIds, lauf) {
   for (let i = 0; i < paketIds.length; i++) {
     const budgetGrund = umsetzungBudgetGrund(kette, lauf);
     if (budgetGrund) {
@@ -2017,6 +2101,101 @@ async function umsetzungSchleife(kette, paketIds, lauf) {
     }
   }
   return { ausgang: "fertig" };
+}
+
+/**
+ * Wartet nach den unabhaengigen Paketen auf die offenen Menschenschritte, an denen noch Pakete
+ * haengen (Plan #3331, E6; Fachplan #2161, Kriterium 6) — nur, solange der Kostendeckel reicht und
+ * nach dieser Kette keine weitere im Lauf aussteht; eine solche endet `wartet` und wird beim naechsten
+ * Start fortgesetzt. Grenze ist der Rest von `night.chain.implementationMin` ab Beginn der Stufe.
+ *
+ * Waehrend des Wartens ist die Umsetzungssperre frei, danach nimmt die Stufe sie ueber
+ * `aufUmsetzungWarten` neu. Nach jedem erledigten Menschenschritt raeumt sie seine Eintraege ab (E14),
+ * setzt die frei gewordenen Pakete mit `umsetzen` um und wartet im selben Rahmen auf den naechsten.
+ */
+async function menschenschritteAbwarten(kette, lauf, umsetzen, { kitStand = true } = {}) {
+  for (;;) {
+    const am = offeneMenschenschritte(kette);
+    const mitPaketen = (am?.je ?? []).filter((e) => e.haengen.length > 0).map((e) => e.id);
+    if (mitPaketen.length === 0 || kette.letzte === false || umsetzungBudgetGrund(kette, lauf)) return { ausgang: "fertig" };
+    const restMs = lauf.budgetMs - (abh.jetzt().getTime() - lauf.stufeStart);
+    if (restMs <= 0) return { ausgang: "fertig" };
+    const warten = await ohneSperreWarten(kette, lauf, mitPaketen, restMs, { kitStand });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: nacheinander, je erledigtem Menschenschritt
+    if (warten.erledigt.length === 0) {
+      log(t("menschenschrittWartenAbgelaufen", { ids: mitPaketen.map((id) => "#" + id).join(", "), minuten: warten.minuten ?? 0 }));
+      return { ausgang: "fertig" };
+    }
+    const frei = menschenschrittErledigt(kette, lauf, warten.erledigt.map(String));
+    if (!lauf.lock?.ok) {
+      paketeNichtBegonnen(lauf.stand, frei, lauf.lock?.grund ?? t("statusUnbekannt"));
+      return { ausgang: "fertig" };
+    }
+    log(t("menschenschrittErledigtWeiter", { ids: warten.erledigt.map((id) => "#" + id).join(", "), anzahl: frei.length }));
+    const ergebnis = await umsetzen(frei);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die frei gewordenen Pakete vor dem naechsten Warten
+    if (ergebnis.ausgang !== "fertig") return ergebnis;
+  }
+}
+
+/**
+ * Gibt die Umsetzungssperre (und in der Hauptkopie den festen Kit-Stand) frei, wartet mit
+ * `aufMenschenschrittWarten` und nimmt beides danach neu (E6): Die gehaltene Sperre liesse jede andere
+ * Kette und jeden Umsetzungslauf am Projekt warten. Der neue Lock steht danach in `lauf.lock`.
+ */
+async function ohneSperreWarten(kette, lauf, ids, restMs, { kitStand = true } = {}) {
+  const start = abh.jetzt().getTime();
+  const standSetzen = (zustand, text) => ketteStand(kette, zustand, text);
+  if (kitStand) kitStandAbgeben(kette.repoRoot);
+  lauf.lock?.freigeben();
+  let warten;
+  try {
+    warten = await aufMenschenschrittWarten({
+      offen: () => ids.filter((id) => menschenschrittOffen(leseKarte(id))),
+      jetzt: () => abh.jetzt().getTime(),
+      schlafen: abh.schlafen,
+      budgetMs: restMs,
+      standSetzen,
+      melden: () => {
+        schreibeErgebnisstand();
+        abh.melden();
+      },
+    });
+  } finally {
+    lauf.lock = await aufUmsetzungWarten({
+      nehmen: () => umsetzungLockNehmen(kette.repoRoot),
+      jetzt: () => abh.jetzt().getTime(),
+      schlafen: abh.schlafen,
+      budgetMs: restMs - (abh.jetzt().getTime() - start),
+      standSetzen,
+    });
+    if (lauf.lock.ok && kitStand) kitStandInBaum(kette.repoRoot);
+  }
+  return warten;
+}
+
+/**
+ * Raeumt die Eintraege eines im Lauf erledigten Menschenschritts ab (Plan #3331, E14, E17): ihn und
+ * die Pakete daran aus `stand.nichtBegonnen`, `NICHT_BEGONNEN_GESAMT` und `MENSCHENSCHRITTE_OFFEN`, seine
+ * Einheit `menschenschritt` aus dem Ergebnisstand; sein Laufstand geht auf `fertig`. Rueckgabe sind
+ * die frei gewordenen Pakete in der Reihenfolge der Stufe pakete.
+ */
+function menschenschrittErledigt(kette, lauf, erledigt) {
+  const pakete = (kette.stufen.pakete?.ids ?? []).map((id) => leseKarte(id)).filter(Boolean);
+  const daran = new Set(erledigt.flatMap((id) => amMenschenschritt(pakete, id)));
+  const stand = lauf.stand;
+  const frei = stand.nichtBegonnen.filter((e) => e.unmet && daran.has(e.id)).map((e) => e.id);
+  const weg = new Set([...erledigt, ...frei]);
+  const vorher = stand.nichtBegonnen.length;
+  stand.nichtBegonnen = stand.nichtBegonnen.filter((e) => !weg.has(e.id));
+  NICHT_BEGONNEN_GESAMT -= vorher - stand.nichtBegonnen.length;
+  for (const id of erledigt) {
+    MENSCHENSCHRITTE_OFFEN.delete(id);
+    if (ZUSTAND.LAUF) ZUSTAND.LAUF.einheiten = ZUSTAND.LAUF.einheiten.filter((e) => !(e.id === id && e.ausgang === "menschenschritt"));
+    const spalte = pakete.find((k) => String(k.id) === id)?.status ?? t("statusUnbekannt");
+    standSetzen(id, "fertig", t("menschErledigt", { id, spalte }), { repoRoot: kette.repoRoot });
+  }
+  schreibeErgebnisstand();
+  const reihe = (kette.stufen.pakete?.ids ?? []).map(String);
+  return [...new Set(frei)].sort((a, b) => reihe.indexOf(a) - reihe.indexOf(b));
 }
 
 /**
@@ -2081,6 +2260,8 @@ async function stufeUmsetzung(kette, paketIds) {
   });
   if (!lock.ok) return umsetzungAusgelassen(kette, stand, paketIds, stufeStart, lock.grund);
   if (lock.hinweis) log(`  ${lock.hinweis}`);
+  // Das Warten auf einen Menschenschritt gibt die Sperre frei und nimmt sie neu (Plan #3331, E6).
+  lauf.lock = lock;
 
   try {
     if (kette.wt) {
@@ -2187,10 +2368,14 @@ async function umsetzungGetrennt(kette, paketIds, lauf) {
   });
   const ids = paketIds.map(String);
   const entschieden = new Set();
-  const imLauf = new Set(ids.map(Number));
+  // Ein Menschenschritt zaehlt nicht als Vorgaenger im Lauf: Kein Zug einer Session erledigt ihn, ein
+  // Paket daran ist im ersten Durchgang entschieden (Plan #3331, E7).
+  const imLauf = new Set(ids.filter((id) => !isMensch(leseKarte(id)?.title ?? "")).map(Number));
+  // Die Pakete des laufenden Aufrufs des Kerns: erst alle, nach dem Warten die frei gewordenen.
+  let durchgangIds = ids;
   const kandidaten = (offen) => {
     const karten = [];
-    for (const id of ids) {
+    for (const id of durchgangIds) {
       if (entschieden.has(id)) continue;
       const vor = paketVorstufe(id, lauf, imLauf);
       if (!vor) {
@@ -2223,7 +2408,10 @@ async function umsetzungGetrennt(kette, paketIds, lauf) {
       stand.haltArten[id] = einheit.haltArt ?? "klaeren";
     }
   };
-  return umsetzungAbschliessen(kette, lauf, async () => {
+  /** Ein Aufruf des Kerns mit den Paketen `runde`, danach ihre Buchung wie am Ende der Stufe. */
+  const durchgang = async (runde) => {
+    durchgangIds = runde;
+    for (const id of runde) entschieden.delete(id);
     // Mit allen Paketen der Kette, nicht mit `--max`: Die Stufe begrenzen ihr Budget und ihr Kostendeckel.
     const args = { ...kette.args, max: Number.POSITIVE_INFINITY, maxTasks: null, concurrentPackages: 1 };
     const ergebnis = await imArbeitsbaum(kette.repoRoot, () => abh.kern({
@@ -2231,11 +2419,11 @@ async function umsetzungGetrennt(kette, paketIds, lauf) {
       vorStart, nachSession, nachPaket, vorgang: kette.karte ? { einheit: String(kette.karte.id) } : undefined,
     }));
     for (const w of ergebnis?.wartend ?? []) {
-      if (!lauf.gezogen.has(w.id)) continue;
+      if (!lauf.gezogen.has(w.id) || stand.wartend.some((e) => e.id === w.id)) continue;
       stand.wartend.push({ id: w.id, dateien: w.dateien });
       log(t("paketWartet", { id: w.id, dateien: w.dateien.join(", ") }));
     }
-    const offen = ids.filter((id) => !entschieden.has(id));
+    const offen = runde.filter((id) => !entschieden.has(id));
     if (lauf.hardStop) {
       const gestoppt = [...lauf.gezogen].find((id) => ZUSTAND.LAUF?.einheiten.findLast((e) => e.id === id)?.ausgang === "harterStopp");
       paketeNichtBegonnen(stand, offen, t("frueherGestoppt"));
@@ -2244,7 +2432,14 @@ async function umsetzungGetrennt(kette, paketIds, lauf) {
     const ohneVorgaenger = offen.filter((id) => !amVorgaengerVermerkt(id, lauf));
     if (ohneVorgaenger.length > 0) paketeNichtBegonnen(stand, ohneVorgaenger, ergebnis?.vorStartGrund ?? t("kernNichtBegonnen"));
     return { ausgang: "fertig" };
-  });
+  };
+  return umsetzungAbschliessen(kette, lauf, () => mitGateAmEnde(lauf, async () => {
+    const ergebnis = await durchgang(ids);
+    if (ergebnis.ausgang !== "fertig") return ergebnis;
+    // Wie im Weg in der Hauptkopie (Plan #3331, E7): warten, dann der Kern ein weiteres Mal mit den
+    // frei gewordenen Paketen. Den festen Kit-Stand bekommen hier die Arbeitskopien, nicht die Hauptkopie.
+    return menschenschritteAbwarten(kette, lauf, durchgang, { kitStand: false });
+  }));
 }
 
 /**
@@ -2254,8 +2449,9 @@ async function umsetzungGetrennt(kette, paketIds, lauf) {
  *
  * Ist der einzige Grund eine unerfuellte Abhaengigkeit auf Pakete aus `imLauf` (Issue #2920), ist
  * das Paket noch nicht entschieden: Rueckgabe `{ top, vorgaenger }` mit deren Nummern, ohne Kommentar
- * und ohne Eintrag. Ein Gate, das sich im Lauf nicht aendert — Menschenschritt, geschuetzte Datei,
- * Warten auf einen Push, eine Abhaengigkeit ausserhalb der Kette —, entscheidet wie bisher sofort.
+ * und ohne Eintrag. Jedes andere Gate entscheidet sofort: Der Menschenschritt selbst steht mit
+ * `mensch: true` unter „nicht begonnen“, ein Paket daran mit seiner Abhaengigkeit, aber ohne
+ * Kommentar — den schreibt die Stufe an ihrem Ende, nur wenn es dann noch wartet (Plan #3331, E7, E14).
  */
 function paketVorstufe(id, lauf, imLauf = new Set()) {
   const karte = leseKarte(id);
@@ -2266,7 +2462,7 @@ function paketVorstufe(id, lauf, imLauf = new Set()) {
   const gate = pruefeIssueGates(karte);
   const vorgaenger = gate?.unmet && gate.unmet.every((n) => imLauf.has(Number(n))) ? gate.unmet.map(Number) : null;
   if (gate && !vorgaenger) {
-    paketAmGateVermerken(lauf.stand, karte, id, gate);
+    paketAmGateVermerken(lauf, karte, id, gate);
     return null;
   }
   const push = wartetAufPush(karte.body);
@@ -2281,9 +2477,9 @@ function paketVorstufe(id, lauf, imLauf = new Set()) {
 }
 
 /** Kommentar und Eintrag eines Gates, wie in `umsetzePaket`. */
-function paketAmGateVermerken(stand, karte, id, gate) {
-  gateVermerken(karte, id, gate);
-  paketeNichtBegonnen(stand, [id], (gate.kommentar ?? gate.log).replace(/^(?:Nachtlauf|Night run):\s*/, ""), gateZusatz(karte, gate));
+function paketAmGateVermerken(lauf, karte, id, gate) {
+  gateVermerkenOderAufschieben(lauf, karte, id, gate);
+  paketeNichtBegonnen(lauf.stand, [id], (gate.kommentar ?? gate.log).replace(/^(?:Nachtlauf|Night run):\s*/, ""), gateZusatz(karte, gate));
 }
 
 /**
@@ -2308,7 +2504,7 @@ function amVorgaengerVermerkt(id, lauf) {
   const karte = leseKarte(id);
   const gate = karte ? pruefeIssueGates(karte) : null;
   if (!gate?.unmet) return false;
-  paketAmGateVermerken(lauf.stand, karte, id, gate);
+  paketAmGateVermerken(lauf, karte, id, gate);
   return true;
 }
 
@@ -2323,7 +2519,9 @@ const vorbereitungGesperrt = (kette, umsetzung) => uebergangGesperrt(kette, "ums
  *
  * In Pro (Plan #2145, E1, E14, E15; Issue #2155) gibt es weder Vorbereitung noch Integrationslauf:
  * Die Pakete stehen im Hauptzweig, und der Runner startet die Pruefung je Karte losgeloest
- * (`--card-check --detach`); die Stufe merkt sich das als `kartenpruefung`. Wirkte frueher die
+ * (`--card-check --detach`); die Stufe merkt sich das als `kartenpruefung`. In Pro mit Build-Dienst
+ * startet er statt ihrer die Uebertragung (`--card-transfer --detach`, Issue #3245, Plan #3219, E2),
+ * nach jedem Paket und hier am Ende, und die Stufe merkt sich `uebertragung`. Wirkte frueher die
  * Vorbereitung, merkt die Stufe sie als `vorbereitung`, und der Lauf faehrt sie nach allen Ketten.
  * Sonst der lokale Integrationslauf wie bisher; in Community (A2) traegt sein Eintrag die
  * Pro-Meldung unter `vorbereitungPro`. Rot legt `integrationFahren` die Reparaturkarten am Plan an.
@@ -2334,6 +2532,11 @@ async function integrationNachDenPaketen(kette, stand, ergebnis) {
   if (abschluss.art === "kartenpruefung") {
     log(kartenpruefungStattText(abh.kartenpruefung(kette.repoRoot)));
     stand.kartenpruefung = true;
+    return;
+  }
+  if (abschluss.art === "uebertragung") {
+    log(uebertragungStattText(abh.uebertragung(kette.repoRoot, { anlass: "ende" })));
+    stand.uebertragung = true;
     return;
   }
   if (abschluss.art === "vorbereitung" && !vorbereitungGesperrt(kette, {})) {
@@ -3329,6 +3532,13 @@ function stufeBeginnt(kette, stufe, ziel) {
 function stufeEndet(kette, stufe, ziel, ergebnis) {
   if (ergebnis.ausgang === "fertig") {
     kette.laufstand.abgeschlossen = t("stufenEintragZeit", { eintrag: stufenEintrag(stufe, "fertig", ziel), zeit: abh.jetzt().toISOString() });
+    // Nach der Umsetzung entscheidet ein offener Menschenschritt den Ausgang (Plan #3331, E4, E17):
+    // Laufstand `fertig` mit „wartet auf dich“ statt `fertig bis <ziel>`, kein `run:waiting`.
+    if (stufe === "umsetzung") kette.amMenschen = offeneMenschenschritte(kette);
+    if (stufe === "umsetzung" && kette.amMenschen) {
+      ketteStand(kette, "fertig", wartetZeile(kette));
+      return;
+    }
     // Die Vorbereitung ist die letzte Stufe jeder Kette (Issue #2136): Danach steht sie an ihrem Ziel.
     const amEnde = endetAmZiel(kette, stufe) || (stufe === "vorbereitung" && kette.ziel);
     ketteStand(kette, "fertig", amEnde ? t("fertigBis", { ziel: zielWort(kette.ziel), naechstes: alsNaechstes(kette) }) : null);
@@ -3440,6 +3650,7 @@ function vorDerUmsetzung(kette, abdeckung) {
  */
 function amZiel(kette, stufe) {
   if (!endetAmZiel(kette, stufe)) return null;
+  if (stufe === "umsetzung" && kette.amMenschen) return wartetAufDich(kette);
   log(t("zielErreicht", { ziel: zielWort(kette.ziel), stufe }));
   return { ausgang: "fertig", zielErreicht: true };
 }
@@ -3468,7 +3679,10 @@ async function nachDerUmsetzung(kette, umsetzung) {
   if (kette.ziel === "push-vorbereitet" && vorbereitungGesperrt(kette, umsetzung)) {
     return anDerGrenze(kette, "vorbereitung", "umsetzungVorbereitung");
   }
-  if (await vorbereitungFaellig(kette, umsetzung)) return { ...(amZiel(kette, "umsetzung") ?? { ausgang: "fertig" }), vorbereitung: true };
+  if (await vorbereitungFaellig(kette, umsetzung)) {
+    const ende = amZiel(kette, "umsetzung") ?? (kette.amMenschen ? wartetAufDich(kette) : { ausgang: "fertig" });
+    return { ...ende, vorbereitung: true };
+  }
   return amZiel(kette, "umsetzung") ?? ohneVorbereitungAmZiel(kette);
 }
 
@@ -3489,10 +3703,56 @@ async function vorbereitungFaellig(kette, umsetzung) {
  * wie `umsetzung`, die Kette steht nach der Umsetzung an ihrem Ziel. Jedes andere Ziel endet wie bisher.
  */
 function ohneVorbereitungAmZiel(kette) {
+  if (kette.amMenschen) {
+    // Den Hinweis aus dem Pro-Zweig traegt erst dieser Stand (wie `fertig bis` unten).
+    if (kette.ziel === "push-vorbereitet") ketteStand(kette, "fertig", wartetZeile(kette));
+    return wartetAufDich(kette);
+  }
   if (kette.ziel !== "push-vorbereitet") return { ausgang: "fertig" };
   log(t("zielErreicht", { ziel: zielWort(kette.ziel), stufe: "umsetzung" }));
   ketteStand(kette, "fertig", t("fertigBis", { ziel: zielWort(kette.ziel), naechstes: alsNaechstes({ ...kette, ziel: "umsetzung" }) }));
   return { ausgang: "fertig", zielErreicht: true };
+}
+
+/**
+ * Die offenen Menschenschritte unter den Paketen der Stufe pakete (Plan #3331, E3, E4):
+ * `{ ids, haengen, je }` oder `null`, `je` mit den Paketen je Menschenschritt. Offen ist eine `[Human]`-Karte in Backlog, Ready oder In progress;
+ * die Pakete daran nennt allein `amMenschenschritt`, nicht `nichtBegonnen` — so zaehlt auch ein
+ * Paket, das der Kostendeckel vor dem Gate aufhielt. Ein offener Menschenschritt, der an einem
+ * anderen haengt, zaehlt als Menschenschritt, nicht als Paket.
+ */
+function offeneMenschenschritte(kette) {
+  const pakete = (kette.stufen.pakete?.ids ?? []).map((id) => leseKarte(id)).filter(Boolean);
+  const offen = pakete.filter((k) => isMensch(k.title) && menschenschrittOffen(k)).map((k) => String(k.id));
+  if (offen.length === 0) return null;
+  const je = offen.map((id) => ({ id, haengen: amMenschenschritt(pakete, id).filter((n) => !offen.includes(n)) }));
+  const haengen = new Set(je.flatMap((e) => e.haengen));
+  return { ids: offen, haengen: [...haengen].sort((a, b) => a.localeCompare(b, "en", { numeric: true })), je };
+}
+
+/** „wartet auf dich: <n> Menschenschritt(e), <m> Pakete hängen daran“ — fuer Laufstand, Bericht und Protokoll. */
+function wartetAufDichText(amMenschen) {
+  const n = amMenschen.ids.length;
+  return t("wartetAufDich", { schritte: t(n === 1 ? "wartetEinSchritt" : "wartetSchritte", { anzahl: n }), daran: wartetDaran(amMenschen.haengen.length) });
+}
+
+/** Der zweite Teil von „wartet auf dich“: wie viele Pakete an den Menschenschritten haengen. */
+function wartetDaran(m) {
+  if (m === 0) return t("wartetNichtsDaran");
+  return t(m === 1 ? "wartetEinPaketDaran" : "wartetPaketeDaran", { anzahl: m });
+}
+
+/** Der Kopf des Laufstands einer wartenden Kette: die Zeile aus E4, darunter der naechste Handgriff. */
+function wartetZeile(kette) {
+  const w = kette.amMenschen;
+  const naechstes = t("naechstesMenschenschritt", { ids: w.ids.map((id) => "#" + id).join(", "), id: kette.karte.id, anzahl: w.haengen.length });
+  return t("wartetMitNaechstem", { zeile: wartetAufDichText(w), naechstes });
+}
+
+/** Der Ausgang `wartet` (E4) mit den Zahlen fuer Einheit, Bericht und Schlusszeile. */
+function wartetAufDich(kette) {
+  log(t("ketteWartetAufDich", { zeile: wartetAufDichText(kette.amMenschen) }));
+  return { ausgang: "wartet", amMenschen: kette.amMenschen };
 }
 
 /** Endet die Kette nach `review`: am Ziel `plan` oder vor einem gesperrten Uebergang zu `pakete`. */
@@ -3568,6 +3828,80 @@ async function bisZuDenPaketen(kette, auftrag) {
   return ende ? { ende } : { planId };
 }
 
+// --- Menschenschritte nach dem Schneiden melden (Issue #3335, Plan #3331, E1, E2, E10, E15, E17) ---
+
+const ABSCHNITT_AUFGABE = namen ? namen.ueberschriftZeile("aufgabe") : /^##\s+Aufgabe\s*$/;
+
+/**
+ * Der Handgriff eines Menschenschritts (E2): der erste Satz unter `## Aufgabe`, ausserhalb von
+ * Codebloecken, ohne Listenzeichen. Ohne Satzende gilt der erste Absatz; ohne Abschnitt leer.
+ */
+export function handgriffAus(body) {
+  const abschnitt = abschnittLesen(body, ABSCHNITT_AUFGABE);
+  if (!abschnitt) return "";
+  const absatz = [];
+  for (const [i, zeile] of abschnitt.zeilen.entries()) {
+    const rein = abschnitt.ausserhalb[i] ? zeile.trim().replace(/^(?:[-*+]|\d+\.)\s+/, "") : "";
+    if (rein === "" && absatz.length > 0) break;
+    if (rein !== "") absatz.push(rein);
+  }
+  const text = absatz.join(" ");
+  return /^.+?[.!?](?=\s|$)/.exec(text)?.[0] ?? text;
+}
+
+/** Traegt die Karte das Label des Stands `wartet` (unter jedem Namen der Sache)? */
+const traegtWartet = (karte) => (karte?.labels ?? []).some((l) =>
+  (namen ? namen.erkenneLabel(String(l?.name ?? l)) === "laufWartet" : String(l?.name ?? l) === "run:waiting"));
+
+/** Ist der Menschenschritt schon gemeldet: Stand `wartet` mit der Erkennungszeile im juengsten Laufstand (E15)? */
+function menschenschrittGemeldet(karte) {
+  if (!traegtWartet(karte)) return false;
+  const juengster = kommentareVon(karte).findLast(istLaufstandKommentar);
+  return juengster !== undefined && menschenschrittGemeldetIn(juengster, karte.id);
+}
+
+/**
+ * Meldet jeden offenen Menschenschritt unter den geschnittenen Paketen `ids` sofort, bevor das
+ * erste Paket beginnt (Regel `R-human-step-notice`): je `[Human]`-Karte in Backlog, Ready oder
+ * In progress der Laufstand `wartet` mit dem Text aus E2 und eine Einheit `menschenschritt` mit
+ * diesem Text, danach einmal Ergebnisstand und Laufmeldung. Die Pakete, die daran haengen, nennt
+ * `amMenschenschritt`.
+ *
+ * Ein schon gemeldeter Menschenschritt (E15) bekommt keinen neuen Laufstand; fand der Lauf die
+ * Pakete vor (`vorgefunden`), traegt er fuer ihn nur die Einheit nach. Ein Menschenschritt in
+ * In review oder Done mit noch gesetztem `run:waiting` bekommt den Laufstand `fertig`, der das
+ * Label abnimmt (E17), und keine Einheit. Die gekennzeichnete Karte beruehrt die Funktion nicht.
+ * Ohne Leitstand entfaellt nur die Laufmeldung (`laufMelden` schreibt dann seine Logzeile), und
+ * nichts haelt an (E10). Rueckgabe: die Nummern der Menschenschritte mit Einheit.
+ */
+export function menschenschritteMelden(kette, ids, { vorgefunden = false } = {}) {
+  const pakete = (ids ?? []).map((id) => leseKarte(id)).filter(Boolean);
+  const mitEinheit = pakete.filter((k) => isMensch(k.title))
+    .filter((karte) => menschenschrittMelden(kette, karte, pakete, vorgefunden));
+  if (mitEinheit.length > 0) {
+    schreibeErgebnisstand();
+    abh.melden();
+  }
+  return mitEinheit.map((k) => String(k.id));
+}
+
+/** Ein Menschenschritt aus `menschenschritteMelden`; `true`, wenn er eine Einheit bekam. */
+function menschenschrittMelden(kette, karte, pakete, vorgefunden) {
+  const id = String(karte.id);
+  if (!menschenschrittOffen(karte)) {
+    if (traegtWartet(karte)) standSetzen(id, "fertig", t("menschErledigt", { id, spalte: karte.status }), { repoRoot: kette.repoRoot });
+    return false;
+  }
+  const gemeldet = menschenschrittGemeldet(karte);
+  if (gemeldet && !vorgefunden) return false;
+  const meldung = menschenschrittMeldung({ id, titel: karte.title, handgriff: handgriffAus(karte.body), haengen: amMenschenschritt(pakete, id) });
+  if (!gemeldet) standSetzen(id, "wartet", meldung.einzelheiten, { repoRoot: kette.repoRoot, po: meldung.po });
+  log(t("menschenschrittGemeldet", { id, neu: gemeldet ? t("menschNurEinheit") : t("menschMitStand") }));
+  if (ZUSTAND.LAUF?.einheiten.some((e) => e.id === id && e.ausgang === "menschenschritt")) return false;
+  Object.assign(einheitAnlegen(id, karte.title), { ausgang: "menschenschritt", text: meldung.text, grund: meldung.einzelheiten });
+  return true;
+}
+
 /**
  * Die Stufen einer Kette in Reihenfolge; die erste, die nicht fertig wird, ist der
  * Ausgang der Kette (mit ihrem Namen fuer den Halt-Kommentar). Unter Variante B kommt
@@ -3596,6 +3930,8 @@ async function stufenDerKette(kette) {
     },
   }));
   if (pakete.ausgang !== "fertig") return { ...pakete, stufe: "pakete" };
+  // Vor jeder weiteren Stufe, auch wenn die Kette vor der Umsetzung endet (E8).
+  menschenschritteMelden(kette, kette.stufen.pakete?.ids ?? pakete.ids ?? [], { vorgefunden: pakete.vorgefunden === true });
   if (uebergangGesperrt(kette, "paketeAbdeckung", pakete)) return anDerGrenze(kette, "abdeckung", "paketeAbdeckung");
   const abdeckung = await mitMeldung(() => stufeMitErgebnis(kette, "abdeckung", planId, {
     auftrag: { ...auftrag, planId },
@@ -3893,6 +4229,8 @@ async function ketteMitKarte(auftrag, nummer, args) {
     uebergaenge: KETTE_UEBERGAENGE,
     // Der Laufstand vor dem Vorab-Stand dieses Laufs (Issue #1090) — fuer die Ergebnispruefung.
     laufstandVorher: auftrag.laufstandVorher,
+    // Kommt nach dieser Kette noch eine, wartet sie nicht auf einen Menschenschritt (Plan #3331, E6).
+    letzte: auftrag.letzte !== false,
     // Der Hinweis fuer den Bericht des Laufs, wenn `szenarienAb` fehlt (Issue #1593, E14).
     stichtagFehlt: stichtagFehltHinweis(ZUSTAND.config),
   };
@@ -3938,6 +4276,8 @@ async function ketteMitKarte(auftrag, nummer, args) {
       ...auftragFelder(kette),
       variante: kette.variante,
       ...zielFelder(kette, ergebnis),
+      // Die Zahlen des Ausgangs `wartet` fuer Bericht und Teil fuer den PO (Plan #3331, E4).
+      ...(ergebnis.amMenschen ? { amMenschen: ergebnis.amMenschen } : {}),
       stufen: kette.stufen,
       ...(ueberholung.ueberholt.length > 0 ? { ueberholt: ueberholung.ueberholt } : {}),
       ...(ueberholung.ueberholtUnbestaetigt.length > 0 ? { ueberholtUnbestaetigt: ueberholung.ueberholtUnbestaetigt } : {}),
@@ -3961,9 +4301,22 @@ async function ketteMitKarte(auftrag, nummer, args) {
       worktreeEntfernen(kette.wt, kette.repoRoot);
     }
   }
-  const zusatz = ergebnis.grund ? ` — ${ergebnis.grund}` : "";
-  log(t("ketteEnde", { id: F, ausgang: ergebnis.ausgang, zusatz, kosten: kette.kosten.kostenSumme.toFixed(2) }));
+  ketteEndeMelden(F, ergebnis, kette);
   return { ausgang: ergebnis.ausgang, vorbereitung: ergebnis.vorbereitung === true, kette };
+}
+
+/**
+ * Die Protokollzeile am Ende einer Kette: Ausgang mit Grund, bei `wartet` mit „wartet auf dich: …“
+ * (Plan #3331, E4); die Zahlen gehen zugleich in die Schlusszeile des Laufs.
+ */
+function ketteEndeMelden(F, ergebnis, kette) {
+  let zusatz = ergebnis.grund ? ` — ${ergebnis.grund}` : "";
+  if (ergebnis.amMenschen) {
+    for (const id of ergebnis.amMenschen.ids) WARTET_AUF_DICH.ids.add(id);
+    for (const id of ergebnis.amMenschen.haengen) WARTET_AUF_DICH.haengen.add(id);
+    zusatz = ` — ${wartetAufDichText(ergebnis.amMenschen)}`;
+  }
+  log(t("ketteEnde", { id: F, ausgang: ergebnis.ausgang, zusatz, kosten: kette.kosten.kostenSumme.toFixed(2) }));
 }
 
 /**
@@ -4170,12 +4523,25 @@ async function kettenUndVorbereitung(auftraege, args) {
   let nummer = 0;
   for (const auftrag of auftraege) {
     nummer++;
-    const { ausgang, vorbereitung, kette } = await laufeEineKette(auftrag, nummer, args);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Ketten laufen einzeln, sonst raeumen sie sich die Worktrees weg
+    // Nur die letzte Kette des Laufs wartet auf einen Menschenschritt (Plan #3331, E6).
+    const { ausgang, vorbereitung, kette } = await laufeEineKette({ ...auftrag, letzte: nummer === auftraege.length }, nummer, args);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Ketten laufen einzeln, sonst raeumen sie sich die Worktrees weg
     zaehler[ausgang]++;
     if (vorbereitung) ausloesend.push({ kette, ausgang });
   }
   if (ausloesend.length > 0) await vorbereitungFuerKetten(ausloesend);
   return zaehler;
+}
+
+/**
+ * Der Zusatz der Schlusszeile: „wartet auf dich: …“ ueber alle wartenden Ketten (Plan #3331, E4),
+ * sonst die offenen Menschenschritte unter den nicht begonnenen Paketen (Issue #1281), sonst leer.
+ */
+function menschenschritteSchluss() {
+  if (WARTET_AUF_DICH.ids.size > 0) {
+    const amMenschen = { ids: [...WARTET_AUF_DICH.ids], haengen: [...WARTET_AUF_DICH.haengen].filter((id) => !WARTET_AUF_DICH.ids.has(id)) };
+    return t("wartetAufDichSchluss", { zeile: wartetAufDichText(amMenschen) });
+  }
+  return MENSCHENSCHRITTE_OFFEN.size > 0 ? t("menschenschritteOffen", { anzahl: MENSCHENSCHRITTE_OFFEN.size }) : "";
 }
 
 async function ketteFahren(args) {
@@ -4241,12 +4607,13 @@ async function ketteFahren(args) {
   }
 
   MENSCHENSCHRITTE_OFFEN.clear();
+  WARTET_AUF_DICH.ids.clear();
+  WARTET_AUF_DICH.haengen.clear();
   const zaehler = await kettenUndVorbereitung(auftraege, args);
-  const menschenschritte = MENSCHENSCHRITTE_OFFEN.size > 0 ? t("menschenschritteOffen", { anzahl: MENSCHENSCHRITTE_OFFEN.size }) : "";
   log(t("ketteBeendet", {
-    fertig: zaehler.fertig, unvollstaendig: zaehler.unvollstaendig, angehalten: zaehler.angehalten, abgebrochen: zaehler.abgebrochen,
+    fertig: zaehler.fertig, wartet: zaehler.wartet, unvollstaendig: zaehler.unvollstaendig, angehalten: zaehler.angehalten, abgebrochen: zaehler.abgebrochen,
     uebersprungen: uebersprungen.length + zaehler.uebersprungen, liegengeblieben: liegengeblieben.length,
-    nichtBegonnen: NICHT_BEGONNEN_GESAMT, menschenschritte,
+    nichtBegonnen: NICHT_BEGONNEN_GESAMT, menschenschritte: menschenschritteSchluss(),
   }));
   log(t("morgenRitual", { label: budget.varianteBLabel, pfad: ZUSTAND.LOG_FILE }));
   anbindung.laufAbschliessen("regulaer");

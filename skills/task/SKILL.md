@@ -7,10 +7,10 @@ user-invocable: true
 
 # Task
 
-Kapitel interaktiv: documents
-Kapitel unbeaufsichtigt: documents
+Kapitel interaktiv: documents, big-picture
+Kapitel unbeaufsichtigt: documents, big-picture
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, big-picture`.
 
 Bahn 3: oberhalb der Kleinigkeit, aber ohne Abwaegungsbedarf. Dieser Skill **ersetzt die Schritte 2 und 3** und traegt deshalb keine Prozessnummer: Ein `[Task]` ist genau ein Arbeitspaket ohne Fachkonzept, ohne Plan und ohne Zerlegung. Was danach kommt — GO, Implementierung, Review, Push — ist der normale Weg.
 
@@ -31,7 +31,7 @@ Jede andere Nummer lehnt der Skill mit einer Meldung ab und legt nichts an; die 
 
 ### 2. Bestand lesen
 
-Betroffene Dateien und vorhandene Muster lesen, wiederverwendbare Funktionen suchen.
+Betroffene Dateien und vorhandene Muster lesen, wiederverwendbare Funktionen suchen. **Gesamtbild.** Vor dem ersten Vorschlag ruft die Sitzung `node .claude/kit/board.mjs overview`, liest die vorhandenen Dokumente und verfährt nach Regel `R-big-picture`; der Block sind die Zeilen `Gesamtbild:` in `## Kontext` des Pakets.
 
 ### Entscheiden statt fragen
 

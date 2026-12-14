@@ -43,6 +43,10 @@
  *       die Begruendung steht als Zeile im Bericht. --no-move (Issue #1786) legt nur den
  *       Bericht ab und zieht nicht; Laufzeile und Commit-Suche beziehen sich dann auf den
  *       Commit in KIT_PACKAGE_BASE (Start der Paket-Arbeitskopie), ohne ihn bricht es ab.
+ *       Eine Zeile, die nur aus [[checks]] besteht, ersetzt das Kit durch den Block
+ *       'Fuer den Abschlussbericht:' aus .claude/berichte/<id>.checks.md, den
+ *       'checks.mjs run --finish <id>' schreibt, und raeumt die Datei mit den Stuecken
+ *       (Issue #3401); fehlt sie, bricht es ab und nennt den Aufruf. Ohne die Zeile wie bisher.
  *       Mit Commit traegt der Schwanz des Berichts die Zeilen Commit:, Prüflauf: und
  *       Umgesetzt von: (Issue #1835); --author-model nennt das Modell, Vorgabe
  *       KIT_AGENT_MODEL, fehlt beides, steht "nicht erfasst".
@@ -51,7 +55,12 @@
  *       (Issue #1083). Labelnamen aus night.stand.labels.
  *   node board.mjs issue brief <id> [--column ready|in_progress] [--json]
  *       Aufgabe, Voraussetzungen und das Urteil "darf beginnen" in einem Zug, rein
- *       lesend (Issue #1023). Ausgabe Markdown, mit --json als JSON.
+ *       lesend (Issue #1023). Ausgabe Markdown, mit --json als JSON. Ohne --column
+ *       erwartet es mit KIT_FINDING_FIX=1 die Karte in In progress (Issue #3281).
+ *   node board.mjs issue pinned-coverage <plan> [--fix]
+ *       Gleicht die Stellen unter '### Festgeschriebenes Verhalten' des Plans mit den Zeilen
+ *       'Festgeschrieben:' seiner Pakete ab (Issue #2985, Plan #2669 A5, E3); --fix vergibt
+ *       die fehlenden. Ausgabe JSON.
  *   node board.mjs issue origin <plan>
  *       Ist der Plan durch, und welche Ursprungsdokumente wandern nach In review
  *       (Issue #1285)? Rein lesend, Ausgabe JSON.
@@ -90,7 +99,11 @@
  *       --ci <sha> liest die Funde statt aus der Zusammenfassung aus dem Protokoll der
  *       roten Jobs des Build-Diensts zu diesem Commit (Issue #2094, A5); ein roter Job
  *       ohne Pruefzeile wird ein Handgriff. --summary und --ci zusammen: Exit 1.
- *       Ausgabe: { angelegt, kommentiert, zurueck, handgriffe }.
+ *       Ein Eintrag, der erst bei der Wiederholung gruen wurde (Feld 'gewackelt', Issue
+ *       #3138), wird je Kommando und roter Testdatei des Erstlaufs eine Karte 'Wackler:'
+ *       im Backlog ohne kit:repair; eine offene Karte derselben Ursache bekommt einen
+ *       Kommentar.
+ *       Ausgabe: { angelegt, kommentiert, zurueck, handgriffe[, wackler] }.
  *   node board.mjs code repo-name
  *   node board.mjs code pr --from <branch> --to <branch>
  *   node board.mjs code merge-pr --number <n> --head <sha>
@@ -126,6 +139,11 @@
   node board.mjs code contract-repo <name>
  *       Gebauter Stand des Partnerrepos aus vertragsRepos (Issue #1615, Plan #1611 E7),
  *       flach geklont nach <tmpdir>/kit-contract-repos/<name>-<commit12>.
+ *   node board.mjs code pinned-behavior [--files <pfad>] [--key <einstellung>] [--message <schluessel>]
+ *                                       [--anchor <seite#anker>]
+ *       Sucht die Tests, Texte und Verweise, die ein Verhalten festschreiben (Issue #2984, Plan
+ *       #2669 A3, Regel R-pinned-behavior); jede Option darf mehrfach stehen. Ausgabe:
+ *       { ok, stellen, gesucht, hinweise, zeilen }.
  *   node board.mjs code backup [--commit <sha>] [--json]
  *       Sichert den Kopf des lokalen mainBranch (nie HEAD), mit --commit genau diesen Stand, auf
  *       den eigenen Sicherungszweig sicherung/<rechner> (Issue #2468, Plan #2461 E1). Exit 0
@@ -145,7 +163,7 @@
       Ob die juengste Pruefrunde liegengeblieben ist (Issue #2666, Regel R-review-resume): JSON
       { zustand einarbeiten|nachschreiben|neu|null, runde, stufe, grund }.
   node board.mjs issue-review roles --stage <requirement|plan|issue> --author <model>
-  node board.mjs issue-review review-brief --role <rolle> --file <ziel> (--id <N> | --material-file <pfad> [--source-ref <commit>]) [--cards-from <commit> [--cards-only <N,M>]]
+  node board.mjs issue-review review-brief --role <rolle> --file <ziel> (--id <N> | --material-file <pfad> [--source-ref <commit>]) [--cards-from <commit> [--cards-only <N,M>] [--check-verdict <gruen|rot> --check-commit <commit> [--check-run <adresse>]]] [--open-cards <plan>[,<plan>…]]
       Montiert den Pruefauftrag eines Pruefers aus kit/rollen/<rolle>.md (Issue #1380).
       --source-ref: Blob-Quellen aus dem Baum dieses Commits statt aus dem Arbeitsbaum;
       unbekannter Commit: Fehler commit-unbekannt, keine Datei (Issue #2181).
@@ -155,6 +173,12 @@
       ohne --cards-from weist die Rolle mit platzhalter-offen ab (Issue #2584).
       --cards-only: nur diese Karten pruefen (das Buendel des Code-Reviews), je Karte
       alle ihre Commits ab --cards-from; leer: keine Karte (Issue #2720).
+      --check-verdict, --check-commit, --check-run: das Urteil der Pruefung fuer den gelesenen
+      Stand, sein Commit und die Adresse des Laufs im Build-Dienst; jeder Auftrag der Rolle
+      auftragstreue nennt es in einer festen Zeile, ohne sie 'kein Urteil' (Issue #3186).
+      --open-cards: fuer code-review und auftragstreue der Block OFFENE KARTEN mit den Karten
+      dieser Plaene in Backlog, Ready, In progress, je Titel und Aufgabe; nur dann nimmt die
+      Auswertung 'Baut: #N' an (Issue #2992).
       --role mehrfach: je Rolle ein Teil hinter '--- ROLLE <name> ---' (Issue #1869).
       Nicht zu verwechseln mit 'issue brief <id>', dem Umsetzungsauftrag einer Karte.
   node board.mjs issue-review start --reviewer <name> | --code-review --brief <datei> --output <datei> [--timeout-min <n>]
@@ -166,7 +190,7 @@
       Wertet die Antwort der Sicherheitspruefung aus (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG ohne Angreifer, Grenze oder Folge wird HINWEIS. --cards legt je Befund
       KRITISCH/WICHTIG eine [Task]-Karte im Backlog an oder kommentiert die offene mit demselben Titel.
-  node board.mjs issue-review review-result --file <antwort> [--base <anker> --cards] [--reviewer <modell>] [--brief <auftrag>]
+  node board.mjs issue-review review-result --file <antwort> [--base <anker> --cards] [--reviewer <modell>] [--brief <auftrag>] [--open-cards <plan>[,<plan>…]]
       Wertet die Antwort der Rolle code-review aus, das nachgeholte Review nach einem Hotfix (Issue #2055):
       JSON { ergebnis ok|kritisch|ausfall, befunde }; ein Fund KRITISCH haelt an. Je Befund datei aus
       der Zeile Fundstelle (ohne sie ?) und kennung '<Art> in <Datei>' (Issue #2538). --cards legt je
@@ -175,12 +199,14 @@
       Die Zeile 'Bekannt: #N' gilt nur, wenn der Auftrag --brief #N als Fundkarte nennt: Dann bekommt
       #N einen Kommentar, oder der Fund ist abgewiesen, wenn #N in Done einen Kommentar 'Abgewiesen:'
       traegt; je Befund stehen bekannt und abgewiesen (Issue #2842). --reviewer nennt das Autor-Modell der Karten.
-  node board.mjs issue-review fidelity-result --file <antwort> [--expect-cards <N,M>] [--cards --base <anker>] [--reviewer <modell>] [--brief <auftrag>]
+      'Baut: #N' gilt nur mit --open-cards, den Plaenen getrennt vom Auftrag, wenn --brief #N unter OFFENE KARTEN
+      nennt und #N am Board in Backlog, Ready oder In progress mit 'Plan: Issue #M' eines dieser Plaene steht (Issue #3013).
+  node board.mjs issue-review fidelity-result --file <antwort> [--expect-cards <N,M>] [--cards --base <anker>] [--reviewer <modell>] [--brief <auftrag>] [--open-cards <plan>[,<plan>…]]
       Wertet den Teil auftragstreue einer Antwort aus (Issue #2585): JSON { ergebnis ok|kritisch|ausfall,
       befunde } mit karte, abweichung, anforderung, datei, kennung; die Stufe folgt der Abweichung
       (fehlt KRITISCH, unbelegt und ungefragt WICHTIG). --cards legt je Fund KRITISCH oder WICHTIG
       eine [Task]-Karte mit kit:review-finding an (Issue #2841), bucht 'Bekannt: #N' mit --brief
-      wie review-result (Issue #2842); ein Fund unbelegt wird Kommentar an der offenen Karte 'Code-Review: test in <Datei>',
+      und 'Baut: #N' mit --open-cards wie review-result (Issue #2842, #3013); ein Fund unbelegt wird Kommentar an der offenen Karte 'Code-Review: test in <Datei>',
       die seine Karte als Verursacher nennt. review-result laesst den Teil auftragstreue ausser Betracht.
       --expect-cards nennt die Karten des Auftrags: Hat eine davon weder Fund noch die Zeile
       'Karte #N: keine Abweichung', ist das Ergebnis ausfall (Issue #2759).
@@ -237,6 +263,9 @@
   node board.mjs publish-run install|uninstall   der Eintrag des Veroeffentlichungslaufs im Zeitplan (Issue #2711, Plan
       #2642 E9, E10): alle 10 Minuten publish-run.sh, im Kit-Repo node .claude/kit/night.mjs --publish-run --resume,
       mit absolutem node und dem PATH dieses Aufrufs; uninstall entfernt ihn. JSON. Tor wie pacer.
+  node board.mjs publish-order status   die Lage des offenen Veroeffentlichungsauftrags (Issue #3315, Plan #3293 E3,
+      E5): JSON { offen, runId, bestaetigungNoetig, stand (wartet | gestartet | verfallen | keiner), grund, expiresAt,
+      eintrag, approversUrl } aus Auftragszweig, Merkdatei und Eintrag an der Tafel. Nur lesend. Tor wie pacer.
   node board.mjs app projects [--root <pfad>] [--settings <pfad>]   JSON: die Projekte fuer die Projektauswahl der
       Desktop-App, mit --root die Suche der Einstellungs-Oberflaeche, sonst die Projektliste des Rechners (Issue #1898,
       Plan #1895 E3). --settings nennt die settings.mjs fuer die Suche, wenn neben dem Kit keine liegt (Issue #1994).
@@ -265,7 +294,7 @@
   node board.mjs app brand   JSON: die Marke der App aus app.brand — name, logo (data-URL, hoechstens 512 KB, sonst
       null mit Hinweis), akzent, akzentDunkel —, veroeffentlichen { team, betrieb } aus app.publish, leitstand aus
       app.controlCenterUrl und hinweise (Issue #1941, Plan #1939 E3).
-  node board.mjs app card-check-state [--fetch]   JSON: der Pruefstand aus worktree.mjs card-check-state (Issue #2315).
+  node board.mjs app card-check-state [--fetch]   JSON: der Pruefstand aus worktree.mjs card-check-state (Issue #2315), dazu feste Felder unter angaben (Issue #3069).
   node board.mjs app decide <id> --question <n> --choice <n> | --text-file <pfad> [--kind requirement]   JSON: schreibt die
       Entscheidung eines Menschen an die Karte des Halts; ohne Aufsicht gesperrt (Issue #2340).
   node board.mjs app continue <id> [--clear-halt] [--set-chain]   JSON: „Durchlauf fortsetzen“ der App, hebt den Halt auf
@@ -289,7 +318,7 @@ import { spawnSync } from "node:child_process";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.4.0";
+const KIT_VERSION = "6.5.0";
 
 // Die Hilfe gibt es je Kommando genau einmal, englisch, in jedem Projekt (Issue #1557, Plan
 // #1548 E7). Sie antwortet, bevor ein Teil geladen ist (Plan #1199, E2).
@@ -338,6 +367,10 @@ Usage:
       --part <n> only writes piece n to .claude/berichte/<id>.<n>.md (no board); the
       call without --text joins the pieces in numeric order, completes and only then
       clears them. If it fails, the retry is the same call.
+      A line consisting only of [[checks]] is replaced by the block 'Fuer den
+      Abschlussbericht:' from .claude/berichte/<id>.checks.md, written by
+      'checks.mjs run --finish <id>'; the file is cleared with the pieces (Issue #3401).
+      If it is missing, the call aborts and names that command. Without the line as before.
       It only moves the card if a commit since the move to in_progress names
       "Issue #<N>" (Issue #1584); [Human] cards are exempt. --without-commit '<reason>'
       reports without a commit, the reason stands as a line in the report.
@@ -369,7 +402,8 @@ Usage:
       acceptance criteria of the 'Requirement:'), siblings of the plan with column
       (Issue #1024) and prerequisites from '## Dependencies' (met from In review on).
       What cannot be determined is listed under gaps. Read-only. --column in_progress
-      expects the card in In progress instead of Ready.
+      expects the card in In progress instead of Ready; without --column so does
+      KIT_FINDING_FIX=1, set by the runner for a review finding card (Issue #3281).
       Output: Markdown with seven '##' parts -- the only exception to JSON on stdout;
       --json returns the same parts as fields. Exit 0 also on 'may not start', exit 1
       only if the package is not readable.
@@ -428,7 +462,10 @@ Usage:
       but a manual step. --ci <sha> reads the findings from the log of the red jobs of
       the build service for this commit instead of a summary (Issue #2094, A5); a red job
       without a check line becomes a manual step. --summary and --ci together: exit 1.
-      Output: { angelegt, kommentiert, zurueck, handgriffe }.
+      An entry that only turned green when repeated (field 'gewackelt', Issue #3138)
+      becomes a 'Flaky:' card per command and red test file of the first run, in
+      Backlog without kit:repair; an open card of the same cause gets a comment.
+      Output: { angelegt, kommentiert, zurueck, handgriffe[, wackler] }.
   node board.mjs issue hold <id> --reason "<reason>"
   node board.mjs issue hold <id> --lift
       Wait of a requirement for an external event (Issue #1662, Plan #1624 E2 to E4):
@@ -475,7 +512,7 @@ Usage:
   node board.mjs issue check-form <id> [--art requirement|plan|idea|human|task]
   node board.mjs issue check-form --body-file <path> --title "<titel>" [--art ...]
       Form check against the machine gates of the stage (Issue #628): requirement
-      F1 F2 F6 F7 F9 F11 F12, plan P1 P2 P3 P6 P12, work package I1 to I10. The stage comes
+      F1 F2 F6 F7 F9 F11 F12, plan P1 P2 P3 P6 P12 P14 P15, work package I1 to I10. The stage comes
       from the title prefix, with --art from the kind as with 'issue create'
       (Issue #1427); --art next to a title with a prefix rejects the call. I7 to I9
       (Issue #1044): '## Task' names a file as a backtick path, no named file is
@@ -487,6 +524,10 @@ Usage:
       criteria and the non-goals and holds at least one complete scenario. It applies
       to --body-file always, to <id> only from 'scenariosFrom' on; without that field
       a hint { art: "szenarien-stichtag", meldung } instead.
+      P15 (Issue #2985, rule R-pinned-behavior): under '## Affected areas' before
+      '### History' the subsection '### Pinned behavior' carries one of its three forms.
+      It applies to --body-file always, to <id> only for plans created on 2026-12-03 or
+      later; a card without a creation date counts as existing stock.
       For [Plan] additionally 'hinweise' ([{ baustein, test, meldung }], Issue #1031):
       own tests of listed building blocks that the plan does not name, by the
       locations from 'testAblagen' against 'git ls-files'; they affect neither ok nor
@@ -496,6 +537,16 @@ Usage:
       ('Issue #N' at the start of the line), 'dokument' per #N to a [Plan], [Requirement]
       or [Idea] card. The runner reads both as a dependency; they too affect neither
       ok nor the exit code. A card that cannot be looked up stays silent.
+  node board.mjs issue pinned-coverage <plan> [--fix]
+      Matches the location lines under '### Pinned behavior' of the plan with the lines
+      'Pinned:' in '## Context' of its packages (Issue #2985, Plan #2669 A5, E3) and names
+      every location without a package. Packages are the cards with 'Plan: Issue #<plan>',
+      without documents and [Human]. --fix writes the missing ones: 'change' to the first
+      package whose '## Task' names the path or the reference literally, 'runs along' to
+      every further one; a test without a match as 'runs along' to every package, a text
+      or reference without a match to none (ohneTreffer). Output { ok, plan, pakete, form,
+      stellen, ohnePaket, ohneTreffer, vorschlag | geschrieben, vergeben }; exit 0 also
+      with locations without a package, exit 1 if the card is not a plan.
   node board.mjs issue check-protected <id> [--path <path>]
       Protected files of a package (Issue #1045, Plan #987): hits from task and
       acceptance criteria against the locks of the project root; --path (also
@@ -557,6 +608,14 @@ Usage:
       of the same name are removed. Output: { ok: true, name, url, branch, commit,
       date, path }, on failure { ok: false, name, reason }, exit 0 in both cases.
       An unknown name aborts with the known names.
+  node board.mjs code pinned-behavior [--files <path>] [--key <setting>] [--message <key>] [--anchor <page#anchor>]
+      Searches the existing tests, texts and references that pin a behaviour (Issue #2984,
+      rule R-pinned-behavior); each option may repeat, at least one is required.
+      --files: tests that load or name the file (verflechtung). --key: a setting by its German
+      and English name in tests, docs/ and templates/. --message: a message of kit/texte/ by
+      its key and its wording in both languages, in tests. --anchor: <page>#<anchor> in docs/,
+      kit/ and tests. Output: { ok, stellen: [{ pfad, art, bezug: { art, wert }, zeilen }],
+      gesucht, hinweise, zeilen }; zeilen holds the lines for ### Pinned behavior.
   node board.mjs code backup [--commit <sha>] [--json]
       Backs up the head of the local mainBranch, never HEAD, to this computer's own backup
       branch sicherung/<computer> (backup/<computer> in an English project), without any
@@ -596,7 +655,7 @@ Usage:
       'rollenDateien' names pfad and rolleVorhanden per role.
       Cast and roles of the stage from reviewStufen; the author drops out.
       With --stage plan, KIT_PLAN_REVIEWER (1 or 2) sets the reviewer count ahead of reviewStufen.
-  node board.mjs issue-review review-brief --role <role> --file <target> (--id <N> | --material-file <path> [--source-ref <commit>]) [--cards-from <commit> [--cards-only <N,M>]]
+  node board.mjs issue-review review-brief --role <role> --file <target> (--id <N> | --material-file <path> [--source-ref <commit>]) [--cards-from <commit> [--cards-only <N,M>] [--check-verdict <gruen|rot> --check-commit <commit> [--check-run <address>]]] [--open-cards <plan>[,<plan>…]]
       Review brief for a reviewer, not the implementation brief of 'issue brief <id>'.
       Puts kit/rollen/<role>.md with the list of kinds and the document (--id: from
       the board, with 'Requirement:' and 'Template:') or material (--material-file;
@@ -613,13 +672,19 @@ Usage:
       platzhalter-offen (Issue #2584).
       --cards-only: check only these cards (the bundle of the code review), each with
       all its commits from --cards-from; empty: no card (Issue #2720).
+      --check-verdict, --check-commit, --check-run: the verdict of the check for the state
+      read, its commit and the address of the run in the build service; each brief of the
+      role auftragstreue names it in a fixed line, without them 'no verdict' (Issue #3186).
+      --open-cards: for code-review and auftragstreue the block OFFENE KARTEN with the cards
+      of these plans in Backlog, Ready, In progress, each with title and task; only then does
+      the evaluation accept 'Baut: #N' (Issue #2992).
   node board.mjs issue-review start --reviewer <name> | --code-review --brief <file> --output <file> [--timeout-min <n>]
       --timeout-min: stops it after n minutes, answer fehler zeitgrenze without output file (Issue #1991).
   node board.mjs issue-review security-result --file <answer> --base <anchor> [--cards]
       Evaluates the answer of the security check (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG without attacker, boundary or consequence becomes HINWEIS. --cards creates
       one [Task] card in the backlog per KRITISCH/WICHTIG finding or comments on the open one with that title.
-  node board.mjs issue-review review-result --file <answer> [--base <anchor> --cards] [--reviewer <model>] [--brief <brief>]
+  node board.mjs issue-review review-result --file <answer> [--base <anchor> --cards] [--reviewer <model>] [--brief <brief>] [--open-cards <plan>[,<plan>…]]
       Evaluates the answer of the code-review role, the review made up after a hotfix (Issue #2055):
       JSON { ergebnis ok|kritisch|ausfall, befunde }; a KRITISCH finding stops. Each finding carries datei
       from the Fundstelle line (without it ?) and kennung '<Art> in <file>' (Issue #2538). --cards creates
@@ -628,12 +693,14 @@ Usage:
       The line 'Bekannt: #N' only counts when the brief --brief names #N as a finding card: then #N
       gets a comment, or the finding is abgewiesen when #N in Done carries a comment 'Rejected:';
       each finding carries bekannt and abgewiesen (Issue #2842). --reviewer names the author model of the cards.
-  node board.mjs issue-review fidelity-result --file <answer> [--expect-cards <N,M>] [--cards --base <anchor>] [--reviewer <model>] [--brief <brief>]
+      'Baut: #N' only counts with --open-cards, the plans apart from the brief, when --brief names #N under OFFENE KARTEN
+      and #N stands on the board in Backlog, Ready or In progress with 'Plan: Issue #M' of one of these plans (Issue #3013).
+  node board.mjs issue-review fidelity-result --file <answer> [--expect-cards <N,M>] [--cards --base <anchor>] [--reviewer <model>] [--brief <brief>] [--open-cards <plan>[,<plan>…]]
       Evaluates the auftragstreue part of an answer (Issue #2585): JSON { ergebnis ok|kritisch|ausfall,
       befunde } with karte, abweichung, anforderung, datei, kennung; the severity follows the deviation
       (fehlt KRITISCH, unbelegt and ungefragt WICHTIG). --cards creates one [Task] card with
       kit:review-finding per KRITISCH or WICHTIG finding (Issue #2841), books 'Bekannt: #N' with --brief
-      like review-result (Issue #2842); an unbelegt finding becomes a comment on the open card 'Code-Review: test in <file>'
+      and 'Baut: #N' with --open-cards like review-result (Issue #2842, #3013); an unbelegt finding becomes a comment on the open card 'Code-Review: test in <file>'
       that names its card as causer. review-result leaves the auftragstreue part out of account.
       --expect-cards names the cards of the brief: if one of them has neither a finding nor the line
       'Karte #N: keine Abweichung', the result is ausfall (Issue #2759).
@@ -700,6 +767,20 @@ Usage:
       holds the values behind the lines about commit, push and release from the table
       MELDUNG_WERTE (Issue #1833). 'begriffe' lists the developer terms a message for the PO
       must not use, in the project language (Issue #2292). Read-only.
+
+  node board.mjs overview
+      The big picture of the project for planning (Issue #3001, Plan #2999 E1, E3, E10): whether
+      the project brief CLAUDE-project.md and the architecture document CLAUDE-architecture.md
+      lie in the project directory. Output: { grobspezifikation, architektur, zeile }, per
+      document { datei, vorhanden, abschnitte: { erkannt, fehlend, reihenfolge } | null,
+      woerter | null }, the brief also 'ueberGrenze' (true above 800 words, counted like wc -w).
+      Only a regular file is read, never a link, and at most 1 MiB (Issue #3019): anything else
+      counts as not present and carries 'abgewiesen' (link, keine-datei or nicht-lesbar); a
+      longer document carries 'gekuerzt' and counts as above the limit.
+      Headings are recognised in German and English. 'zeile' is the one hint line for the
+      planning in the project language: both missing, one line naming both with /grill and
+      /architecture; one missing, the line for that one; none missing, empty. Read-only, no
+      network, no board; always exit 0.
 
   node board.mjs notice add --file <json> [--run <id>]
   node board.mjs notice flush [--run <id>]
@@ -784,6 +865,12 @@ Usage:
       publish-run.sh, in the kit repo node .claude/kit/night.mjs --publish-run --resume, with
       absolute node and the PATH of this call; uninstall removes it. JSON. Gate like pacer.
 
+  node board.mjs publish-order status
+      The state of the open publish request (Issue #3315, Plan #3293 E3, E5): JSON { offen, runId,
+      bestaetigungNoetig, stand (wartet | gestartet | verfallen | keiner), grund, expiresAt, eintrag,
+      approversUrl } from the request branch, the memo file and the entry on the board. Read only.
+      Gate like pacer.
+
   node board.mjs app projects [--root <path>] [--settings <path>]
       JSON for the project picker of the desktop app: with --root the folder and its direct
       subfolders that carry a config, as in the settings UI; without it this computer's project
@@ -833,7 +920,9 @@ Usage:
 
   node board.mjs app card-check-state [--fetch]
       JSON from worktree.mjs card-check-state, the state of the card check for the app
-      (Issue #2315); --fetch fetches origin first.
+      (Issue #2315); --fetch fetches origin first. Fixed fields under angaben: checks that run
+      again with reason, kept checks with their run, expected duration, setup errors, repeat
+      (Issue #3069).
 
   node board.mjs app decide <id> --question <n> --choice <n> | --text-file <path> [--kind requirement]
       Writes a human's decision on one open question to the card of the halt, as the comment
@@ -928,11 +1017,13 @@ const { KONTEXT_DEFAULTS, loadKontextConfig, kontextRepoName, heute, issueCreate
   issueGet, issueList, issueEpics, issueActivity, issueMove, issueLabel,
   issueComment, issueMelden, issueStand, issueAuftrag, issueUrsprung, issueUpdate, checkFormWege,
   titelMitArt } = await import("./board/dokumente.mjs");
+// Die Pakete eines Plans fuer `issue pinned-coverage` (Issue #2985); exportiert waren sie nie.
+const { auftragAlleKarten, herkunftNummern } = await import("./board/dokumente.mjs");
 export const { GESCHUETZTE_PFADE, KOPIE_PFADE, geschuetztePfade, schreibSperrenPfade, trifftGeschuetzt, pfadTokens, tokenFormen,
   geschuetzteTreffer, GESCHUETZT_ANKER, GESCHUETZT_LABEL, GESCHUETZT_LABEL_GESETZT, GESCHUETZT_LABEL_NICHT_GESETZT,
   GESCHUETZT_ABGEWIESEN, abgewieseneTreffer, geschuetztKommentar, geschuetztFreigabe } = await import("./board/geschuetzt.mjs");
 // Erkennt ein Label unter jedem seiner Namen (Issue #1424); exportiert war es nie.
-const { traegtLabel } = await import("./board/geschuetzt.mjs");
+const { traegtLabel, p15Pflicht } = await import("./board/geschuetzt.mjs");
 export const { TEST_ABLAGEN_VORGABE, testAblagen, ablageAlsAusdruck, nennungsVerzeichnis, genannteDateien,
   pruefeTestNennung, pruefeForm } = await import("./board/testhinweise.mjs");
 // Den Bestand fuer `issue check-form` braucht nur der Einstieg; exportiert war er nie.
@@ -974,7 +1065,7 @@ const { BEGRIFFE } = await import("./texte/entwicklerbegriffe.mjs");
 /** Ein Text des Einstiegs in der Projektsprache (Issue #1477, E13). */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
 /** Die Achsen von board.mjs, englisch wie jeder Name, den das Kommando annimmt (Issue #1557). */
-const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "notice", "doctor", "update", "release", "pro", "edition", "app", "config", "pacer", "publish-run"];
+const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "overview", "notice", "doctor", "update", "release", "pro", "edition", "app", "config", "pacer", "publish-run", "publish-order"];
 /**
  * Bricht mit einer Meldung ab wie `fail` aus den Grundlagen, das Praefix in der Projektsprache.
  * `fail` selbst stellen die Grundlagen um (Issue #1483).
@@ -1049,7 +1140,7 @@ function checkFormAusDatei(datei, titel) {
 async function checkFormVomBoard(tracker, id) {
   try {
     const issue = await tracker.getIssue(String(id));
-    return { body: issue.body || "", title: issue.title || "" };
+    return { body: issue.body || "", title: issue.title || "", created: issue.created };
   } catch (e) {
     if (e instanceof BoardError && /HTTP 404|nicht gefunden|not found/i.test(e.message)) return checkFormAbweisen(e.message);
     throw e;
@@ -1074,19 +1165,66 @@ async function issueCheckForm(tracker, config, args) {
   // F12: eine Datei ist ein neuer Fachplan, eine Karte erst ab dem Stichtag (Issue #1590, A4, A6).
   // Die Pflicht hat drei Werte; an pruefeForm gehen zwei Booleans (Issue #1606).
   const pflicht = hatDatei ? true : szenarienPflicht(id, config);
+  // P15: eine Datei immer, eine Karte ab dem Stichtag ihres Anlagedatums (Issue #2985, Plan #2669 A4).
+  const festgeschrieben = p15Pflicht({ datei: hatDatei, angelegt: eingabe.created });
   const ergebnis = pruefeForm(body, title, config, dateien, configWurzel(),
-    { szenarien: pflicht === true, stichtagHinweis: pflicht === "ohne-stichtag", umfang: umfangPflicht(hatDatei, title) });
+    { szenarien: pflicht === true, stichtagHinweis: pflicht === "ohne-stichtag", umfang: umfangPflicht(hatDatei, title), festgeschrieben });
   // E9 (Issue #1662): das Warten als Feld neben ok, ohne Verstoss und ohne Einfluss auf den Exit.
   if (ergebnis.stufe === "fachlich") {
     const wartet = ereignisGrund(body);
     if (wartet !== null) ergebnis.wartet = wartet;
   }
   if (ergebnis.stufe === "issue") {
-    const hinweise = await abhaengigkeitsHinweise(body, tracker);
+    // Angehaengt, nicht ersetzt: pruefeForm kann schon Hinweise tragen (Issue #3004).
+    const hinweise = [...(ergebnis.hinweise ?? []), ...await abhaengigkeitsHinweise(body, tracker)];
     if (hinweise.length > 0) ergebnis.hinweise = hinweise;
   }
   out(ergebnis);
   if (!ergebnis.ok) process.exit(1);
+}
+
+/**
+ * `issue pinned-coverage <plan> [--fix]` (Issue #2985, Plan #2669 A5, E1, E3): gleicht die
+ * Stellenzeilen unter `### Festgeschriebenes Verhalten` des Plans mit den Zeilen
+ * `Festgeschrieben:` im Kontext seiner Pakete ab und nennt jede Stelle ohne Paket. Pakete sind
+ * die Karten mit der Zeile `Plan: Issue #<plan>`, ohne Dokumente und ohne `[Human]`. Mit `--fix`
+ * schreibt es die fehlenden Stellen nach A5 und E3 an die Pakete; eine Text- oder Verweis-Stelle,
+ * die keine Aufgabe nennt, bleibt ohne Paket und steht unter `ohneTreffer`. Exit 0 auch mit
+ * Stellen ohne Paket — `ok` sagt, ob jede vergeben ist; Exit 1 nur, wenn die Karte kein Plan ist.
+ */
+async function issueFestgeschriebenAbgleich(tracker, args) {
+  const planId = args._[0];
+  if (planId === undefined) abbruch(t("pinnedCoverageOhnePlan"));
+  const { festgeschriebenAbgleich, festgeschriebenEinfuegen, festgeschriebenZeile } = await import("./board/festgeschrieben.mjs");
+  const plan = await tracker.getIssue(String(planId));
+  if (erkennePraefix(plan.title) !== "plan") abbruch(t("pinnedCoverageKeinPlan", { id: planId }));
+  const nummer = String(Number(planId));
+  const pakete = (await auftragAlleKarten(tracker, new Map()))
+    .filter((k) => k.id !== nummer && herkunftNummern(k.body, "Plan").includes(nummer))
+    .filter((k) => !["plan", "fachlich", "idee", "mensch"].includes(erkennePraefix(k.titel)))
+    .sort((a, b) => Number(a.id) - Number(b.id));
+  let abgleich = festgeschriebenAbgleich(plan.body ?? "", pakete);
+  const geschrieben = [];
+  if (args.fix === true && abgleich.vergabe.length > 0) {
+    for (const paket of pakete) {
+      const zeilen = abgleich.vergabe.filter((v) => v.id === paket.id).map((v) => festgeschriebenZeile(v));
+      const neu = festgeschriebenEinfuegen(paket.body, zeilen);
+      if (neu === null) continue;
+      await tracker.updateIssue(paket.id, { body: neu });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: je Paket ein Schreibzugriff, der Reihe nach
+      paket.body = neu;
+      geschrieben.push(paket.id);
+    }
+    const vergeben = abgleich.vergabe;
+    abgleich = { ...festgeschriebenAbgleich(plan.body ?? "", pakete), vergeben };
+  }
+  const { vergabe, ...rest } = abgleich;
+  out({
+    ok: rest.ohnePaket.length === 0,
+    plan: nummer,
+    pakete: pakete.map((p) => p.id),
+    ...rest,
+    ...(args.fix === true ? { geschrieben, vergeben: abgleich.vergeben ?? [] } : { vorschlag: vergabe }),
+  });
 }
 
 /**
@@ -1319,6 +1457,7 @@ async function dispatchIssue(command, args) {
     case "triage":  return issueTriage(tracker, args);
     case "label":   return issueLabel(tracker, config, args, HELP);
     case "check-form": return issueCheckForm(tracker, config, args);
+    case "pinned-coverage": return issueFestgeschriebenAbgleich(tracker, args);
     case "check-protected": return issueCheckGeschuetzt(tracker, args);
     case "hold":    return out(await issueHold(tracker, config, args));
     case "stop-question": return issueStopQuestion(tracker, args);
@@ -1587,7 +1726,28 @@ async function codeSicherung(host, config, args) {
   if (!ergebnis.ok) process.exit(1);
 }
 
+/**
+ * `code pinned-behavior` (Issue #2984, Plan #2669 A3): die Stellen, die ein Verhalten
+ * festschreiben. Braucht weder Config noch Code-Host. Exit 1 ohne Angabe oder bei einem Anker
+ * ohne Seite. Der Teil laedt erst hier.
+ */
+async function codeFestgeschrieben(args) {
+  const { angabenPruefen, festgeschriebeneStellen, stellenZeilen } = await import("./board/festgeschrieben.mjs");
+  const angaben = {
+    dateien: args.werte.files ?? [],
+    schluessel: args.werte.key ?? [],
+    meldungen: args.werte.message ?? [],
+    anker: args.werte.anchor ?? [],
+  };
+  const abweisung = angabenPruefen(angaben);
+  if (abweisung !== null) return abbruch(abweisung);
+  const ergebnis = await festgeschriebeneStellen(angaben);
+  out({ ok: true, ...ergebnis, zeilen: stellenZeilen(ergebnis) });
+}
+
 async function dispatchCode(command, args) {
+  // Braucht weder Config noch Code-Host: gesucht wird im Arbeitsstand.
+  if (command === "pinned-behavior") return codeFestgeschrieben(args);
   const config = loadConfig();
   // Braucht keinen Code-Host: Der Abruf geht ueber git an die URL aus der Config.
   if (command === "contract-repo") return codeVertragsRepo(config, args);
@@ -1833,6 +1993,20 @@ async function laufZeitplan(command) {
 }
 
 /**
+ * Die Achse `publish-order` (Issue #3315, Plan #3293 E12): `publish-order status`, die Lage des offenen
+ * Veroeffentlichungsauftrags fuer Skill und App, nur lesend. Pro-Teil `publish-order`; in Community das
+ * Tor wie bei `pacer` mit dessen Pro-Meldung und Exit 3.
+ */
+async function auftragStatus(command) {
+  const { proLaden, proMeldungText } = await import("./board/pro.mjs");
+  const teil = await proLaden("publish-order");
+  if (teil === null) return proMeldungAusgeben("pacer", proMeldungText);
+  const { exit, ergebnis } = await teil.publishOrderBefehl(command, { repoRoot: configWurzel(), config: loadConfig() });
+  if (exit !== 0) abbruch(ergebnis.fehler);
+  out(ergebnis);
+}
+
+/**
  * Antwortet fuer die Achsen vor Proxy-Neustart und Config-Zwang; `true`, wenn eine geantwortet hat.
  *
  * `pro run` reicht seine Argumente roh an die Auswertung weiter, die selbst entscheidet, was
@@ -1959,13 +2133,15 @@ async function main() {
     await dispatchHook(command, HELP);
   } else if (axis === "scenarios") {
     await dispatchSzenarien(command);
+  } else if (axis === "publish-order") {
+    await auftragStatus(command);
   } else {
     out(await antwortAchse(axis, command, args));
   }
 }
 
 /**
- * Die Achsen, deren Antwort ein JSON auf stdout ist: `config`, `notice` und `names`; jede andere
+ * Die Achsen, deren Antwort ein JSON auf stdout ist: `config`, `notice`, `names` und `overview`; jede andere
  * weist den Aufruf nach der Hilfe ab. Ein eigener Verteiler, damit `main` flach bleibt.
  */
 async function antwortAchse(axis, command, args) {
@@ -1981,6 +2157,12 @@ async function antwortAchse(axis, command, args) {
     // Achse ohne Unterbefehl (Issue #1558): die festen Zeilen in der Projektsprache.
     const language = projektSprache(readWorkflowConfig());
     return { language, lines: festeZeilen(language), contract: vertragWoerter(language), delivery: meldungWoerter(language), begriffe: BEGRIFFE[language] };
+  }
+  if (axis === "overview") {
+    // Achse ohne Unterbefehl wie `names` (Issue #3001, Plan #2999 E3): das Gesamtbild im
+    // Projektverzeichnis, ohne Netz und ohne Board.
+    const { gesamtbild } = await import("./board/gesamtbild.mjs");
+    return gesamtbild(configWurzel(), projektSprache(readWorkflowConfig()));
   }
   process.stdout.write(HELP);
   return abbruch(t("unbekannteAchse", { achse: axis, erwartet: ACHSEN.join(" | ") }));

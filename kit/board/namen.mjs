@@ -43,44 +43,93 @@ export function projektSprache(config) {
 
 const eintrag = (de, en = de) => Object.freeze({ de, en });
 
-/** Ein Label, das nur der Runner liest oder setzt (Plan #1853 E7): Ohne Runner verlangt `doctor` es nicht. */
-const runnerEintrag = (de, en = de) => Object.freeze({ de, en, nurRunner: true });
+/**
+ * Die Farben der Kit-Labels (Issue #3371): Die Farbe sagt, wer an der Karte dran ist. Installer
+ * und Doctor nehmen sie von hier; ein vorhandenes Label behaelt seine Farbe.
+ */
+export const LABEL_FARBEN = Object.freeze({
+  hinweis: "#1f75cb", // so ist die Karte entstanden oder das passiert gerade
+  fehler: "#dd2b0e", // Fehler oder Stoerung
+  erledigt: "#108548", // erledigter Schritt
+  wartet: "#c17d10", // wartet auf einen Menschen
+  freigabe: "#6e49cb", // Freigabe fuer den unbeaufsichtigten Lauf
+  ziel: "#0b7285", // Ziel und Zuschnitt des Laufs
+  sperre: "#737278", // der Automat fasst die Karte nicht an
+});
 
-/** Die Kit-Labels, je Sache der deutsche und der englische Name (E4), `nurRunner` bei den Labels des Runners. */
+/** Ein Kit-Label mit seiner Farbe (Issue #3371). */
+const labelEintrag = (farbe, de, en = de) => Object.freeze({ de, en, farbe: LABEL_FARBEN[farbe] });
+
+/** Ein Label, das nur der Runner liest oder setzt (Plan #1853 E7): Ohne Runner verlangt `doctor` es nicht. */
+const runnerEintrag = (farbe, de, en = de) => Object.freeze({ de, en, farbe: LABEL_FARBEN[farbe], nurRunner: true });
+
+/**
+ * Die Kit-Labels, je Sache der deutsche und der englische Name (E4), die Farbe aus `LABEL_FARBEN`
+ * (Issue #3371) und `nurRunner` bei den Labels des Runners.
+ */
 export const LABELS = Object.freeze({
-  klaeren: eintrag("kit:klaeren", "kit:clarify"),
-  geschuetzt: eintrag("kit:geschuetzt", "kit:protected"),
-  durchziehen: runnerEintrag("kit:durchziehen", "kit:carry-through"),
-  pruefen: runnerEintrag("kit:pruefen", "kit:check"),
-  laufLaeuft: runnerEintrag("lauf:laeuft", "run:running"),
-  laufAbgebrochen: runnerEintrag("lauf:abgebrochen", "run:aborted"),
-  laufWartet: runnerEintrag("lauf:wartet", "run:waiting"),
-  reviewFertig: eintrag("review:fertig", "review:done"),
-  geklaert: eintrag("kit:geklaert", "kit:clarified"),
-  zielPlan: runnerEintrag("ziel:plan", "goal:plan"),
-  zielPakete: runnerEintrag("ziel:pakete", "goal:packages"),
-  zielUmsetzung: runnerEintrag("ziel:umsetzung", "goal:implementation"),
-  zielPushVorbereitet: runnerEintrag("ziel:push-vorbereitet", "goal:push-prepared"),
-  night: runnerEintrag("kit:night"),
-  nightrun: runnerEintrag("kit:nightrun"),
+  klaeren: labelEintrag("wartet", "kit:klaeren", "kit:clarify"),
+  geschuetzt: labelEintrag("wartet", "kit:geschuetzt", "kit:protected"),
+  durchziehen: runnerEintrag("freigabe", "kit:durchziehen", "kit:carry-through"),
+  pruefen: runnerEintrag("freigabe", "kit:pruefen", "kit:check"),
+  laufLaeuft: runnerEintrag("hinweis", "lauf:laeuft", "run:running"),
+  laufAbgebrochen: runnerEintrag("fehler", "lauf:abgebrochen", "run:aborted"),
+  laufWartet: runnerEintrag("wartet", "lauf:wartet", "run:waiting"),
+  reviewFertig: labelEintrag("erledigt", "review:fertig", "review:done"),
+  geklaert: labelEintrag("erledigt", "kit:geklaert", "kit:clarified"),
+  zielPlan: runnerEintrag("ziel", "ziel:plan", "goal:plan"),
+  zielPakete: runnerEintrag("ziel", "ziel:pakete", "goal:packages"),
+  zielUmsetzung: runnerEintrag("ziel", "ziel:umsetzung", "goal:implementation"),
+  zielPushVorbereitet: runnerEintrag("ziel", "ziel:push-vorbereitet", "goal:push-prepared"),
+  night: runnerEintrag("freigabe", "kit:night"),
+  nightrun: runnerEintrag("freigabe", "kit:nightrun"),
   // Kein deutscher Altname: Nie trug eine Karte ein deutsches Warte-Label (Plan #1624 E3).
-  ereignis: eintrag("kit:on-hold"),
+  ereignis: labelEintrag("wartet", "kit:on-hold"),
   // Die Hotfix-Karte, solange der Hotfix nicht abgeschlossen ist (Issue #2053, Plan #2038 E9); kein deutscher Altname.
-  hotfix: eintrag("kit:hotfix"),
-  planreview1: runnerEintrag("planreview:1"),
-  planreview2: runnerEintrag("planreview:2"),
+  hotfix: labelEintrag("fehler", "kit:hotfix"),
+  // Der Mensch setzt sie an der Anforderung und legt damit fest, wie viele Modelle den Plan der
+  // Kette pruefen — ein Zuschnitt des Laufs wie das Ziel, kein erledigter Schritt (Issue #3371).
+  planreview1: runnerEintrag("ziel", "planreview:1"),
+  planreview2: runnerEintrag("ziel", "planreview:2"),
   // Die Reparaturkarte aus einer Vorbereitung, die der Runner ohne GO umsetzt (Issue #2135, Plan #2131 E4); kein deutscher Altname.
-  repair: runnerEintrag("kit:repair"),
+  repair: runnerEintrag("hinweis", "kit:repair"),
   // Die Karte aus einem Fund WICHTIG des selbsttaetigen Code-Reviews, die der Runner am Ende eines
   // Laufs ueber Ready umsetzt (Issue #2539, Plan #2533 E5, E7); kein deutscher Altname.
-  reviewFinding: runnerEintrag("kit:review-finding"),
+  reviewFinding: runnerEintrag("hinweis", "kit:review-finding"),
   // Die Karte, die der Taktgeber in keiner Ausbaustufe anstoesst (Issue #2439, Plan #2427 E5); nur
   // der Mensch setzt und nimmt es ab.
-  manuell: runnerEintrag("kit:manuell", "kit:manual"),
+  manuell: runnerEintrag("sperre", "kit:manuell", "kit:manual"),
   // Die Karte, an der eine Freigabe des Kunden aussteht (Issue #2524, Plan #2521 E6, V3): Das
   // Rechenzentrum setzt es und nimmt es nach der Freigabe ab; kein deutscher Altname.
-  freigabe: runnerEintrag("kit:approval"),
+  freigabe: runnerEintrag("wartet", "kit:approval"),
 });
+
+/** Die Sache, an deren Stelle ein Laufstand-Label aus `night.stand.labels` / `night.status.labels` tritt. */
+const STAND_SACHE = Object.freeze({
+  laeuft: "laufLaeuft", running: "laufLaeuft",
+  abgebrochen: "laufAbgebrochen", aborted: "laufAbgebrochen",
+  wartet: "laufWartet", waiting: "laufWartet",
+});
+
+/**
+ * Die Labelnamen aus der Config, je mit der Sache, an deren Stelle sie treten: `night.chain.label`
+ * (`night`), `night.chain.variantBLabel` (`durchziehen`), `night.status.labels.*` (das jeweilige
+ * Laufstand-Label) und `checkRun.label` (`pruefen`), auch unter den deutschen Schluesseln.
+ * Leere Namen fallen weg.
+ */
+function configLabels(config) {
+  const night = config?.night ?? {};
+  const kette = { ...night.kette, ...night.chain };
+  const stand = { ...night.stand?.labels, ...night.status?.labels };
+  const pruefLauf = { ...config?.pruefLauf, ...config?.checkRun };
+  const paare = [
+    [kette.label, "night"],
+    [kette.variantBLabel ?? kette.varianteBLabel, "durchziehen"],
+    ...Object.entries(stand).map(([zustand, name]) => [name, STAND_SACHE[zustand] ?? "laufLaeuft"]),
+    [pruefLauf.label, "pruefen"],
+  ];
+  return paare.filter(([name]) => typeof name === "string" && name.trim() !== "").map(([name, sache]) => ({ name, sache }));
+}
 
 /**
  * Die Labels des unbeaufsichtigten Betriebs (Plan #1866 E12): die englischen Namen der
@@ -91,14 +140,37 @@ export const LABELS = Object.freeze({
  */
 export function runnerLabels(config) {
   const namen = Object.values(LABELS).filter((e) => e.nurRunner).map((e) => e.en);
-  const night = config?.night ?? {};
-  const kette = { ...night.kette, ...night.chain };
-  const stand = { ...night.stand?.labels, ...night.status?.labels };
-  const pruefLauf = { ...config?.pruefLauf, ...config?.checkRun };
-  for (const name of [kette.label, kette.variantBLabel ?? kette.varianteBLabel, ...Object.values(stand), pruefLauf.label]) {
-    if (typeof name === "string" && name.trim() !== "" && !namen.includes(name)) namen.push(name);
+  for (const { name } of configLabels(config)) {
+    if (!namen.includes(name)) namen.push(name);
   }
   return namen;
+}
+
+/**
+ * Die Pflichtlabels mit Farbe (Issue #3371): je Label `{ name, farbe }`, zuerst jeder Eintrag aus
+ * LABELS mit dem englischen Namen, mit Runner dazu jeder abweichende Name aus der Config mit der
+ * Farbe des Labels, an dessen Stelle er tritt. Ohne Runner (`runner: false`) fallen die Labels aus
+ * `runnerLabels(config)` weg (Plan #1853 E7, Plan #1866 E12). Die eine Liste fuer Installer und
+ * Doctor.
+ */
+export function pflichtLabelsMitFarbe(config, { runner = true } = {}) {
+  const liste = Object.values(LABELS).map((e) => ({ name: e.en, farbe: e.farbe }));
+  if (!runner) {
+    const nurRunner = runnerLabels(config);
+    return liste.filter(({ name }) => !nurRunner.includes(name));
+  }
+  for (const { name, sache } of configLabels(config)) {
+    if (!liste.some((l) => l.name === name)) liste.push({ name, farbe: LABELS[sache].farbe });
+  }
+  return liste;
+}
+
+/**
+ * Die Pflichtlabels (E6), die `doctor` verlangt und der Installer anlegt: die Namen aus
+ * `pflichtLabelsMitFarbe`. Ein abweichendes `--label` des Runners kennt die Config nicht.
+ */
+export function pflichtLabels(config, optionen = {}) {
+  return pflichtLabelsMitFarbe(config, optionen).map(({ name }) => name);
 }
 
 /** Die Titel-Praefixe, je Art der deutsche und der englische Name (E4). */
@@ -185,6 +257,9 @@ export const MARKER = Object.freeze({
   // Das Ergebnis des Code-Reviews vor dem Veroeffentlichen an den gelesenen Karten (Issue #2844,
   // Plan #2837 E10): ein eigener Kommentar, nicht im Kommentar der Uebertragung, den kanban-kit liest.
   codeReviewVorVeroeffentlichen: eintrag("## Code-Review vor dem Veröffentlichen", "## Code review before publishing"),
+  // Der Fund, den eine offene Karte laut ihrer Aufgabe baut (Issue #2992, Plan #2669 A11, E7): der
+  // Kommentar an der bauenden Karte statt einer Fundkarte; die Nachpruefung (#2993) liest ihn zurueck.
+  vermerkterFund: eintrag("## Vermerkter Fund", "## Noted finding"),
   // Der Eintrag des Taktgebers je Karte (Issue #2439, Plan #2427 A9): ersetzt statt gestapelt.
   taktgeber: eintrag("## Taktgeber", "## Pacer"),
   // Die Ursache einer Reparaturkarte der Kartenpruefung (Issue #2152, Plan #2145 E9): An ihr
@@ -193,6 +268,14 @@ export const MARKER = Object.freeze({
   // Die rote Pruefung einer Reparaturkarte (Issue #2092, Plan #2087, A8, E4): An ihr und an
   // der Zeile `Plan:` erkennt kit/board/reparatur.mjs die Karte derselben Pruefung.
   reparatur: eintrag("Reparatur:", "Repair:"),
+  // Der Fall einer Reparaturkarte und das Urteil der reparierenden Sitzung (Issue #2991, Plan #2669
+  // A15, A16): kit/board/reparatur.mjs schreibt `Fall:`, der Abschlussbericht traegt
+  // `Vermeidbare Nacharbeit:`, kit/night/kartenpruefung.mjs und der Laufbericht zaehlen beides.
+  fall: eintrag("Fall:", "Case:"),
+  vermeidbareNacharbeit: eintrag("Vermeidbare Nacharbeit:", "Avoidable rework:"),
+  // Die neue Reparaturkarte einer Ursache, deren fruehere Karte das Kit beiseitegelegt hatte (Issue
+  // #2995, Plan #2669 A16, A17): kit/night/integration.mjs schreibt sie unter die Zeile `Ursache:`.
+  fruehereKarte: eintrag("Frühere Karte:", "Earlier card:"),
   // Die Abweisung eines Funds durch den Menschen (Issue #2539, Plan #2533 E6): Ein Kommentar,
   // der damit beginnt, an einer Karte in Done haelt denselben Fund kuenftig zurueck.
   abgewiesen: eintrag("Abgewiesen:", "Rejected:"),
@@ -241,6 +324,12 @@ export const MARKER = Object.freeze({
   umfang: eintrag("Umfang:", "Size:"),
   nichtGeteilt: eintrag("Nicht geteilt:", "Not split:"),
   vorlage: eintrag("Vorlage:", "Template:"),
+  // Festgeschriebenes Verhalten (Issue #2985, Plan #2669 A2, A16, Regel `R-pinned-behavior`): die
+  // Zeilen des Unterabschnitts im Plan und die Zeile je zugeordneter Stelle im Kontext eines Pakets.
+  festgeschrieben: eintrag("Festgeschrieben:", "Pinned:"),
+  gesuchtNach: eintrag("Gesucht nach:", "Searched for:"),
+  keineStelle: eintrag("Keine Stelle gefunden.", "No location found."),
+  keineVerhaltensaenderung: eintrag("Keine bewusste Verhaltensänderung.", "No deliberate change in behaviour."),
   planReview: eintrag("Plan-Review:"),
   fachplanReview: eintrag("Fachplan-Review:", "Requirement-Review:"),
   // Der Fachplan wartet auf ein aeusseres Ereignis (Issue #1661, Plan #1624 E1).
@@ -249,6 +338,9 @@ export const MARKER = Object.freeze({
   // Fundblock-Zeilen (Issue #1558, Plan #1548 E19); die Werte hinter `Art:` bleiben deutsch (E5).
   gegenprobe: eintrag("Gegenprobe:", "Counter-check:"),
   art: eintrag("Art:", "Kind:"),
+  // Der Beleg eines Funds der Rollen code-review und auftragstreue (Issue #3253, Plan #3219 E10,
+  // E11, E17): kit/board/sicherheit.mjs liest beide Fassungen gleich, die Formen bleiben deutsch.
+  beleg: eintrag("Beleg:", "Evidence:"),
   geprueftBestaetigt: eintrag("— geprueft, bestaetigt", "— checked, confirmed"),
   // Uebernahme- und Angabenvermerk im Fundblock, als ganze Zeile (Issue #1568).
   uebernommen: eintrag("Uebernahme: uebernommen", "Adoption: adopted"),
@@ -305,6 +397,9 @@ export const MARKER = Object.freeze({
   // Die erste Ausgabe eines Skills: Kern und die Kapitel, die er geladen hat (Issue #2414,
   // Plan #2409 E8). Der Rest der Zeile nennt die Kapitel und bleibt in jeder Sprache gleich.
   geladen: eintrag("Geladen: Kern", "Loaded: Core"),
+  // Der Block des Gesamtbilds im Ergebnis einer Planung (Issue #3001, Plan #2999 E13): je
+  // beruehrtem Punkt eine Zeile, auch die Hinweiszeile aus `board.mjs overview`.
+  gesamtbild: eintrag("Gesamtbild:", "Big picture:"),
 });
 
 /**
@@ -398,6 +493,8 @@ export const UEBERSCHRIFTEN = Object.freeze({
   vorgeschichte: eintrag("Vorgeschichte", "History"),
   // Plan, `###` am Ende der Architektonischen Entscheidungen (Issue #1612, Plan #1611 E1).
   vertraege: eintrag("Verträge", "Contracts"),
+  // Plan, `###` in den Betroffenen Bereichen vor der Vorgeschichte (Issue #2985, Plan #2669 A2).
+  festgeschriebenesVerhalten: eintrag("Festgeschriebenes Verhalten", "Pinned behavior"),
   // Abschlussbericht.
   aenderungen: eintrag("Änderungen", "Changes"),
   testsUndChecks: eintrag("Tests und Checks", "Tests and checks"),
@@ -411,6 +508,8 @@ export const UEBERSCHRIFTEN = Object.freeze({
   zuletztAktualisiert: eintrag("Zuletzt aktualisiert", "Last updated"),
   // Idee, geschrieben von /triage (Issue #1627, Plan #1623 A6).
   geklaerterStand: eintrag("Geklärter Stand", "Clarified state"),
+  // Fachplan und Plan, `###` am Ende von `## Ziel` (Issue #3001, Plan #2999 E13).
+  gesamtbild: eintrag("Gesamtbild", "Big picture"),
 });
 
 /**
@@ -508,6 +607,29 @@ export function meldungWort(sache, sprache) {
 /** Die Tabelle MELDUNG_WERTE in der Sprache, je Sache das Wort — die Ausgabe von `board.mjs names`. */
 export function meldungWoerter(sprache) {
   return Object.fromEntries(Object.keys(MELDUNG_WERTE).map((sache) => [sache, meldungWort(sache, sprache)]));
+}
+
+/**
+ * Die Pflichten einer Zeile `Festgeschrieben:` im Kontext eines Pakets (Issue #2985, Plan #2669
+ * A5, A16): `ändern` an genau ein Paket, `läuft mit` an jedes weitere. Geschrieben wird die
+ * Sprache des Projekts, erkannt werden beide.
+ */
+export const FESTGESCHRIEBEN_PFLICHTEN = Object.freeze({
+  aendern: eintrag("ändern", "change"),
+  laeuftMit: eintrag("läuft mit", "runs along"),
+});
+
+/** Eine Pflicht in der Sprache; eine unbekannte Sprache gilt als `de`. */
+export function pflichtWort(sache, sprache) {
+  return nameIn(FESTGESCHRIEBEN_PFLICHTEN, "Pflicht", sache, sprache);
+}
+
+/** Die Sache der Pflicht `wort`, gleich in welcher Sprache und Schreibung; sonst `null`. */
+export function erkennePflicht(wort) {
+  const w = normUeberschrift(String(wort ?? ""));
+  const treffer = Object.entries(FESTGESCHRIEBEN_PFLICHTEN)
+    .find(([, { de, en }]) => normUeberschrift(de) === w || normUeberschrift(en) === w);
+  return treffer ? treffer[0] : null;
 }
 
 /**

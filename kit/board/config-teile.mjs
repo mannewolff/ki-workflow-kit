@@ -30,10 +30,10 @@ export const ZUORDNUNG = Object.freeze({
     "history", "contractRepos", "checkAreas", "coupledAreas", "noCheck", "testLocations",
     "qualityCommands", "mutationCommand", "formatFixCommand", "installCommand", "pushCheck",
     "release", "reviewStages", "reviewModel", "reviewCommand", "reviewFamily", "reviewEnv", "reviewScope", "app",
-    "pacer", "hosting", "backup",
+    "pacer", "hosting", "backup", "findingMeasurement",
   ]),
   ...teil("verwaltet", ["provider", "scenariosFrom", "version"]),
-  ...teil("fein", ["columns", "reviewReadLimit", "night", "checkRun", "scaffoldOnly", "hotfixMinutes", "checkLimits", "publishRun"]),
+  ...teil("fein", ["columns", "reviewReadLimit", "night", "checkRun", "scaffoldOnly", "hotfixMinutes", "checkLimits", "publishRun", "nodeVersionMatch"]),
 });
 
 /** Kennzeichen der Felder, die ein Anwender nie selbst setzt (#1705 Kriterium 4). */

@@ -33,7 +33,7 @@ Dependency convention: exactly "Keine." or explicit references of the form `Issu
 Derivation convention: `issue create --derived-from <number>` additionally carries the card number of the nearest ancestor to the board as a field — `/requirement` and `/task` only to an idea as input, otherwise never (root or no ancestor), `/techplan` to the business issue or to the idea, `/issues` to the plan document. If an idea was the input, it is the ancestor; only the field points to it, no body line. The body lines `Plan:` and `Requirement:` (in a German project `Fachliche Quelle:`) stay alongside: a project change deletes the field, the text survives it. Only effective at creation, there is no adding later.
 
 ### Four title prefixes, four special cases
-<!-- de: 6192f3d6068c -->
+<!-- de: af020b69de13 -->
 
 <!-- rule: R-title-prefixes -->
 
@@ -61,6 +61,18 @@ An issue without a prefix is a work package in the four-section format above. Fo
 ## Verification
 ```
 
+<!-- rule: R-pinned-behavior -->
+
+**Pinned behavior.** Under `## Affected areas`, before `### History`, stands the subsection `### Pinned behavior`. It names the existing tests, texts and references that pin a behaviour the plan deliberately changes, found also via names of settings, fixed messages and page references (`node .claude/kit/board.mjs code pinned-behavior`). It has exactly one of three forms:
+
+- the line `Searched for: <terms>` and per location a line `- <path> — <Test|Text|Reference> — Concerns: <building block|setting|message|anchor> — <what holds>`;
+- `No location found.` with the line `Searched for:`;
+- `No deliberate change in behaviour.`
+
+If it is missing or carries none of the three forms, gate P15 reports a violation (`CLAUDE-Plan.md`). Every package of the plan carries in `## Context` per assigned location a line `Pinned: <path> — <change|runs along> — <what>`. `change` goes to exactly one package, the first whose `## Task` names the path or the reference literally; `runs along` to every further one that names it. A test without a match goes as `runs along` to every package of the plan, a text or reference location without a match to none; it stands in the report of the stage or in the question of `/issues`. `node .claude/kit/board.mjs issue pinned-coverage <plan>` does the matching, `--fix` assigns the missing locations; `/issues` calls it at the end, the chain after the stage `pakete`.
+
+The completion reads the lines: `issue brief <id>` writes them to `.claude/berichte/<id>.festgeschrieben.json`, also as an empty list, and `checks.mjs run --finish <card>` reads this file, otherwise the card on the board; if both are missing, it is red with `Pinned: not read: <reason>`. A named test always runs along, also from an entry with `notAtCompletion` or a later stage; if it belongs to no check command, the completion is red with `Pinned, no check command: <path>`. For texts and references the tests that load or name them run along. If a file with `change` is unchanged, the completion is red with `Pinned, unchanged: <path>`; `runs along` requires no change. `--finish` without a card number reads neither file nor board.
+
 <!-- rule: R-done-by-human -->
 
 **Done is set by the human** — here too. The kit moves plan document and requirement to **In review** as soon as the plan is through: at least one of its work packages lies verifiably in In review or Done, none in Backlog, Ready or In progress. It moves the requirement only when every one of its plans not noted as superseded is through. What already lies in In review or Done stays there. That applies no matter which way built the last package — chain, implementation run or interactive session. In review means for origin documents exclusively: everything built, review is due.
@@ -72,6 +84,10 @@ An issue without a prefix is a work package in the four-section format above. Fo
 <!-- rule: R-human-steps -->
 
 **Human steps** (`[Human]`) are work packages in the four-section format, but their task lies outside the repository: a setting in a web interface, an account, an access, a release. No move of a session does them, therefore none starts. In the form check they fall into the stage `issue` like every other package. The return comment says explicitly that the card **waits** and has not failed — in the backlog it otherwise looks like a failed package, and whoever reads the columns at the next look at the board no longer finds it where they put it. Without the gate the runner would start a session that recognises the case correctly and does nothing; it cannot tell this correct inaction apart from a failure.
+
+<!-- rule: R-human-step-notice -->
+
+**A human step in the chain is reported at once.** If there are open human steps among the cut packages of a chain, the chain reports each one right after the cut, before the first package starts: with the run status `wartet` (waiting) on the card of the human step and a unit in the run report to the control centre. The notice names the card, the manual step (the first sentence under `## Task`, at most 300 characters), number and numbers of the packages that depend on it directly or via others, or that nothing depends on it, and that In review or Done is enough. Waiting happens only in the last chain of the run and only without a budget reason, at most until the rest of `night.chain.implementationMin`; while waiting, the implementation lock is released. If a human step stays open and the goal includes the implementation, the chain is called "waiting for you: <n> human step(s), <m> packages depend on it" or "…, nothing depends on it" and carries no `fertig bis <ziel>`; if it ends before the implementation (goal `pakete`, variant A), it stays `fertig` (finished). The marked card gets no `run:waiting`. Exception to rule `R-collective-report`: the collective report of the repair cycle written at once (`menschKarteSofort`) carries the run status `wartet` and counts as a waiting matter. Without a control centre the run status still stands on the card, and the run does not halt.
 
 <!-- rule: R-task-prefix -->
 

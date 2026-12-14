@@ -27,9 +27,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BoardError, fail, out, loadConfig, findeImPath, umgebungsWert, configWurzel } from "./grundlagen.mjs";
-import { istFachlich, istPlan, herkunftNummern, normalisiereZeilenenden, bodyHash, pruefrundenNachweise, nachweisWurzel } from "./dokumente.mjs";
+import { auftragGeschwister, auftragKommentare, umgesetztePakete, istFachlich, istPlan, herkunftNummern, normalisiereZeilenenden, bodyHash, pruefrundenNachweise, nachweisWurzel } from "./dokumente.mjs";
 import { resolveTracker } from "./adapter.mjs";
-import { EINGABEWERTE, erkenneLabel, internerWert, leseMarker, markerWerte, text, ueberschriftZeile } from "./namen.mjs";
+import { EINGABEWERTE, erkenneLabel, internerWert, leseMarker, markerWerte, prozessSprache, text, ueberschriftName, ueberschriftZeile } from "./namen.mjs";
 import { vorgeschichteAktiv, vorgeschichteSuchen } from "./vorgeschichte.mjs";
 import { repoNamen } from "./vertraege.mjs";
 import { arten } from "./arten.mjs";
@@ -908,7 +908,10 @@ function pruefauftragArgumente(args) {
   const wert = (name) => (args[name] === true ? fehlerArg(t("optionOhneWert", { name })) : args[name]);
   const eingang = {
     rolle: wert("role"), datei: wert("file"), id: wert("id"), material: wert("material-file"), quellRef: wert("source-ref"),
-    kartenAb: wert("cards-from"), nurKarten: kartenListe(args["cards-only"]),
+    kartenAb: wert("cards-from"), nurKarten: kartenListe(args["cards-only"], "cards-only"),
+    offeneKarten: kartenListe(args["open-cards"], "open-cards"),
+    // Das Urteil der Pruefung fuer den gelesenen Stand (Issue #3186); ohne `--check-verdict` keines.
+    pruefung: args["check-verdict"] === undefined ? null : { urteil: wert("check-verdict"), commit: wert("check-commit"), adresse: wert("check-run") ?? null },
   };
   if (!eingang.rolle) fehlerArg(t("optionFehlt", { name: "role" }));
   eingang.rollen = args.werte?.role ?? [eingang.rolle];
@@ -922,13 +925,17 @@ function pruefauftragArgumente(args) {
   if (!nurAuftragstreue && Boolean(eingang.id) === Boolean(eingang.material)) fehlerArg(t("idOderMaterial"));
   if (eingang.quellRef && !eingang.material && !eingang.kartenAb) fehlerArg(t("quellRefOhneMaterial"));
   if (eingang.nurKarten && !eingang.kartenAb) fehlerArg(t("optionFehlt", { name: "cards-from" }));
+  if (eingang.pruefung && !eingang.kartenAb) fehlerArg(t("optionFehlt", { name: "cards-from" }));
   return eingang;
 }
 
-/** `--cards-only N,M` als Liste der Nummern; ein leerer Wert ist die leere Liste, ohne Option `null` (Issue #2720). */
-function kartenListe(wert) {
+/**
+ * `--cards-only N,M` (Issue #2720) und `--open-cards <plan>[,<plan>…]` (Issue #2992) als Liste der
+ * Nummern; ein leerer Wert ist die leere Liste, ohne Option `null`.
+ */
+function kartenListe(wert, name) {
   if (wert === undefined) return null;
-  if (wert === true) fehlerArg(t("optionOhneWert", { name: "cards-only" }));
+  if (wert === true) fehlerArg(t("optionOhneWert", { name }));
   return String(wert).split(",").map((nr) => nr.trim().replace(/^#/, "")).filter(Boolean);
 }
 
@@ -942,6 +949,7 @@ function montiere(rahmen, werte) {
   text = block(text, "QUELLE", werte.QUELLE_BODY != null);
   text = block(text, "VORGESCHICHTE", werte.VORGESCHICHTE_BODY != null);
   text = block(text, "VERTRAEGE", werte.VERTRAGSREPOS != null);
+  text = block(text, "OFFENE_KARTEN", werte.OFFENE_KARTEN != null);
   const offen = [...new Set([...text.matchAll(PLATZHALTER)].map((m) => m[1]))].filter((name) => werte[name] == null);
   if (offen.length > 0) return { offen };
   return { text: text.replaceAll(PLATZHALTER, (_, name) => werte[name]) };
@@ -970,13 +978,19 @@ function montiere(rahmen, werte) {
  * Antwort nennt `karten`, `ohneKriterium` und `ohneKarte`. Ein Auftrag nur mit dieser Rolle braucht
  * weder `--id` noch `--material-file`; ohne die Option bleibt der Platzhalter offen.
  * `--cards-only <N,M>` (Issue #2720) beschraenkt die Karten auf diese, das Buendel des Code-Reviews.
+ * `--check-verdict <gruen|rot> --check-commit <commit> [--check-run <adresse>]` (Issue #3186) nennt
+ * das Urteil der Pruefung fuer den gelesenen Stand; jeder Auftrag traegt es in einer festen Zeile,
+ * ohne die Optionen die Zeile „kein Urteil“.
  *
  * Die Rollen `code-review` und `auftragstreue` bekommen die Fundkarten vom Board (`{{FUNDKARTEN}}`)
- * und die noch leere Stelle der vermerkten Funde (`{{VERMERKTE_FUNDE}}`, Issue #2842, Plan #2837 E6,
- * E9); laesst sich das Board nicht lesen, ist das `fundkarten-nicht-lesbar`, und es entsteht keine Datei.
+ * und die Stelle der vermerkten Funde (`{{VERMERKTE_FUNDE}}`, Issue #2842, Plan #2837 E6, E9);
+ * laesst sich das Board nicht lesen, ist das `fundkarten-nicht-lesbar`, und es entsteht keine Datei.
+ * Mit `--open-cards <plan>[,<plan>…]` (Issue #2992, Plan #2669 A11, A13) fuellen sie dazu den Block
+ * `{{#OFFENE_KARTEN}}` mit den offenen Karten dieser Plaene; ohne die Option entfaellt er, und kein
+ * Fund wird vermerkt. Ein Board, das sie nicht liefert, ist `offene-karten-nicht-lesbar`.
  */
 export async function issueReviewPruefauftrag(args, { config = loadConfig(), board = null, lies = liesDatei, blobQuellen: vorgabe, wurzel = configWurzel() } = {}) {
-  const { rolle, rollen, datei, id, material, quellRef, kartenAb, nurKarten } = pruefauftragArgumente(args);
+  const { rolle, rollen, datei, id, material, quellRef, kartenAb, nurKarten, offeneKarten, pruefung } = pruefauftragArgumente(args);
   const quellen = quellenFuer(quellRef, vorgabe, wurzel);
   if (quellen === null) return { ok: false, fehler: "commit-unbekannt", commit: quellRef };
   const rahmen = {};
@@ -987,7 +1001,7 @@ export async function issueReviewPruefauftrag(args, { config = loadConfig(), boa
   }
 
   const { werte, fehler, blobsGekuerzt, blobsErhalten, karten = {} } = await auftragWerte({
-    config, board, id, material, lies, blobQuellen: quellen, bereich: { wurzel, von: kartenAb, bis: quellRef, nur: nurKarten }, rollen,
+    config, board, id, material, lies, blobQuellen: quellen, bereich: { wurzel, von: kartenAb, bis: quellRef, nur: nurKarten, pruefung }, rollen, offeneKarten,
   });
   if (fehler) return fehler;
 
@@ -1014,10 +1028,10 @@ export async function issueReviewPruefauftrag(args, { config = loadConfig(), boa
  * `{{AUFTRAEGE}}` (Plan #2581 E12), `{ text, karten, ohneKriterium, ohneKarte, … }` oder `{ fehler }`.
  * Der Teil kommt erst mit der Option: Er laedt die Nummernerkennung aus kit/checks.mjs.
  */
-async function kartenWerte({ config, board, wurzel, von, bis, nur, quellen }) {
+async function kartenWerte({ config, board, wurzel, von, bis, nur, pruefung = null, quellen }) {
   const { kartenDesBereichs } = await import("./auftragstreue.mjs");
   const ergebnis = await kartenDesBereichs({
-    wurzel, von, bis: bis ?? "HEAD", nur, board: board ?? resolveTracker(config), kuerzen: (patch) => blobsKuerzen(patch, { quellen }),
+    wurzel, von, bis: bis ?? "HEAD", nur, pruefung, board: board ?? resolveTracker(config), kuerzen: (patch) => blobsKuerzen(patch, { quellen }),
   });
   if (!ergebnis.ok) return { fehler: ergebnis };
   const { text: auftraege, karten, ohneKriterium, ohneKarte, blobsGekuerzt, blobsErhalten } = ergebnis;
@@ -1215,9 +1229,10 @@ export function blobsKuerzen(text, { quellen } = {}) {
 /**
  * Die Werte fuer die Platzhalter aller Rollen, `{ werte }` oder `{ fehler }`; mit `bereich`
  * (`von` aus `--cards-from`) dazu `{{AUFTRAEGE}}` und `karten` fuer die Antwort, mit `code-review`
- * oder `auftragstreue` unter `rollen` die Fundkarten (Issue #2842).
+ * oder `auftragstreue` unter `rollen` die Fundkarten (Issue #2842) und mit `offeneKarten` (den Plaenen
+ * aus `--open-cards`) die offenen Karten dieser Plaene (Issue #2992).
  */
-async function auftragWerte({ config, board, id, material, lies, blobQuellen: quellen, bereich, rollen = [] }) {
+async function auftragWerte({ config, board, id, material, lies, blobQuellen: quellen, bereich, rollen = [], offeneKarten = null }) {
   let werte;
   let blobsGekuerzt = 0;
   let blobsErhalten = 0;
@@ -1241,7 +1256,7 @@ async function auftragWerte({ config, board, id, material, lies, blobQuellen: qu
   werte.ARTEN = arten().arten.map((a) => `${a.name} — ${a.erklaerung}`).join("\n");
   // Die Fundkarten lesen nur die Rollen, die einen Fund mit `Bekannt: #N` zuordnen (Issue #2842).
   if (rollen.some((r) => FUND_ROLLEN.has(r))) {
-    const fund = await fundkartenWerte(board ?? resolveTracker(config));
+    const fund = await fundWerte(board ?? resolveTracker(config), offeneKarten, { rollen, ref: bereich?.bis ?? null, wurzel: bereich?.wurzel });
     if (fund.fehler) return { fehler: fund.fehler };
     Object.assign(werte, fund.werte);
   }
@@ -1250,6 +1265,22 @@ async function auftragWerte({ config, board, id, material, lies, blobQuellen: qu
   if (karten.fehler) return { fehler: karten.fehler };
   werte.AUFTRAEGE = karten.auftraege;
   return { werte, blobsGekuerzt: blobsGekuerzt + karten.blobsGekuerzt, blobsErhalten: blobsErhalten + karten.blobsErhalten, karten: karten.karten };
+}
+
+/**
+ * Die Werte der Rollen aus `FUND_ROLLEN`: die Fundkarten und mit `offeneKarten` (den Plaenen aus
+ * `--open-cards`, Issue #2992) dazu `OFFENE_KARTEN` und die offenen Vermerke der fertigen bauenden
+ * Karten unter `VERMERKTE_FUNDE` (Issue #2993); `{ werte }` oder `{ fehler }`. `ref` ist der gelesene
+ * Stand (`--source-ref`, ohne ihn `HEAD`) im Repository `wurzel`.
+ */
+async function fundWerte(board, offeneKarten, { rollen = [], ref = null, wurzel } = {}) {
+  const fund = await fundkartenWerte(board);
+  if (fund.fehler || offeneKarten === null) return fund;
+  const plan = await planKarten(board, offeneKarten);
+  if (plan.fehler) return plan;
+  const vermerkt = await vermerkteFundeWerte(board, plan.karten, { rollen: rollen.filter((r) => FUND_ROLLEN.has(r)), ref, wurzel });
+  if (vermerkt.fehler) return vermerkt;
+  return { werte: { ...fund.werte, OFFENE_KARTEN: offeneKartenText(plan.karten), VERMERKTE_FUNDE: vermerkt.text } };
 }
 
 // Die Rollen, die einen Fund einer genannten Karte mit `Bekannt: #N` zuordnen (Issue #2842, Plan #2837 E6).
@@ -1285,9 +1316,11 @@ function abweisungsGrund(kommentare) {
  * Die Fundkarten fuer den Auftrag von `code-review` und `auftragstreue` (Issue #2842, Plan #2837 E6, E9):
  * `{{FUNDKARTEN}}` nennt die offenen Karten mit `kit:review-finding` (Backlog, Ready, In progress,
  * In review) und die abgewiesenen in Done mit `kit:review-finding` oder `kit:repair`, je mit Nummer,
- * Titel, Fundstelle und bei der Abweisung ihrem Grund; `{{VERMERKTE_FUNDE}}` bleibt leer, bis #2657
- * den Vermerk baut. Ein Board, das sich nicht lesen laesst, ist `fundkarten-nicht-lesbar`: Ohne die
- * Liste erkennt der Pruefer keinen bekannten Fund, und jede Karte entstuende doppelt.
+ * Titel, Fundstelle und bei der Abweisung ihrem Grund. `{{VERMERKTE_FUNDE}}` traegt hier `Keine.`;
+ * mit `--open-cards` fuellt `vermerkteFundeWerte` die Nachpruefung der Vermerke (Plan #2669 A12, #2993). Den Vermerk selbst legt die
+ * Kartenanlage an (kit/board/sicherheit.mjs, Issue #2992). Ein Board, das sich nicht lesen laesst, ist
+ * `fundkarten-nicht-lesbar`: Ohne die Liste erkennt der Pruefer keinen bekannten Fund, und jede Karte
+ * entstuende doppelt.
  */
 async function fundkartenWerte(board) {
   const zeilen = [];
@@ -1310,6 +1343,76 @@ async function fundkartenWerte(board) {
     return { fehler: { ok: false, fehler: "fundkarten-nicht-lesbar", grund: e.message } };
   }
   return { werte: { FUNDKARTEN: zeilen.length > 0 ? zeilen.join("\n") : t("keineFundkarten"), VERMERKTE_FUNDE: t("keineVermerktenFunde") } };
+}
+
+// Die Spalten einer offenen Karte im Block `{{#OFFENE_KARTEN}}` (Plan #2669 A11): In review gilt als gebaut.
+const BAUENDE_SPALTEN = new Set(["backlog", "ready", "in_progress"]);
+
+/** Ein Text, jede Zeile um zwei Leerzeichen eingerueckt: So liest kit/board/sicherheit.mjs nur die Kopfzeilen als Karte. */
+const eingerueckt = (text) => String(text).split("\n").map((z) => (z === "" ? "" : `  ${z}`)).join("\n");
+
+/**
+ * Die Karten der Plaene `plaene` mit der Zeile `Plan: Issue #<plan>`, jede einmal, nach Nummer
+ * sortiert und mit ihrem Abschnitt `## Aufgabe`; die Karten liefert `auftragGeschwister`. Liefert das
+ * Board sie nicht, `{ fehler }` mit `offene-karten-nicht-lesbar`.
+ */
+async function planKarten(board, plaene) {
+  const karten = new Map();
+  const spaltenListen = new Map();
+  for (const plan of new Set(plaene)) {
+    const luecken = [];
+    const g = await auftragGeschwister(board, null, plan, spaltenListen, luecken, { mitAufgabe: true });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Plaene teilen den Cache der Spaltenlisten
+    if (g.hinweis !== null) return { fehler: { ok: false, fehler: "offene-karten-nicht-lesbar", plan, grund: luecken.join("; ") || g.hinweis } };
+    for (const karte of g.karten) karten.set(karte.id, karte);
+  }
+  return { karten: [...karten.values()].sort((a, b) => Number(a.id) - Number(b.id)) };
+}
+
+/**
+ * Der Block der offenen Karten (Issue #2992, Plan #2669 A11): je Karte in Backlog, Ready oder In
+ * progress aus `karten` die Kopfzeile `- #N <titel> — <spalte>` und ihr Abschnitt `## Aufgabe`,
+ * eingerueckt. Ohne Karte `Keine.`.
+ */
+function offeneKartenText(karten) {
+  const zeilen = karten.filter((k) => BAUENDE_SPALTEN.has(k.spalte)).map((k) => {
+    const kopf = t("offeneKarteKopf", { nummer: k.id, titel: ohneArtPraefix(k.titel), spalte: k.spalte });
+    if (k.aufgabe === null) return kopf;
+    const aufgabe = `## ${ueberschriftName("aufgabe", prozessSprache())}\n${k.aufgabe}`;
+    return `${kopf}\n${eingerueckt(aufgabe)}`;
+  });
+  return zeilen.length > 0 ? zeilen.join("\n") : t("keineOffenenKarten");
+}
+
+/**
+ * Der Block der vermerkten Funde (Issue #2993, Plan #2669 A12): Eine bauende Karte ist fertig, wenn
+ * ein Commit mit dem Betreff `(Issue #N)` im gelesenen Stand `ref` liegt und sie nicht mehr in Backlog,
+ * Ready oder In progress steht. Je offenem Vermerk der Rollen `rollen` an ihr die Kopfzeile
+ * `- Vermerk <vermerkId> — baut #N — Rolle: <rolle> — Kennung: <kennung> — …` und der Fund im
+ * Wortlaut, eingerueckt, davor die Bitte um die Zeile `Vermerk <vermerkId>: besteht|behoben`; die
+ * ID trennt Vermerke derselben Kennung (Issue #3023). Ohne Vermerk `Keine.`; liest das
+ * Board eine fertige Karte nicht, `{ fehler }` mit `vermerke-nicht-lesbar`.
+ */
+async function vermerkteFundeWerte(board, karten, { rollen, ref, wurzel }) {
+  const umgesetzt = umgesetztePakete({ ref: ref ?? "HEAD", ...(wurzel ? { baum: wurzel } : {}) });
+  const fertig = karten.filter((k) => !BAUENDE_SPALTEN.has(k.spalte) && umgesetzt.has(Number(k.id)));
+  if (fertig.length === 0 || rollen.length === 0) return { text: t("keineVermerktenFunde") };
+  const { vermerkeLesen } = await import("./sicherheit.mjs");
+  const zeilen = [];
+  for (const k of fertig) {
+    let kommentare;
+    try {
+      kommentare = await auftragKommentare(board, k.id, await board.getIssue(k.id));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
+    } catch (e) {
+      return { fehler: { ok: false, fehler: "vermerke-nicht-lesbar", id: k.id, grund: e.message } };
+    }
+    // Ein Ausgang gilt nur, wenn das Kit ihn nachweislich geschrieben hat (Issue #3049).
+    const nachweise = pruefrundenNachweise(nachweisWurzel(wurzel ?? configWurzel()), k.id);
+    for (const v of vermerkeLesen(kommentare, k.id, { nachweise }).filter((x) => x.ausgang === null && rollen.includes(x.rolle))) {
+      const kopf = t("vermerkterFundKopf", { vermerkId: v.vermerkId, kennung: v.kennung, baut: k.id, rolle: v.rolle, fundstelle: v.fundstelle ?? "?", stufe: v.stufe ?? "?" });
+      zeilen.push(v.wortlaut ? `${kopf}\n${eingerueckt(v.wortlaut)}` : kopf);
+    }
+  }
+  return { text: zeilen.length > 0 ? [t("vermerkteFundeBitte"), ...zeilen].join("\n") : t("keineVermerktenFunde") };
 }
 
 /** Der montierte Auftrag einer Rolle, `{ auftrag }` oder `{ offen }`. */
@@ -1613,12 +1716,12 @@ export async function dispatchIssueReview(command, args, hilfe) {
     // Die Auswertung des nachgeholten Reviews nach einem Hotfix (Issue #2055, Plan #2038 E3).
     case "review-result": {
       const { reviewResult } = await import("./sicherheit.mjs");
-      return antwortMitExit(() => ({ ok: true, ...reviewResult(args, { config: loadConfig() }) }));
+      return antwortMitExit(async () => ({ ok: true, ...(await reviewResult(args, { config: loadConfig() })) }));
     }
     // Die Auswertung der Pruefung auf Auftragstreue (Issue #2585, Plan #2581 E5 bis E8).
     case "fidelity-result": {
       const { fidelityResult } = await import("./sicherheit.mjs");
-      return antwortMitExit(() => ({ ok: true, ...fidelityResult(args, { config: loadConfig() }) }));
+      return antwortMitExit(async () => ({ ok: true, ...(await fidelityResult(args, { config: loadConfig() })) }));
     }
     case "roles":
       // Den BoardError der Pruefzahl aus dem Lauf macht erst der Befehl zu fail (A8).

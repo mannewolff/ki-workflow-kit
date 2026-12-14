@@ -33,9 +33,10 @@ const PRO_SEITE = Object.freeze({ de: "https://docs.mwolff.org/pro", en: "https:
  * Build-Diensts in `push main` `build-verdict` seit Issue #2017, `hotfix` und das Zurueckkehren
  * `rollback` seit Issue #2053 (Plan #2038 A5), der Taktgeber `pacer` seit Issue #2439 (Plan #2427 A10),
  * das selbsttaetige Code-Review `code-review-auto` seit Issue #2540 (Plan #2533 E11), der
- * Fernbetrieb `hosting` mit dem Dialog ueber das Board seit Issue #2526 (Plan #2521 E20).
+ * Fernbetrieb `hosting` mit dem Dialog ueber das Board seit Issue #2526 (Plan #2521 E20), das Audit
+ * ueber den Bestand `audit` seit Issue #3354 (Plan #3348 E1).
  */
-export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback", "pacer", "code-review-auto", "hosting"]);
+export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback", "pacer", "code-review-auto", "hosting", "audit"]);
 
 /**
  * Die Pro-Einstellungen (E3) mit englischem Namen, als Pfad in der Config oder als Name einer
@@ -64,7 +65,7 @@ export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT
  * Build-Diensts ueber den vorbereiteten Stand seit Issue #2017 (A2, A3, E2), der Produktionsstand
  * fuer Hotfix und Zurueckkehren seit Issue #2052 (Plan #2038 A5), die Pruefung je Karte seit Issue
  * #2149 (Plan #2145), der Taktgeber seit Issue #2439 (Plan #2427 A10), der Fernbetrieb seit Issue
- * #2526 (Plan #2521 E20).
+ * #2526 (Plan #2521 E20), das Audit ueber den Bestand seit Issue #3354 (Plan #3348 E1).
  */
 export const PRO_TEILE = Object.freeze({
   settings: Object.freeze({
@@ -111,12 +112,13 @@ export const PRO_TEILE = Object.freeze({
   // ueber `proLaden` wie `build-verdict`. Dazu der Beleg der Release-Ableitung (Issue #2248, Plan #2242
   // E3), der `releaseCommit` der Pruefung je Karte mitbenutzt, die Ableitung des Pruefstands (Issue #2315)
   // und das selbsttaetige Code-Review, das nur mit der Pruefung je Karte laeuft (Issue #2540, Plan #2533 E11),
-  // die Auswertung der Codeanalyse (Issue #2651, Plan #2645 A3) und das Buch der Befunddichte (Issue #2768, Plan #2755 E4).
+  // die Auswertung der Codeanalyse (Issue #2651, Plan #2645 A3), das Buch der Befunddichte (Issue #2768, Plan #2755 E4)
+  // und die Messung der Funde aus Code-Review und Auftragstreue (Issue #3255, Plan #3219 E8).
   "card-check": Object.freeze({
     dateien: Object.freeze([
       "kit/night/kartenpruefung.mjs", "kit/texte/night-kartenpruefung.mjs", "kit/checks/release.mjs", "kit/texte/checks-release.mjs",
       "kit/night/pruefanzeige.mjs", "kit/texte/night-pruefanzeige.mjs", "kit/night/codereview.mjs", "kit/night/codeanalyse.mjs",
-      "kit/night/befunddichte.mjs",
+      "kit/night/befunddichte.mjs", "kit/board/fundmessung.mjs", "kit/texte/board-fundmessung.mjs",
     ]),
     muster: Object.freeze([]),
   }),
@@ -124,6 +126,13 @@ export const PRO_TEILE = Object.freeze({
   // dazu sein Eintrag im Zeitplan des Betriebssystems, `board.mjs pacer` (Issue #2443, A8).
   pacer: Object.freeze({
     dateien: Object.freeze(["kit/night/taktgeber.mjs", "kit/texte/night-taktgeber.mjs", "kit/board/taktgeber-zeitplan.mjs"]),
+    muster: Object.freeze([]),
+  }),
+  // Die Achse `publish-order`: die Bestaetigung des Veroeffentlichungsauftrags, den der Rechner des
+  // Taktgebers ausfuehrt (Issue #3303, Plan #3293 E12), und ihr Befehl `board.mjs publish-order status`
+  // (Issue #3315). In Community das Tor wie bei `pacer`.
+  "publish-order": Object.freeze({
+    dateien: Object.freeze(["kit/board/auftragsbestaetigung.mjs"]),
     muster: Object.freeze([]),
   }),
   // Die Achse `hosting`: der Fernbetrieb, zuerst der Dialog ueber das Board, `board.mjs issue dialog`
@@ -137,6 +146,12 @@ export const PRO_TEILE = Object.freeze({
   production: Object.freeze({
     dateien: Object.freeze(["kit/board/produktion.mjs", "kit/texte/board-produktion.mjs"]),
     muster: Object.freeze([]),
+  }),
+  // Die Achse `audit`: das Audit ueber den Bestand mit eigenem Einstieg (Issue #3354, Plan #3348 E1, E15),
+  // seine Bausteine unter kit/audit/ und seine Pruefrollen in beiden Sprachen. Der Skill gehoert nicht dazu.
+  audit: Object.freeze({
+    dateien: Object.freeze(["kit/audit.mjs", "kit/texte/audit.mjs"]),
+    muster: Object.freeze(["kit/audit/", "kit/rollen/audit-*.md", "en/kit/rollen/audit-*.md"]),
   }),
 });
 

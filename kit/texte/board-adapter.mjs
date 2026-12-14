@@ -51,6 +51,8 @@ export const TEXTE = Object.freeze({
     nichtGemergt: "Pull Request {nummer} ist nicht gemergt (Stand {stand})",
     kopfFehlt: "Pull Request {nummer} wird ohne geprueften Kopf nicht gemergt",
     kopfAbweichend: "Pull Request {nummer} wurde mit Kopf {kopf} gemergt, geprueft war {geprueft}",
+    neustartOhneBuildDienst: "Ohne Build-Dienst gibt es keinen Lauf, dessen Jobs das Kit neu starten könnte.",
+    ciPfadFehlt: "GitLab nennt ci_config_path des Projekts nicht (fehlen Rechte?)",
     schutzGitlab: "Bei GitLab richtet das Kit keinen Schutz ein: Haupt- und Veroeffentlichungszweig "
       + "bleiben ungeschuetzt und nehmen auch einen ungeprueften Push an push main vorbei an.",
     schutzLocal: "Bei codeHost local gibt es keinen Code-Host, der einen Push abweisen koennte: "
@@ -76,7 +78,7 @@ export const TEXTE = Object.freeze({
     quelleLogin: "Der globale tbx-Login",
     quelleUmgebung: "TBX_TOKEN",
     quelleDatei: "Das Token aus toolbox.tokenFile",
-    quelleApp: "Der Zugang der App (KIT_APP_TOKEN)",
+    quelleKit: "Der Zugang des Kits (kit-token.json)",
     createAntwortUnerwartet: "Unerwartete Create-Response der Kanban-API (weder 'number' noch 'id'): {antwort}",
     keinHost: "Kein Toolbox-Host gefunden. toolbox.host in workflow.config.json setzen oder 'tbx auth login' ausfuehren.",
     tokenUngueltig: "Token ungueltig oder widerrufen. Bitte 'tbx auth login' erneut ausfuehren.",
@@ -98,6 +100,8 @@ export const TEXTE = Object.freeze({
     routeUnbekannt: "Die Toolbox-Instanz kennt die Route PATCH {pfad} nicht (HTTP {status}) — Kommentare lassen sich dort nicht ersetzen.",
     labelNichtDefiniert: "Label '{name}' ist am Board nicht definiert. Die Definition muss einmal je Board angelegt werden "
       + "({route}), danach setzt und entfernt die Automatik sie.",
+    auftragFehler: "Veroeffentlichungsauftrag an der Tafel: {methode} {pfad} gescheitert — {grund}",
+    auftragAntwortUnerwartet: "Veroeffentlichungsauftrag an der Tafel: POST {pfad} lieferte keine 'id': {antwort}",
     trackerUnbekannt: "Unbekannter issueTracker: '{name}'. Erwartet: github | gitlab | local | toolbox",
     codeHostUnbekannt: "Unbekannter codeHost: '{name}'. Erwartet: github | gitlab | local",
   }),
@@ -137,6 +141,8 @@ export const TEXTE = Object.freeze({
     nichtGemergt: "Pull request {nummer} is not merged (state {stand})",
     kopfFehlt: "Pull request {nummer} is not merged without a checked head",
     kopfAbweichend: "Pull request {nummer} was merged with head {kopf}, the checked one was {geprueft}",
+    neustartOhneBuildDienst: "Without a build service there is no run whose jobs the kit could restart.",
+    ciPfadFehlt: "GitLab does not name ci_config_path of the project (missing permissions?)",
     schutzGitlab: "With GitLab the kit sets up no protection: the main and release branches "
       + "stay unprotected and also accept an unchecked push that bypasses push main.",
     schutzLocal: "With codeHost local there is no code host that could reject a push: "
@@ -162,7 +168,7 @@ export const TEXTE = Object.freeze({
     quelleLogin: "The global tbx login",
     quelleUmgebung: "TBX_TOKEN",
     quelleDatei: "The token from toolbox.tokenFile",
-    quelleApp: "The app's access (KIT_APP_TOKEN)",
+    quelleKit: "The kit's access (kit-token.json)",
     createAntwortUnerwartet: "Unexpected create response of the Kanban API (neither 'number' nor 'id'): {antwort}",
     keinHost: "No Toolbox host found. Set toolbox.host in workflow.config.json or run 'tbx auth login'.",
     tokenUngueltig: "Token invalid or revoked. Please run 'tbx auth login' again.",
@@ -184,6 +190,8 @@ export const TEXTE = Object.freeze({
     routeUnbekannt: "The Toolbox instance does not know the route PATCH {pfad} (HTTP {status}) — comments cannot be replaced there.",
     labelNichtDefiniert: "Label '{name}' is not defined on the board. The definition must be created once per board "
       + "({route}); after that the automation sets and removes it.",
+    auftragFehler: "Publish order on the board: {methode} {pfad} failed — {grund}",
+    auftragAntwortUnerwartet: "Publish order on the board: POST {pfad} returned no 'id': {antwort}",
     trackerUnbekannt: "Unknown issueTracker: '{name}'. Expected: github | gitlab | local | toolbox",
     codeHostUnbekannt: "Unknown codeHost: '{name}'. Expected: github | gitlab | local",
   }),

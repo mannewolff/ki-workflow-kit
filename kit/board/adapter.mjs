@@ -598,6 +598,18 @@ const GITLAB_CI_ROT = new Set(["failed", "canceled"]);
 // geprueft. Das Feld steht nur an solchen Jobs, alle anderen bleiben wortgleich.
 const CI_ABGEBROCHEN = new Set(["cancelled", "canceled"]);
 const abgebrochenFeld = (wert) => (CI_ABGEBROCHEN.has(wert) ? { abgebrochen: true } : {});
+// Die Endzeit eines beendeten Jobs (Issue #3064, Plan #3056, E7): aus ihr und der Startzeit
+// entsteht die erwartete Dauer eines Jobs ohne eigene Pruefung. Wie `abgebrochen` steht das Feld
+// nur an Jobs, die eine haben; ein laufender Job bleibt wortgleich wie zuvor.
+const endzeitFeld = (wert) => {
+  const endzeit = ciStartzeit(wert);
+  return endzeit === null ? {} : { endzeit };
+};
+// Der Job, der vor den Testteilen entscheidet, was neu laeuft und was behaelt (Plan #3056, E7).
+const ENTSCHEIDUNG_JOB = "entscheidung";
+// Die Zustaende eines beendeten GitLab-Jobs; jeder andere (`created`, `pending`, `running`,
+// `manual`, …) heisst fuer die Entscheidung „noch nicht beendet“.
+const GITLAB_CI_BEENDET = new Set(["success", "failed", "canceled", "skipped"]);
 
 // Ein unbekannter oder fehlender Zustand ist `laeuft`: Die Zustandslisten der beiden
 // Hosts wachsen, und ein neuer Wert stillschweigend als `gruen` zu werten hiesse, ein
@@ -749,6 +761,7 @@ class GitHubCodeHost {
         gestartet: ciStartzeit(job.startedAt),
         id: lauf.databaseId,
         ...abgebrochenFeld(job.conclusion),
+        ...endzeitFeld(job.completedAt),
       }));
       jobs.push(...eigene);
       adresse ??= lauf.url ?? null;
@@ -765,6 +778,29 @@ class GitHubCodeHost {
   }
 
   /**
+   * Startet die nicht gruenen Jobs des Laufs `kennung` neu, wie `gh run rerun <id> --failed`
+   * (Issue #3064, Plan #3056, E9): Die gruenen behalten ihr Ergebnis im selben Lauf. Antwort
+   * `{ angenommen: true }`, sonst `{ angenommen: false, grund }` mit der Meldung von gh.
+   */
+  async rerunFailedJobs(kennung) {
+    return neustartAntwort(() => ciText("gh", ["run", "rerun", String(kennung), "--failed"]));
+  }
+
+  /**
+   * Die Zeilen des Jobs `entscheidung` im Lauf `kennung` (Issue #3064, Plan #3056, E7), sobald dieser
+   * Job beendet ist, auch wenn der Lauf noch arbeitet: Darum das Protokoll des einen Jobs ueber die
+   * API und nicht `gh run view --log`, das erst nach dem Ende des ganzen Laufs liest. Ohne den Job
+   * `null`, solange er arbeitet `{ beendet: false }`, sonst die Felder aus `entscheidungAusProtokoll`.
+   */
+  async getEntscheidung(kennung) {
+    const detail = ciJSON("gh", ["run", "view", String(kennung), "--json", "jobs"]);
+    const job = (Array.isArray(detail.jobs) ? detail.jobs : []).findLast((j) => j.name === ENTSCHEIDUNG_JOB);
+    if (!job) return null;
+    if (job.status !== "completed") return { beendet: false };
+    return entscheidungAusProtokoll(ghProtokoll(`repos/{owner}/{repo}/actions/jobs/${job.databaseId}/logs`));
+  }
+
+  /**
    * Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem vollen Protokoll des Laufs
    * `id` (E6, Issue #2362). Voll, nicht `--log-failed`: Nennt das Gate nur verletzte Bedingungen,
    * bleibt der Schritt gruen, und seine Zeilen `Gate verletzt:` stehen nur dort (Issue #2893, Plan
@@ -772,7 +808,16 @@ class GitHubCodeHost {
    * (Issue #2677).
    */
   async getVerursacher(id) {
-    return verursacherZeilen(ciText("gh", ["run", "view", String(id), "--log"]), (roh) => GH_PRAEFIX.exec(roh)?.[1] ?? null);
+    return verursacherZeilen(ciText("gh", ["run", "view", String(id), "--log"]), (roh) => GH_PRAEFIX.exec(roh)?.[1] ?? null, { jeJob: true });
+  }
+
+  /**
+   * Die Berichtszeilen `gelaufen: <cmd> → <ergebnis>` aus dem vollen Protokoll des Laufs `id` (Issue
+   * #2994, Plan #2669 E8): auch aus einem roten Lauf, denn dort stehen die gruenen Pruefkommandos neben
+   * dem roten.
+   */
+  async getGelaufen(id) {
+    return gelaufenZeilen(ciText("gh", ["run", "view", String(id), "--log"]), { jeJob: true });
   }
 
   /**
@@ -791,7 +836,7 @@ class GitHubCodeHost {
    */
   async getFunde(id, adresse) {
     const link = jobLink(adresse, /\/actions\/runs\/\d+/, `/actions/runs/${id}`);
-    return fundeAusProtokoll(ciText("gh", ["run", "view", String(id), "--log-failed"]), link);
+    return fundeAusProtokoll(ciText("gh", ["run", "view", String(id), "--log-failed"]), link, { jeJob: true });
   }
 
   // --- Schutz von Haupt- und Veroeffentlichungszweig (Issue #1406, Plan #1405) ---
@@ -991,15 +1036,77 @@ function ciText(datei, args) {
   }
 }
 
+// Der Schalter, den gh nennt, wenn es eine Antwort mit Terminal-Steuerfolgen nicht ausgibt.
+const GH_STEUERFOLGEN_SCHALTER = "--allow-escape-sequences";
+
+/**
+ * Ein Protokoll ueber `gh api` (Issue #3163). Der Aufruf laeuft zuerst ohne Schalter, damit eine
+ * Fassung von gh, die ihn nicht kennt, nicht an ihm scheitert. Weist gh die Antwort mit dem Hinweis
+ * auf den Schalter ab, folgt genau ein zweiter Aufruf mit ihm; jeder andere Fehler bleibt der Fehler.
+ * Die Steuerfolgen entfernt, wer das Protokoll liest (`ANSI`).
+ */
+function ghProtokoll(endpunkt) {
+  try {
+    return ciText("gh", ["api", endpunkt]);
+  } catch (e) {
+    if (!(e instanceof BoardError) || !e.message.includes(GH_STEUERFOLGEN_SCHALTER)) throw e;
+    return ciText("gh", ["api", endpunkt, GH_STEUERFOLGEN_SCHALTER]);
+  }
+}
+
 // Die Zeile schreibt `checks.mjs` im Build-Dienst in der Sprache des Projekts
 // (`verursacherZeile`). gh setzt Job, Schritt und Zeitstempel davor, GitLab Farbcodes. Sie zaehlt
 // nur am Zeilenanfang nach diesem Praefix: Mitten in fremdem Text, etwa der Beschreibung eines
 // Sonar-Funds, ist sie Daten und keine Steuerzeile (Issue #2670, fremder-text-steuert).
 const VERURSACHER_ZEILE = /^(?:Verursacher|Causers) \(.*?\): .*$/;
+// Die roten Testdateien je Pruefung (`testdateienZeile` in checks.mjs, Issue #3024), ebenso nur am
+// Zeilenanfang: Aus ihr entsteht je Testdatei eine Ursache der Pruefung je Karte. Zeilenanfang und
+// Form pruefen keine Herkunft; darum zaehlt sie nur fuer ein Kommando, das der letzte Berichtsblock
+// von checks.mjs desselben Jobs als rot gelaufen nennt (`roteImBerichtsblock`, Issue #3051,
+// befehl-aus-text). Sonst ist sie fremde Programmausgabe und faellt weg.
+const TESTDATEIEN_ZEILE = /^(?:Rote Testdateien|Red test files) \((.*?)\): .*$/;
+// Je Testdatei mit fehlender Ausstattung (`ausstattungZeile` in checks.mjs, Issue #3132, Plan #3123, E8).
+// Sie nimmt eine rote Testdatei aus den Reparaturursachen und zaehlt darum nur aus dem letzten
+// Berichtsblock von checks.mjs ihres Jobs, fuer ein Kommando, das der Block rot nennt (Issue #3159,
+// befehl-aus-text): Davor steht die Ausgabe der Pruefkommandos, und dort kann ein Test sie selbst
+// geschrieben haben. Den Namen prueft die Pruefung je Karte.
+const AUSSTATTUNG_ZEILE = /^(?:Fehlende Ausstattung|Missing equipment) \((.*?)\): .*$/;
+// Die Zeile der Vorpruefung der Ausstattung (`node kit/checks/ausstattung.mjs --check`, Issue #3160):
+// `Fehlende Ausstattung: <Programm>` ohne Pruefkommando. Sie zaehlt nur aus dem Schritt
+// `VORPRUEFUNG_SCHRITT` (gh) bzw. dem Job dieses Namens (GitLab); dieselbe Zeile aus einem Test an
+// anderer Stelle des Protokolls ist Daten (fremder-text-steuert, wie Issue #3080 und #3132). Ob der
+// Name in der festen Liste steht, prueft die Pruefung je Karte.
+const VORPRUEFUNG_ZEILE = /^Fehlende Ausstattung: \S+$/;
+// Derselbe Name wie `VORPRUEFUNG_SCHRITT` in kit/checks/ausstattung.mjs und im Workflow; der Teil board
+// wird auch ohne kit/checks/ installiert, darum steht er hier selbst (test/checks-ausstattung-vorpruefung).
+const VORPRUEFUNG_SCHRITT = "Ausstattung prüfen";
+// Die Zeilen, die nicht aus jeder Stelle des Protokolls zaehlen, sondern nur aus ihrer eigenen Quelle.
+const EIGENE_QUELLE = [AUSSTATTUNG_ZEILE, VORPRUEFUNG_ZEILE];
 // Die Zeile des Sonar-Scanners bei durchgefallenem Quality Gate (Issue #2362), mit der Adresse des
 // Dashboards; der Scanner setzt Uhrzeit und `ERROR` davor.
 const QUALITY_GATE_ZEILE = /QUALITY GATE STATUS: FAILED\b.*$/;
-const ANSI = new RegExp(String.raw`${String.fromCodePoint(0x1b)}\[[0-9;]*[A-Za-z]`, "g");
+// Die Zeile eines Fehlers an der Einrichtung einer Pruefung (`einrichtungsfehler` in
+// tools/abdeckung.mjs, Issue #3064, Plan #3056, E8), deutsch und englisch; wie die
+// Verursacher-Zeile nur am Zeilenanfang nach dem Praefix von gh bzw. den Farbcodes von GitLab.
+const EINRICHTUNGSFEHLER_ZEILE = /^(?:Einrichtungsfehler|Setup error): \S.*$/;
+// Die Zeile einer gruenen Pruefung, die nur Texte liest und darum ohne Messdaten bleibt (`ohneMessdaten`
+// in tools/abdeckung.mjs, Issue #3141, Plan #3123, E4), deutsch und englisch, wie die Zeile des
+// Einrichtungsfehlers. Ob ihr Name eine Pruefung aus `buildChecks` ist, prueft die Pruefung je Karte.
+const OHNE_MESSDATEN_ZEILE = /^(?:Ohne Messdaten|Without coverage data): \S.*$/;
+// Terminal-Steuerfolgen in einem Protokoll (Issue #3163): OSC bis BEL oder ESC \, CSI mit Parametern
+// und Zwischenzeichen, jede andere Folge nach ESC und ein ESC, das allein steht. Das Protokoll ist
+// fremder Text; eine Steuerfolge soll weder eine Zeile verdecken noch in eine Meldung gelangen.
+const ESC_ZEICHEN = String.fromCodePoint(0x1b);
+const BEL_ZEICHEN = String.fromCodePoint(0x07);
+const ANSI = new RegExp(
+  [
+    String.raw`${ESC_ZEICHEN}\][^${BEL_ZEICHEN}${ESC_ZEICHEN}\n]*(?:${BEL_ZEICHEN}|${ESC_ZEICHEN}\\)?`,
+    String.raw`${ESC_ZEICHEN}\[[0-?]*[ -/]*[@-~]`,
+    `${ESC_ZEICHEN}[ -/]*[0-~]`,
+    ESC_ZEICHEN,
+  ].join("|"),
+  "g",
+);
 // Die Zeilen der Codeanalyse aus `tools/sonar-gate-zeilen.mjs` (Issue #2650, Plan #2645, A2, E4, E9,
 // E13), deutsch und englisch. Sie zaehlen nur am Zeilenanfang nach dem Praefix von gh bzw. den
 // Farbcodes von GitLab, damit ein „Befund:“ in der Ausgabe eines roten Tests kein Fund wird.
@@ -1017,22 +1124,136 @@ const CODEANALYSE_ZEILE = new RegExp([
 ].join("|"));
 
 /**
- * Die Zeilen `Verursacher (<cmd>): …`, `QUALITY GATE STATUS: FAILED …` und die der Codeanalyse
- * eines Protokolls, ohne Praefix; ohne Treffer leer. Eine Zeile der Codeanalyse kommt zuerst und
+ * Die Zeilen `Verursacher (<cmd>): …`, `Rote Testdateien (<cmd>): …`, `Fehlende Ausstattung (<cmd>): …` (Issue #3132), `Einrichtungsfehler: …` (Issue #3064), `Ohne Messdaten: …` (Issue #3141),
+ * `Fehlende Ausstattung: <Programm>` allein aus dem Schritt der Vorpruefung (Issue #3160),
+ * `QUALITY GATE STATUS: FAILED …` und die der Codeanalyse eines Protokolls, ohne Praefix; ohne Treffer leer. Eine Zeile der Codeanalyse kommt zuerst und
  * ganz: Was in ihrer Beschreibung steht, liefert die Codeanalyse und wird nicht zur Steuerzeile
  * (Issue #2670). Sie zaehlt nur, wenn `herkunft(roh)` einen Namen aus `CODEANALYSE_HERKUNFT`
- * nennt; sonst faellt die Zeile ganz weg (Issue #2677).
+ * nennt; sonst faellt die Zeile ganz weg (Issue #2677). Eine Zeile `Rote Testdateien (<cmd>)` zaehlt nur,
+ * wenn der letzte Berichtsblock ihres Jobs `<cmd>` rot nennt (Issue #3051); eine Zeile `Fehlende Ausstattung
+ * (<cmd>)` zaehlt nur, wenn sie selbst in diesem Block steht (Issue #3159). `jeJob` wie bei `gelaufenZeilen`.
  */
-function verursacherZeilen(protokoll, herkunft) {
+function verursacherZeilen(protokoll, herkunft, { jeJob = false } = {}) {
   const zeilen = [];
+  const rot = roteImBerichtsblock(protokoll, { jeJob });
   for (const roh of String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)) {
     const zeile = roh.replace(GH_PRAEFIX, "").trimEnd();
     const analyse = CODEANALYSE_ZEILE.exec(zeile);
     if (analyse && !CODEANALYSE_HERKUNFT.has(herkunft(roh))) continue;
-    const treffer = analyse ?? VERURSACHER_ZEILE.exec(zeile) ?? QUALITY_GATE_ZEILE.exec(zeile);
+    // Die Zeile der fehlenden Ausstattung kommt nur aus dem Berichtsblock (Issue #3159), die der
+    // Vorpruefung nur aus ihrem Schritt (Issue #3160); beide unten.
+    if (EIGENE_QUELLE.some((muster) => muster.test(zeile))) continue;
+    const testdateien = TESTDATEIEN_ZEILE.exec(zeile);
+    if (testdateien && !rot(roh, testdateien[1])) continue;
+    const treffer = analyse ?? VERURSACHER_ZEILE.exec(zeile) ?? testdateien ?? EINRICHTUNGSFEHLER_ZEILE.exec(zeile)
+      ?? OHNE_MESSDATEN_ZEILE.exec(zeile) ?? QUALITY_GATE_ZEILE.exec(zeile);
     if (treffer) zeilen.push(treffer[0].trimEnd());
   }
-  return zeilen;
+  return [...zeilen, ...ausstattungImBerichtsblock(protokoll, { jeJob }), ...vorpruefungImSchritt(protokoll, herkunft)];
+}
+
+/**
+ * Die Zeilen `Fehlende Ausstattung: <Programm>` allein aus dem Schritt `VORPRUEFUNG_SCHRITT` (Issue #3160,
+ * fremder-text-steuert); dieselbe Zeile aus einem anderen Schritt ist Programmausgabe und faellt weg.
+ */
+function vorpruefungImSchritt(protokoll, herkunft) {
+  return String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)
+    .filter((roh) => herkunft(roh) === VORPRUEFUNG_SCHRITT)
+    .map((roh) => roh.replace(GH_PRAEFIX, "").trimEnd())
+    .filter((zeile) => VORPRUEFUNG_ZEILE.test(zeile));
+}
+
+/**
+ * Die Zeilen `Fehlende Ausstattung (<cmd>): …` aus dem letzten Berichtsblock von checks.mjs je Job, nur
+ * fuer ein Kommando, das derselbe Block rot nennt (Issue #3159, befehl-aus-text). Eine solche Zeile
+ * vor dem Block ist Programmausgabe und faellt weg.
+ */
+function ausstattungImBerichtsblock(protokoll, { jeJob }) {
+  return [...berichtsbloeckeJeJob(protokoll, { jeJob }).values()].flatMap((block) => {
+    const rot = new Set(block.map((zeile) => GELAUFEN_ROT.exec(zeile)?.[1]).filter(Boolean));
+    return block.map((zeile) => AUSSTATTUNG_ZEILE.exec(zeile)).filter((treffer) => treffer && rot.has(treffer[1])).map((treffer) => treffer[0].trimEnd());
+  });
+}
+
+// Was vor einer Zeile im Protokoll eines Jobs steht, das gh ueber die API liest: eine Byte-Order-Mark
+// am Anfang und der Zeitstempel (ohne Job und Schritt, anders als `gh run view --log`).
+const JOB_PROTOKOLL_PRAEFIX = /^\uFEFF?(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z ?)?/;
+// Die festen Zeilen des Jobs `entscheidung` (`entscheidungZeilen` in kit/checks.mjs, Plan #3056, E7),
+// deutsch und englisch, nur am Zeilenanfang nach dem Praefix von gh bzw. den Farbcodes von GitLab.
+const ENTSCHEIDUNG_ZEILE = /^(Behalten|Kept|Läuft neu|Runs again|Wiederholung|Repeat|Erwartete Dauer|Expected duration): (\S.*)$/;
+const ENTSCHEIDUNG_ART = {
+  Behalten: "behalten", Kept: "behalten", "Läuft neu": "neu", "Runs again": "neu",
+  Wiederholung: "wiederholung", Repeat: "wiederholung", "Erwartete Dauer": "summe", "Expected duration": "summe",
+};
+const BEHALTEN_LAUF = /^(?:Lauf|run) (\S+)$/;
+const NEU_DAUER = /^(?:erwartet|expected) (\S.*)$/;
+const DAUER_UNBEKANNT = new Set(["Dauer noch unbekannt", "duration not yet known"]);
+const SUMME_UNVOLLSTAENDIG = [" (unvollständig)", " (incomplete)"];
+const TRENNER = " — ";
+
+/** `Behalten: <cmd> — Lauf <id>` als `{ cmd, lauf }`, sonst `null`. */
+function behaltenEintrag(text) {
+  const teile = text.split(TRENNER);
+  const lauf = teile.length >= 2 ? BEHALTEN_LAUF.exec(teile.at(-1)) : null;
+  return lauf ? { cmd: teile.slice(0, -1).join(TRENNER), lauf: lauf[1] } : null;
+}
+
+/** `Läuft neu: <cmd> — <grund> — erwartet <dauer>` als `{ cmd, grund, dauer }`, ohne Dauer `null`. */
+function neuEintrag(text) {
+  const teile = text.split(TRENNER);
+  if (teile.length < 3) return null;
+  const letzter = teile.at(-1);
+  const dauer = NEU_DAUER.exec(letzter);
+  if (!dauer && !DAUER_UNBEKANNT.has(letzter)) return null;
+  return { cmd: teile[0], grund: teile.slice(1, -1).join(TRENNER), dauer: dauer ? dauer[1] : null };
+}
+
+/** `Erwartete Dauer: <dauer>` mit oder ohne Kennzeichen „unvollständig“. */
+function summeEintrag(text) {
+  const kennzeichen = SUMME_UNVOLLSTAENDIG.find((k) => text.endsWith(k));
+  return kennzeichen ? { dauer: text.slice(0, -kennzeichen.length), unvollstaendig: true } : { dauer: text, unvollstaendig: false };
+}
+
+/**
+ * Die Entscheidung aus dem Protokoll des beendeten Jobs `entscheidung` (Issue #3064, Plan #3056, E7):
+ * `behalten` je Zeile `Behalten:`, `neu` je Zeile `Läuft neu:` (Dauer `null`, wenn noch unbekannt),
+ * `wiederholung` aus der ersten Zeile `Wiederholung:` und `erwarteteDauer` aus der Summenzeile, je
+ * ohne solche Zeile leer bzw. `null`. Eine Zeile zaehlt nur am Zeilenanfang.
+ */
+function entscheidungAusProtokoll(protokoll) {
+  const antwort = { beendet: true, behalten: [], neu: [], wiederholung: null, erwarteteDauer: null };
+  for (const roh of String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)) {
+    const treffer = ENTSCHEIDUNG_ZEILE.exec(roh.replace(JOB_PROTOKOLL_PRAEFIX, "").trimEnd());
+    if (!treffer) continue;
+    const [, kopf, text] = treffer;
+    const art = ENTSCHEIDUNG_ART[kopf];
+    if (art === "behalten") {
+      const eintrag = behaltenEintrag(text);
+      if (eintrag) antwort.behalten.push(eintrag);
+    } else if (art === "neu") {
+      const eintrag = neuEintrag(text);
+      if (eintrag) antwort.neu.push(eintrag);
+    } else if (art === "wiederholung") {
+      antwort.wiederholung ??= text;
+    } else {
+      antwort.erwarteteDauer = summeEintrag(text);
+    }
+  }
+  return antwort;
+}
+
+/**
+ * Die Antwort auf einen Neustart (Issue #3064): angenommen, wenn das CLI ohne Fehler endet, sonst
+ * nicht angenommen mit seiner Meldung als Grund. Nur ein BoardError ist eine Ablehnung.
+ */
+function neustartAntwort(aufruf) {
+  try {
+    aufruf();
+  } catch (e) {
+    if (!(e instanceof BoardError)) throw e;
+    return { angenommen: false, grund: e.message };
+  }
+  return { angenommen: true };
 }
 
 // Der Messschritt der Codeanalyse (Issue #2767, Plan #2755, E1, E13), deutsch und englisch: Er schreibt
@@ -1057,12 +1278,84 @@ function messungZeilen(protokoll, herkunft) {
   return zeilen;
 }
 
+// Die Berichtszeile `gelaufen: <cmd> → <ergebnis>, …` (`berichtGelaufen` in kit/checks.mjs), deutsch
+// und englisch (Issue #2994, Plan #2669 E8). Wie die Verursacher-Zeile nur am Zeilenanfang nach dem
+// Praefix von gh bzw. den Farbcodes von GitLab.
+const GELAUFEN_ZEILE = /^(?:gelaufen|ran): \S.*? → \S.*$/;
+
+// Die Kopfzeile des Berichtsblocks von checks.mjs (`berichtKopf` in kit/checks.mjs), deutsch und englisch.
+const BERICHT_KOPF = new Set(["Fuer den Abschlussbericht:", "For the completion report:"]);
+
+// Job und Schritt aus dem Praefix von gh, ohne Praefix beide leer.
+const GH_JOB_SCHRITT = /^([^\t\n]*)\t([^\t\n]*)\t/;
+
+/**
+ * Die Berichtszeilen `gelaufen:` eines Protokolls, ohne Praefix; ohne Treffer leer. Gelesen wird je
+ * Job nur der letzte Berichtsblock von checks.mjs, also was nach der letzten Kopfzeile steht, und
+ * davon nur, was im Schritt dieser Kopfzeile steht (Issue #3017). checks.mjs sammelt die Ausgabe
+ * seiner Pruefkommandos ein und schreibt sie vor dem Block; was ein Test, seine Testdaten oder eine
+ * Abhaengigkeit ausgeben, steht darum nie hinter der letzten Kopfzeile. Eine Zeile
+ * `gelaufen: <cmd> → gruen` davor ist fremde Programmausgabe und kein Pruefergebnis, auch wenn ihr
+ * eine nachgemachte Kopfzeile vorangeht. Mit `jeJob` traegt das Protokoll das Praefix von gh und
+ * nennt mehrere Jobs, sonst ist es das Protokoll eines Jobs.
+ */
+function gelaufenZeilen(protokoll, { jeJob = false } = {}) {
+  return [...gelaufenJeJob(protokoll, { jeJob }).values()].flat();
+}
+
+/** Der Job einer Zeile aus dem Praefix von gh; mit `jeJob = false` (ein Job je Protokoll) leer. */
+const jobDerZeile = (roh, jeJob) => (jeJob ? GH_JOB_SCHRITT.exec(roh)?.[1] : null) ?? "";
+
+/** Die Berichtszeilen `gelaufen:` je Job, wie `gelaufenZeilen` sie liest: Job -> Zeilen. */
+function gelaufenJeJob(protokoll, { jeJob }) {
+  return new Map([...berichtsbloeckeJeJob(protokoll, { jeJob })].map(([job, block]) => [job, block.map((zeile) => GELAUFEN_ZEILE.exec(zeile)?.[0]).filter(Boolean)]));
+}
+
+/** Der letzte Berichtsblock von checks.mjs je Job, ohne Praefix: Job -> Zeilen (`berichtsblockEinesJobs`). */
+function berichtsbloeckeJeJob(protokoll, { jeJob }) {
+  const jobs = new Map();
+  for (const roh of String(protokoll).replaceAll(ANSI, "").split(/\r?\n/)) {
+    const job = jobDerZeile(roh, jeJob);
+    const schritt = (jeJob ? GH_JOB_SCHRITT.exec(roh)?.[2] : null) ?? "";
+    if (!jobs.has(job)) jobs.set(job, []);
+    jobs.get(job).push({ schritt, zeile: roh.replace(GH_PRAEFIX, "").trimEnd() });
+  }
+  return new Map([...jobs].map(([job, liste]) => [job, berichtsblockEinesJobs(liste)]));
+}
+
+// Das Kommando einer roten Berichtszeile, gleich in welcher Sprache.
+const GELAUFEN_ROT = /^(?:gelaufen|ran): (.+?) → (?:rot|red)\b/;
+
+/**
+ * Ob `cmd` im letzten Berichtsblock von checks.mjs des Jobs der Zeile `roh` rot gelaufen ist
+ * (Issue #3051, befehl-aus-text): Nur dann ist eine Zeile `Rote Testdateien (<cmd>)` ein Ergebnis
+ * des Kits. Der Berichtsblock steht hinter der Ausgabe der Pruefkommandos (Issue #3017); fremde
+ * Programmausgabe kann ein Kommando darum nicht rot machen, das nicht als Pruefung gelaufen ist.
+ */
+function roteImBerichtsblock(protokoll, { jeJob }) {
+  const rot = new Map([...gelaufenJeJob(protokoll, { jeJob })].map(([job, zeilen]) => [
+    job, new Set(zeilen.map((zeile) => GELAUFEN_ROT.exec(zeile)?.[1]).filter(Boolean)),
+  ]));
+  return (roh, cmd) => rot.get(jobDerZeile(roh, jeJob))?.has(cmd) ?? false;
+}
+
+/** Die Zeilen nach der letzten Kopfzeile eines Jobs, soweit sie im Schritt der Kopfzeile stehen; ohne Kopfzeile nichts. */
+function berichtsblockEinesJobs(liste) {
+  const kopf = liste.findLastIndex(({ zeile }) => BERICHT_KOPF.has(zeile.trim()));
+  if (kopf < 0) return [];
+  const danach = liste.slice(kopf + 1);
+  const ende = danach.findIndex(({ schritt }) => schritt !== liste[kopf].schritt);
+  return (ende < 0 ? danach : danach.slice(0, ende)).map(({ zeile }) => zeile);
+}
+
 // Die Zeilen, die checks.mjs je roter Pruefung schreibt (Issue #2090): `Fund (<cmd>): …` mit der
 // ersten Zeile des Funds und bei einem Fund an der Umgebung `Umgebung (<cmd>): <Handgriff>`. Wie
 // die Verursacher-Zeile nur am Zeilenanfang nach dem Praefix (Issue #2670).
 const FUND_ZEILE = /^(?:Fund|Finding) \((.*?)\): (.*)$/;
 const UMGEBUNG_ZEILE = /^(?:Umgebung|Environment) \((.*?)\): (.*)$/;
 const VERURSACHER_TEILE = /^(?:Verursacher|Causers) \((.*?)\): (.*)$/;
+const TESTDATEIEN_TEILE = /^(?:Rote Testdateien|Red test files) \((.*?)\): (.*)$/;
+const AUSSTATTUNG_TEILE = /^(?:Fehlende Ausstattung|Missing equipment) \((.*?)\): (.*)$/;
 // Was gh vor jede Zeile von --log und --log-failed setzt: Job, Schritt (Gruppe 1), Zeitstempel.
 const GH_PRAEFIX = /^[^\t\n]*\t([^\t\n]*)\t\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/;
 /** Die Laenge, auf die ein Fund gekuerzt wird — dieselbe wie `fund` in der Zusammenfassung (E2). */
@@ -1083,11 +1376,14 @@ function verursacherEintragen(eintrag, text) {
   if (nummern.length === 0 && text.trim() !== "") eintrag.hinweis = text.trim();
 }
 
+/** Die Testdateien aus dem Text der Zeile `Rote Testdateien (<cmd>): a, b` (Issue #3024). */
+const testdateienListe = (text) => text.split(",").map((d) => d.trim()).filter((d) => /^test\/\S+$/.test(d));
+
 /** Der Wortlaut eines Funds: die Zeile und die folgenden bis zur naechsten `$ `- oder Kit-Zeile. */
 function fundWortlaut(zeilen, ab, erste) {
   const teile = [erste];
   for (const zeile of zeilen.slice(ab + 1)) {
-    if (zeile.startsWith("$ ") || FUND_ZEILE.test(zeile) || UMGEBUNG_ZEILE.test(zeile) || VERURSACHER_TEILE.test(zeile)) break;
+    if (zeile.startsWith("$ ") || FUND_ZEILE.test(zeile) || UMGEBUNG_ZEILE.test(zeile) || VERURSACHER_TEILE.test(zeile) || TESTDATEIEN_TEILE.test(zeile) || AUSSTATTUNG_TEILE.test(zeile)) break;
     teile.push(zeile);
   }
   while (teile.length > 1 && teile.at(-1).trim() === "") teile.pop();
@@ -1097,10 +1393,14 @@ function fundWortlaut(zeilen, ab, erste) {
 /**
  * Die roten Eintraege aus dem Protokoll eines Jobs (Issue #2094, Plan #2087, A5), in der Form
  * der roten Eintraege der Zusammenfassung: `cmd`, `fund` im Wortlaut, `art`, bei `umgebung`
- * der `handgriff`, die Verursacher-`pakete`, ein `hinweis` ohne Paket und der Link `protokoll`.
+ * der `handgriff`, die Verursacher-`pakete`, ein `hinweis` ohne Paket, die roten `testdateien`
+ * (Issue #3024) und der Link `protokoll`. Die Zeile der roten Testdateien zaehlt nur fuer ein Kommando,
+ * das der letzte Berichtsblock ihres Jobs rot nennt (Issue #3051); `jeJob` wie bei `gelaufenZeilen`.
  */
-function fundeAusProtokoll(protokoll, link) {
-  const zeilen = String(protokoll).replaceAll(ANSI, "").split(/\r?\n/).map((z) => z.replace(GH_PRAEFIX, "").trimEnd());
+function fundeAusProtokoll(protokoll, link, { jeJob = false } = {}) {
+  const roh = String(protokoll).replaceAll(ANSI, "").split(/\r?\n/);
+  const zeilen = roh.map((z) => z.replace(GH_PRAEFIX, "").trimEnd());
+  const rot = roteImBerichtsblock(protokoll, { jeJob });
   const eintraege = new Map();
   zeilen.forEach((zeile, i) => {
     const fund = FUND_ZEILE.exec(zeile);
@@ -1113,12 +1413,20 @@ function fundeAusProtokoll(protokoll, link) {
       Object.assign(fundEintrag(eintraege, umgebung[1], link), { art: "umgebung", handgriff: umgebung[2].trim() });
       return;
     }
+    const testdateien = TESTDATEIEN_TEILE.exec(zeile);
+    if (testdateien) {
+      // Nur fuer ein Kommando, das der Berichtsblock rot nennt; sonst fremde Ausgabe (Issue #3051).
+      if (!rot(roh[i], testdateien[1])) return;
+      const eintrag = fundEintrag(eintraege, testdateien[1], link);
+      eintrag.testdateien = [...new Set([...(eintrag.testdateien ?? []), ...testdateienListe(testdateien[2])])];
+      return;
+    }
     const verursacher = VERURSACHER_TEILE.exec(zeile);
     if (verursacher) verursacherEintragen(fundEintrag(eintraege, verursacher[1], link), verursacher[2]);
   });
-  return [...eintraege.values()].map(({ cmd, ergebnis, fund, art, handgriff, pakete, hinweis, protokoll: p }) => ({
+  return [...eintraege.values()].map(({ cmd, ergebnis, fund, art, handgriff, pakete, hinweis, testdateien, protokoll: p }) => ({
     cmd, ergebnis, fund, art, ...(handgriff === undefined ? {} : { handgriff }), pakete,
-    ...(hinweis === undefined ? {} : { hinweis }), protokoll: p,
+    ...(hinweis === undefined ? {} : { hinweis }), ...(testdateien?.length > 0 ? { testdateien } : {}), protokoll: p,
   }));
 }
 
@@ -1134,6 +1442,9 @@ function jobLink(adresse, muster, ersatz) {
 // ============================================================
 // GitLab-Adapter
 // ============================================================
+
+// Eintraege je Seite fuer `listAlleMitBody`: die Obergrenze der GitLab-API fuer `per_page`.
+const GITLAB_SEITE = 100;
 
 class GitLabIssueTracker {
   constructor(config) { this._cfg = config; }
@@ -1246,6 +1557,21 @@ class GitLabIssueTracker {
     // Mit Status-Filter gilt die Board-Reihenfolge (relative_position, s. o.);
     // ungefiltert bleibt die stabile numerische Sortierung.
     return status ? mapped : mapped.sort((a, b) => Number(a.id) - Number(b.id));
+  }
+
+  /**
+   * Alle Issues jedes Zustands mit Body, ohne Spalte (Issue #3028), wie beim GitHub-Adapter.
+   * `glab issue list` liefert ohne `--all` nur offene und je Seite hoechstens `--per-page`
+   * Eintraege; gelesen wird darum Seite fuer Seite, bis eine nicht mehr voll ist.
+   */
+  async listAlleMitBody() {
+    const alle = [];
+    for (let seite = 1; ; seite += 1) {
+      const items = execJSON("glab", ["issue", "list", "--output", "json", "--all", "--per-page", String(GITLAB_SEITE), "--page", String(seite)]);
+      const teil = Array.isArray(items) ? items : [];
+      alle.push(...teil.map((i) => ({ id: String(i.iid), title: i.title, body: i.description ?? "" })));
+      if (teil.length < GITLAB_SEITE) return alle;
+    }
   }
 
   async moveIssue(id, to) {
@@ -1376,10 +1702,24 @@ class GitLabCodeHost {
       gestartet: ciStartzeit(job.started_at),
       id: job.id ?? null,
       ...abgebrochenFeld(job.status),
+      ...endzeitFeld(job.finished_at),
     }));
     return {
       status: ciGesamturteil(jobs), adresse: detail.web_url ?? liste[0].web_url ?? null, jobs, laeufe: [liste[0].id],
     };
+  }
+
+  /**
+   * Der eingestellte Konfigurationspfad der Pipeline (`ci_config_path`, Issue #3115): aus den
+   * Einstellungen des Projekts, nicht aus dem Repository. Leer ist die Vorgabe `.gitlab-ci.yml`.
+   * Fehlt das Feld in der Antwort, etwa ohne ausreichende Rechte, ist der Pfad unbekannt: BoardError.
+   */
+  async getCiKonfigPfad() {
+    const projekt = ciJSON("glab", ["api", "projects/:id"]);
+    if (!projekt || typeof projekt !== "object" || !("ci_config_path" in projekt)) {
+      throw new BoardError(t("ciPfadFehlt"));
+    }
+    return String(projekt.ci_config_path ?? "");
   }
 
   /** Bricht die Pipeline `kennung` ab (Issue #2511, Plan #2503 E6); ein Fehler von glab wird zum BoardError. */
@@ -1389,12 +1729,41 @@ class GitLabCodeHost {
   }
 
   /**
+   * Startet die fehlgeschlagenen und abgebrochenen Jobs der Pipeline `kennung` neu (Issue #3064, Plan
+   * #3056, E9), ueber den Neustart der Pipeline in der API. Antwort wie bei GitHub.
+   */
+  async rerunFailedJobs(kennung) {
+    return neustartAntwort(() => ciText("glab", ["api", `projects/:id/pipelines/${kennung}/retry`, "-X", "POST"]));
+  }
+
+  /**
+   * Die Zeilen des Jobs `entscheidung` der Pipeline `kennung` (Issue #3064, Plan #3056, E7), sobald er
+   * beendet ist. Wurde der Job wiederholt, zaehlt der juengste. Antwort wie bei GitHub.
+   */
+  async getEntscheidung(kennung) {
+    const detail = ciJSON("glab", [
+      "ci", "get", "--pipeline-id", String(kennung), "--with-job-details", "--output", "json",
+    ]);
+    const job = (Array.isArray(detail.jobs) ? detail.jobs : [])
+      .filter((j) => j.name === ENTSCHEIDUNG_JOB)
+      .reduce((juengster, j) => (juengster === null || Number(j.id) > Number(juengster.id) ? j : juengster), null);
+    if (!job) return null;
+    if (!GITLAB_CI_BEENDET.has(job.status)) return { beendet: false };
+    return entscheidungAusProtokoll(ciText("glab", ["ci", "trace", String(job.id)]));
+  }
+
+  /**
    * Die Zeilen `Verursacher (<cmd>): …` und die des Quality Gates aus dem Protokoll des Jobs `id` (E6,
    * Issue #2362). Das Protokoll nennt keinen Schritt, die Herkunft einer Zeile der Codeanalyse ist
    * der Name `job` des Jobs aus `getCiStatus` (Issue #2677).
    */
   async getVerursacher(id, { job = null } = {}) {
     return verursacherZeilen(ciText("glab", ["ci", "trace", String(id)]), () => job);
+  }
+
+  /** Die Berichtszeilen `gelaufen: <cmd> → <ergebnis>` aus dem Protokoll des Jobs `id` (Issue #2994, Plan #2669 E8). */
+  async getGelaufen(id) {
+    return gelaufenZeilen(ciText("glab", ["ci", "trace", String(id)]));
   }
 
   /**
@@ -1832,8 +2201,17 @@ class LocalCodeHost {
   // Ohne Build-Dienst laeuft dort nichts, das abzubrechen waere (Issue #2511, Plan #2503 E6).
   async cancelRun() { return { abgebrochen: true }; }
 
+  // Ebenso nichts, das neu zu starten waere (Issue #3064): kein Fehler, aber nicht angenommen.
+  async rerunFailedJobs() { return { angenommen: false, grund: t("neustartOhneBuildDienst") }; }
+
+  // Ebenso kein Job `entscheidung` (Issue #3064).
+  async getEntscheidung() { return null; }
+
   // Ohne Build-Dienst gibt es kein Protokoll, also keine Verursacher.
   async getVerursacher() { return []; }
+
+  // Ebenso keine Berichtszeilen (Issue #2994).
+  async getGelaufen() { return []; }
 
   // Ebenso keine Messung der Codeanalyse (Issue #2767).
   async getCodeanalyseMessung() { return []; }
@@ -1858,28 +2236,24 @@ const TOOLBOX_COLUMN_TO_STATUS = Object.fromEntries(
   Object.entries(TOOLBOX_STATUS_TO_COLUMN).map(([s, c]) => [c, s])
 );
 
-/** Die Kommandos der Achse `app`, die den Zugang der App benutzen (Plan #2310 E13). */
-const APP_ZUGANG_BEFEHLE = Object.freeze(["decide", "continue", "mark", "unmark"]);
-
 /**
- * Der Zugang der App aus `KIT_APP_TOKEN` (Issue #2345, Plan #2310 E13), sonst null: Er gilt nur
- * fuer `app decide`, `app continue`, `app mark` und `app unmark` (Issue #2452) und nur ohne
- * `KIT_AGENT_MODEL`. Der Hauptprozess der App setzt die Variable allein fuer diese Aufrufe; Config
- * und `tokens.json` tragen sie nie.
+ * Die Datei mit dem eigenen Zugang des Kits im Ordner des globalen Logins (Issue #3300, Plan #3293
+ * E8), in derselben Form wie `tokens.json`. SYNC: KIT_TOKEN_DATEI in kit/board/doctor.mjs, der den
+ * Adapter nur dynamisch laedt.
  */
-function appZugangToken(env, argv) {
-  if ((env?.KIT_AGENT_MODEL || "").trim() !== "") return null;
-  if (argv[0] !== "app" || !APP_ZUGANG_BEFEHLE.includes(argv[1])) return null;
-  return (env?.KIT_APP_TOKEN || "").trim() || null;
-}
+export const KIT_TOKEN_DATEI = "kit-token.json";
 
 /**
  * Loest das kanban-kit-Token pro App auf (#135). Reine Funktion: cfg, env und readFile werden
  * injiziert, damit die Precedence ohne Dateisystem testbar ist. Erste Fundstelle gewinnt:
  *   1. env.TBX_TOKEN (getrimmt)
- *   2. cfg.toolbox.tokenFile — Datei lesen, Inhalt trimmen (Pfad relativ zum cwd)
- *   3. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/tokens.json .token (globaler tbx-Login, #367)
- * Vor allen dreien steht env.KIT_APP_TOKEN, der Zugang der App (siehe appZugangToken).
+ *   2. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/kit-token.json .token — der eigene Zugang des
+ *      Kits, getrennt vom Login des Menschen (Issue #3300, Plan #3293 E8). Gelesen wird sie nur,
+ *      wenn `vorhanden` sie meldet (Vorgabe existsSync); leer oder kaputt zaehlt wie fehlend.
+ *   3. cfg.toolbox.tokenFile — Datei lesen, Inhalt trimmen (Pfad relativ zum cwd)
+ *   4. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/tokens.json .token (globaler tbx-Login, #367)
+ * Den Zugang der App aus `KIT_APP_TOKEN` gibt es nicht mehr (Issue #3304, Plan #3293 E7): Sein
+ * Wert ist fuer keinen Aufruf ein Zugang.
  * Fail-fast: ein Klartext-Token in der Config (cfg.toolbox.token) bricht immer ab —
  * Secrets gehoeren nicht ins eingecheckte Repo.
  *
@@ -1890,7 +2264,7 @@ function appZugangToken(env, argv) {
  * derselben Projektkonfiguration stammt. Ohne `host` (nur die Frage, ob ein Token da ist)
  * entfaellt sie; jede Anfrage ans Board gibt ihn mit.
  */
-export function resolveToolboxToken({ cfg, env, readFile, argv = [], host }) {
+export function resolveToolboxToken({ cfg, env, readFile, host, vorhanden = existsSync }) {
   if (cfg?.toolbox?.token) {
     throw new BoardError(t("klartextToken"));
   }
@@ -1900,11 +2274,11 @@ export function resolveToolboxToken({ cfg, env, readFile, argv = [], host }) {
     return token;
   };
 
-  const appToken = appZugangToken(env, argv);
-  if (appToken) return gebunden("quelleApp", appToken);
-
   const envToken = (env?.TBX_TOKEN || "").trim();
   if (envToken) return gebunden("quelleUmgebung", envToken);
+
+  const kitToken = vorhanden(join(dir, KIT_TOKEN_DATEI)) ? gespeichertesToken(readFile, join(dir, KIT_TOKEN_DATEI)) : "";
+  if (kitToken) return gebunden("quelleKit", kitToken);
 
   const tokenFile = cfg?.toolbox?.tokenFile;
   if (tokenFile) {
@@ -1920,14 +2294,23 @@ export function resolveToolboxToken({ cfg, env, readFile, argv = [], host }) {
     return fileToken;
   }
 
-  let storedToken = "";
-  try {
-    const tokens = JSON.parse(readFile(join(dir, "tokens.json")));
-    if (typeof tokens?.token === "string") storedToken = tokens.token.trim();
-  } catch { /* kein oder kaputter tbx-Login — faellt in die Fehlermeldung unten */ }
+  const storedToken = gespeichertesToken(readFile, join(dir, "tokens.json"));
   if (storedToken) return gebunden("quelleLogin", storedToken);
 
   throw new BoardError(t("keinToken"));
+}
+
+/**
+ * Das Feld `token` einer Datei der Form von `tokens.json`, getrimmt; fehlt sie, ist sie kaputt oder
+ * leer, ein leerer Text. Derselbe Leser fuer den Login des Menschen und den Zugang des Kits (Issue #3300).
+ */
+function gespeichertesToken(readFile, pfad) {
+  try {
+    const tokens = JSON.parse(readFile(pfad));
+    return typeof tokens?.token === "string" ? tokens.token.trim() : "";
+  } catch {
+    return ""; // keine oder kaputte Datei — die naechste Quelle oder die Fehlermeldung greift
+  }
 }
 
 /** Der Ursprung einer Adresse (Schema, Host, Port), bei einer unlesbaren Adresse null. */
@@ -2032,8 +2415,8 @@ function kommentarKennung(daten) {
  * Issue-Tracker gegen das eigene Toolbox-Kanban-Board. Zwei-Achsen-Modell (#368): der Code liegt
  * weiter auf GitHub (codeHost bleibt github), nur der Issue-Tracker ist das Board.
  *
- * Auth: Token per resolveToolboxToken() (TBX_TOKEN > toolbox.tokenFile > globaler tbx-Login,
- * #135); Host aus ~/.config/toolbox-cli/config.json (dieselbe Quelle wie das tbx-CLI, #367),
+ * Auth: Token per resolveToolboxToken() (TBX_TOKEN > kit-token.json > toolbox.tokenFile > globaler
+ * tbx-Login, #135, #3300); Host aus ~/.config/toolbox-cli/config.json (dieselbe Quelle wie das tbx-CLI, #367),
  * per config.toolbox.host ueberschreibbar; jedes Token geht nur an den Host dieser config.json
  * (#2573, #2873), und keiner Weiterleitung wird gefolgt (#2573). Alle Aufrufe tragen den Header X-Kanban-Token,
  * unbeaufsichtigt zusaetzlich X-Agent-Model als Selbstauskunft (siehe agentModelHeader) und
@@ -2079,7 +2462,6 @@ export class ToolboxIssueTracker {
       cfg: this._cfg,
       env: process.env,
       readFile: (path) => readFileSync(path, "utf-8"),
-      argv: process.argv.slice(2),
       host: this._host(),
     });
   }
@@ -2685,6 +3067,94 @@ export class ToolboxIssueTracker {
       return { ok: false, status: e?.status ?? null, fehler: e?.message ?? String(e) };
     }
   }
+
+  // ------------------------------------------------------------
+  // Der Veroeffentlichungsauftrag an der Tafel (Issue #3301, Plan #3293, E1, E8, E11)
+  // ------------------------------------------------------------
+  // Vier Aufrufe gegen den Wortlaut der Vertraege V1, V2, V3 und V5, alle ueber `_fetch` und
+  // damit an den bestaetigten Host gebunden. V4, die Bestaetigung selbst, gehoert dem Menschen
+  // und der App: Das Kit kennt sie nicht. Die anderen Tracker haben diese Methoden nicht; ein
+  // Aufrufer fragt vorher `issueTracker` ab.
+
+  /**
+   * Die Art des eigenen Zugangs (V1, `GET /api/kanban/access`): `"KIT"`, `"STANDARD"` oder
+   * `"APP"`, bei jeder anderen Antwort und bei jedem Fehler `null`, ohne Ausnahme — der
+   * Aufrufer laesst den Auftrag dann mit `shared-login` warten (E8).
+   */
+  async zugangArt() {
+    try {
+      const res = await this._fetch("/api/kanban/access", { hoechstensVersuche: 2 });
+      const kind = (await res.json())?.kind;
+      return ZUGANG_ARTEN.includes(kind) ? kind : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Legt den Eintrag des Auftrags an (V2) und sendet genau die sechs Felder des Vertrags; liefert `{ id }`. */
+  async auftragAnlegen(felder) {
+    const rumpf = Object.fromEntries(AUFTRAG_FELDER.map((name) => [name, felder?.[name]]));
+    const pfad = "/api/kanban/publish-orders";
+    const res = await this._auftragAufruf("POST", pfad, () => this._fetch(pfad, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(rumpf),
+    }));
+    const antwort = await res.json().catch(() => null);
+    const id = antwort?.id;
+    if (typeof id !== "string" && typeof id !== "number") {
+      throw new BoardError(t("auftragAntwortUnerwartet", { pfad, antwort: JSON.stringify(antwort) }));
+    }
+    return { id: String(id) };
+  }
+
+  /** Der Eintrag des Auftrags zur `runId` (V3), wie die Tafel ihn liefert; ohne Eintrag (`404`) `null`. */
+  async auftragLesen(runId) {
+    const pfad = `/api/kanban/publish-orders/${encodeURIComponent(runId)}`;
+    try {
+      const res = await this._fetch(pfad);
+      return await res.json();
+    } catch (e) {
+      if (e instanceof BoardError && e.status === 404) return null;
+      throw auftragFehler(e, "GET", pfad);
+    }
+  }
+
+  /** Setzt den Stand des Eintrags `id` (V5): `state`, `reason` (ohne Grund `null`) und `text`. */
+  async auftragStand(id, { state, reason = null, text } = {}) {
+    const pfad = `/api/kanban/publish-orders/${encodeURIComponent(id)}/state`;
+    await this._auftragAufruf("POST", pfad, () => this._fetch(pfad, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state, reason, text }),
+    }));
+  }
+
+  /** Ein Aufruf zum Auftrag; ein Fehler nennt Methode und Adresse (siehe auftragFehler). */
+  async _auftragAufruf(methode, pfad, aufruf) {
+    try {
+      return await aufruf();
+    } catch (e) {
+      throw auftragFehler(e, methode, pfad);
+    }
+  }
+}
+
+/** Die Arten des Zugangs, die V1 kennt (Plan #3293, E8). */
+const ZUGANG_ARTEN = Object.freeze(["KIT", "STANDARD", "APP"]);
+
+/** Die sechs Felder, die V2 annimmt, in der Reihenfolge des Vertrags (Plan #3293). */
+const AUFTRAG_FELDER = Object.freeze(["runId", "commit", "mergeProduction", "requestedOn", "requestedAt", "expiresAt"]);
+
+/**
+ * Ein Fehler eines Aufrufs zum Auftrag mit Methode und Adresse davor; Status, Netzfehler und
+ * Rueckmeldung bleiben, damit der Aufrufer eine Abweisung daran erkennt (wie `_fehler`).
+ */
+function auftragFehler(e, methode, pfad) {
+  const fehler = new BoardError(t("auftragFehler", { methode, pfad, grund: e?.message ?? String(e) }), e?.rueckmeldung);
+  fehler.status = e?.status ?? null;
+  fehler.netz = e?.netz ?? null;
+  return fehler;
 }
 
 

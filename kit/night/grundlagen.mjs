@@ -188,7 +188,8 @@ export function vergleicheText(a, b) {
 export function laufArt(args) {
   // Der Veroeffentlichungslauf (Issue #2702, Plan #2642, E14).
   if (args?.veroeffentlichung) return "veroeffentlichung";
-  if (args?.kartenpruefung) return "card-check";
+  // Die Uebertragung (Issue #3242) teilt Sperre und Kit-Stand mit der Pruefung je Karte.
+  if (args?.kartenpruefung || args?.uebertragung) return "card-check";
   if (args?.reparatur) return "reparatur";
   if (args?.pruefen) return "pruefung";
   return args?.kette ? "kette" : "implementierung";
@@ -266,6 +267,10 @@ const SCHALTER_FLAGS = {
   // Die Pruefung je fertiger Karte und ihre Wiederholung desselben Stands (Issue #2149, Plan #2145, E1, E2).
   "--card-check": "kartenpruefung",
   "--again": "nochmal",
+  // Die Uebertragung ohne Pruefung in Pro mit Build-Dienst (Issue #3242, Plan #3219, E2, E3, E17).
+  "--card-transfer": "uebertragung",
+  // Die Wiederholung mit vollem Prueflauf statt Behalten (Issue #3065, Plan #3056, E10).
+  "--full": "voll",
   // Der Start aus den Git-Hooks prueft nur bei einem Commit mit Karte (Issue #2509, Plan #2503, E2).
   "--from-hook": "ausHook",
   // Der Mensch bricht eine laufende Pruefung je Karte ab (Issue #2517, Plan #2503, E4, E9), mit
@@ -358,7 +363,7 @@ export function parseArgs(argv, env = process.env) {
   // max bleibt bewusst null: Der Default haengt am Modus, und der steht erst fest,
   // wenn alle Flags gelesen sind. Ein unbedingtes 10 hier machte einen modusabhaengigen
   // Wert von einem gesetzten ununterscheidbar (Issue #517). pruefeArgs loest ihn auf.
-  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, nochmal: false, ausHook: false, abbrechen: false, taktgeber: false, veroeffentlichung: false, auftrag: false, mergeProduction: false, fortsetzen: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null, maxTasks: null, taktgeberNochmal: null, dialog: false, dialogTeil: null,
+  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, uebertragung: false, nochmal: false, voll: false, ausHook: false, abbrechen: false, taktgeber: false, veroeffentlichung: false, auftrag: false, mergeProduction: false, fortsetzen: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null, maxTasks: null, taktgeberNochmal: null, dialog: false, dialogTeil: null,
     // Die Kennung eines Durchgangs des Taktgebers (Issue #2438, Plan #2427, A4): eine Variable,
     // die ein Mensch nicht tippt. Mit ihr nehmen Prueflauf und Kette die mit --card genannte
     // Karte ohne Kennzeichen an.
@@ -463,7 +468,7 @@ function pruefeArgs(args) {
 
 // Die Zahl der Aufgaben gilt nur der Umsetzung aus Ready (Plan #2393, E3): neben --max waeren es zwei
 // Grenzen mit verschiedener Zaehlung, und die uebrigen Laeufe setzen keine Aufgaben aus Ready um.
-const OHNE_AUFGABEN_GRENZE = [["kette", "--chain"], ["pruefen", "--check"], ["kartenpruefung", "--card-check"], ["vorbereiten", "--prepare"], ["veroeffentlichung", "--publish-run"]];
+const OHNE_AUFGABEN_GRENZE = [["kette", "--chain"], ["pruefen", "--check"], ["kartenpruefung", "--card-check"], ["uebertragung", "--card-transfer"], ["vorbereiten", "--prepare"], ["veroeffentlichung", "--publish-run"]];
 
 function pruefeAufgabenGrenze(args) {
   if (args.maxTasks === null) return;
@@ -524,14 +529,19 @@ function pruefeVorbereitung(args) {
 }
 
 // Die Pruefung je Karte ist ein eigener Lauf (Issue #2149): keine Kette, kein Prueflauf, keine
-// Vorbereitung, keine Vorschau; nur `--detach` darf dazu. `--again`, `--from-hook` und `--abort` gelten nur fuer sie; der Abbruch laeuft
+// Vorbereitung, keine Vorschau; nur `--detach` darf dazu. `--again`, `--full`, `--from-hook` und `--abort` gelten nur fuer sie; der Abbruch laeuft
 // im Vordergrund und allein.
 function pruefeKartenpruefung(args) {
   if (args.kartenpruefung && (args.kette || args.pruefen || args.vorbereiten || args.dryRun)) fail(t("kartenpruefungAllein"));
   if (args.nochmal && !args.kartenpruefung) fail(t("nochmalOhneKartenpruefung"));
+  // `--full` verlangt den vollen Prueflauf nur fuer eine Wiederholung (Issue #3065, Plan #3056, E10).
+  if (args.voll && !(args.kartenpruefung && args.nochmal)) fail(t("vollOhneNochmal"));
   if (args.ausHook && !args.kartenpruefung) fail(t("ausHookOhneKartenpruefung"));
   if (args.abbrechen && !args.kartenpruefung && !args.veroeffentlichung) fail(t("abbrechenOhneKartenpruefung"));
-  if (args.abbrechen && (args.nochmal || args.ausHook || args.losloesen)) fail(t("abbrechenAllein"));
+  if (args.abbrechen && (args.nochmal || args.voll || args.ausHook || args.losloesen)) fail(t("abbrechenAllein"));
+  // Die Uebertragung ist ein eigener Lauf (Issue #3242): nur `--detach` darf dazu.
+  if (args.uebertragung && (args.kartenpruefung || args.kette || args.pruefen || args.vorbereiten || args.dryRun || args.nochmal || args.voll || args.ausHook
+    || args.abbrechen || args.reparatur !== null || args.taktgeber || args.dialog || args.veroeffentlichung || args.karte !== null)) fail(t("uebertragungAllein"));
 }
 
 // Der Reparaturlauf (Issue #2153) setzt genau eine Karte um, gestartet vom Kreislauf der Pruefung je
@@ -614,6 +624,12 @@ export const ZUSTAND = {
   // den gemerkten Pfad muesste sie ihn ein zweites Mal zusammensetzen, und zwei Herleitungen
   // desselben Pfades liefen bei der ersten Aenderung auseinander.
   CONFIG_PATH: null,
+
+  // Die gemeinsame Datei, aus der `config` gelesen wird (Issue #2988, Plan #2669, A8): im Kind des
+  // Kit-Stands die Datei des Stands, gesetzt von `standConfigQuelleSetzen` in kit/night/kitstand.mjs,
+  // sonst null — dann gilt CONFIG_PATH. CONFIG_PATH bleibt die Datei der Hauptkopie: Aus ihr leitet
+  // `hauptWurzel()` die Hauptkopie ab, und neben ihr liegen die persoenlichen Dateien.
+  CONFIG_QUELLE: null,
 
   // Die Kennung des Laufs in jeder Zeile des Tagesprotokolls (Issue #1090, E16). Laufen Kette
   // und Prueflauf gleichzeitig, schreiben sie in dieselbe Tagesdatei; erst die Kennung trennt
@@ -1508,9 +1524,11 @@ function normalisiertMitHinweisen(roh, optionen) {
  */
 const testOptionen = () => (process.env.KIT_TEST_FESTE_WERTE === "1" ? { streichen: false } : {});
 
-export function ladeConfigMitOverrides(sharedPfad) {
+export function ladeConfigMitOverrides(sharedPfad, { lokalVon = null } = {}) {
   const shared = normalisiertMitHinweisen(JSON.parse(readFileSync(sharedPfad, "utf-8")), testOptionen());
-  const lokalPfad = join(dirname(sharedPfad), "workflow.config.local.json");
+  // Mit `lokalVon` liegt die persoenliche Datei dort (Issue #2988, Plan #2669, A8): Der Kit-Stand ist
+  // ohne Spiegel angelegt, persoenlich gilt die Hauptkopie.
+  const lokalPfad = join(lokalVon ?? dirname(sharedPfad), "workflow.config.local.json");
   if (!existsSync(lokalPfad)) return shared;
 
   let local;
@@ -1523,6 +1541,22 @@ export function ladeConfigMitOverrides(sharedPfad) {
   }
 
   return mischeErlaubteFelder(shared, normalisiertMitHinweisen(local, { sprache: shared.language ?? shared.sprache, ...testOptionen() }));
+}
+
+/**
+ * Woher ein Leser des Laufs die Einstellungen nimmt (Issue #2988, Plan #2669, A8): `pfad` ist die
+ * gemeinsame Datei — im Kind des Kit-Stands `ZUSTAND.CONFIG_QUELLE`, sonst die der Hauptkopie
+ * `repoRoot` —, `lokalVon` das Verzeichnis der persoenlichen Dateien, immer das der Hauptkopie.
+ */
+export function laufConfigQuelle(repoRoot = process.cwd()) {
+  const haupt = join(repoRoot, ".claude", "workflow.config.json");
+  return { pfad: ZUSTAND.CONFIG_QUELLE ?? haupt, lokalVon: dirname(haupt), haupt };
+}
+
+/** Die Einstellungen des Laufs aus `laufConfigQuelle(repoRoot)`, mit den persoenlichen der Hauptkopie. */
+export function ladeLaufConfig(repoRoot = process.cwd()) {
+  const { pfad, lokalVon } = laufConfigQuelle(repoRoot);
+  return ladeConfigMitOverrides(pfad, { lokalVon });
 }
 
 /**

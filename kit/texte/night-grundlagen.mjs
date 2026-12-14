@@ -34,9 +34,11 @@ export const TEXTE = Object.freeze({
     vorbereitenAllein: "--prepare faehrt nur die Vorbereitung — ohne --chain, --check und --dry-run.",
     losloesenDryRun: "--detach startet einen Lauf losgeloest — der Dry-Run startet nichts.",
     kartenpruefungAllein: "--card-check faehrt nur die Pruefung je Karte — ohne --chain, --check, --prepare und --dry-run.",
+    uebertragungAllein: "--card-transfer faehrt nur die Uebertragung — allein oder mit --detach.",
     reparaturAllein: "--repair setzt genau eine Reparaturkarte um — ohne --chain, --check, --prepare, --card-check und --dry-run.",
     reparaturNummer: "--repair braucht eine Kartennummer (etwa --repair 42)",
     nochmalOhneKartenpruefung: "--again gilt nur mit --card-check.",
+    vollOhneNochmal: "--full gilt nur mit --card-check --again — es verlangt fuer die Wiederholung den vollen Prueflauf.",
     ausHookOhneKartenpruefung: "--from-hook gilt nur mit --card-check.",
     abbrechenOhneKartenpruefung: "--abort gilt nur mit --card-check oder --publish-run.",
     // Der Veroeffentlichungslauf (Issue #2702, Plan #2642, E13).
@@ -116,9 +118,11 @@ export const TEXTE = Object.freeze({
     vorbereitenAllein: "--prepare runs only the preparation — without --chain, --check and --dry-run.",
     losloesenDryRun: "--detach starts a run detached — the dry run starts nothing.",
     kartenpruefungAllein: "--card-check runs only the card check — without --chain, --check, --prepare and --dry-run.",
+    uebertragungAllein: "--card-transfer runs only the transfer — alone or with --detach.",
     reparaturAllein: "--repair implements exactly one repair card — without --chain, --check, --prepare, --card-check and --dry-run.",
     reparaturNummer: "--repair needs a card number (e.g. --repair 42)",
     nochmalOhneKartenpruefung: "--again applies only with --card-check.",
+    vollOhneNochmal: "--full applies only with --card-check --again — it requests the full check run for the repetition.",
     ausHookOhneKartenpruefung: "--from-hook applies only with --card-check.",
     abbrechenOhneKartenpruefung: "--abort applies only with --card-check or --publish-run.",
     // The publish run (Issue #2702, Plan #2642, E13).

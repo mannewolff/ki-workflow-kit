@@ -153,6 +153,9 @@ const VORGABEN = Object.freeze({
   kill: (pid, signal) => process.kill(pid, signal),
   // Die Frist eines Installationskommandos in Millisekunden (Issue #2870).
   installFrist: () => INSTALL_FRIST_MS,
+  // Die Uhr dieser Frist (Issue #3174): ruft `ablauf` nach `ms` und liefert, was `clearTimeout` nimmt.
+  // Ein Test setzt sie ein, um die Frist als Ereignis ablaufen zu lassen statt an der Wanduhr.
+  installUhr: (ablauf, ms) => setTimeout(ablauf, ms),
   // Die Prozesstabelle fuer die Bereinigung einer Installation, `null`, wenn sie nicht lesbar ist (Issue #2917).
   prozesse: () => prozessTabelle(),
 });
@@ -369,10 +372,15 @@ export function volleKennung(repoRoot, commit) {
  * Sperre und Nachlauf gehoeren dem Prozess der Hauptkopie. Auch die Liste der eigenen Reparaturkarten
  * `reparaturkarten.json` (Issue #2321): Gelesen und geschrieben wird sie nur in der Hauptkopie, eine
  * Kopie im Worktree waere ein veralteter zweiter Stand. Auch die abgelegten Ausgaben `checks-protokolle`
- * (Issue #2389): Der Worktree traegt nur seine eigenen, und nur die holt `ausgabenZurueck`.
+ * (Issue #2389): Der Worktree traegt nur seine eigenen, und nur die holt `ausgabenZurueck`. Auch die
+ * Grundlage des Prueflaufs von `push main` `push-grundlage.json` (Issue #3071): Der Lauf liest und
+ * schreibt sie mit vollem Pfad in der Hauptkopie, eine Kopie im Worktree waere ein zweiter Stand.
+ * Auch der Ordner des Audits `audit` (Issue #3358, Plan #3348 E9): Zustand, Ergebnisse und Protokolle
+ * eines Audits gehoeren der Hauptkopie und keiner Arbeitskopie des Runners.
  */
 function bleibtInHauptkopie(name) {
   return name === "checks-protokolle"
+    || name === "audit"
     || name.startsWith("night-run-")
     || name.startsWith("aufwand.")
     || name.startsWith("wirksamkeit.")
@@ -382,6 +390,7 @@ function bleibtInHauptkopie(name) {
     || name === "ausfuehrungen.tsv"
     || name === "kit-stand.json"
     || name === "kartenpruefung.json"
+    || name === "push-grundlage.json"
     || name === "reparaturkarten.json"
     || name === "veroeffentlichungen.tsv";
 }
@@ -527,6 +536,25 @@ function spiegelLesen(cwd) {
 }
 
 /**
+ * Die Optionen, mit denen git keinen Hook startet (Issue #3272): Ein Worktree erbt `core.hooksPath`
+ * der Hauptkopie, und bei einem relativen Pfad wie `.githooks` liegen die Hooks im ausgecheckten
+ * Stand. SYNC: OHNE_HOOKS in kit/night/kartenpruefung.mjs.
+ */
+export const GIT_OHNE_HOOKS = Object.freeze(["-c", "core.hooksPath=/dev/null"]);
+
+/**
+ * Wechselt den Worktree `pfad` ohne Hooks auf `ref` und spiegelt danach `.claude/` der Hauptkopie
+ * hinein (Issue #3272): der zweite Teil einer Arbeitskopie, deren Installation auf einem
+ * vertrauenswuerdigen Stand lief. Der Wechsel erzwingt den Stand (`--force`) wie in
+ * `paketKopieAnlegen`. Scheitert er, wirft die Funktion; den Worktree raeumt der Aufrufer ab.
+ */
+export function standWechselnOhneHooks(pfad, repoRoot, ref) {
+  const res = gitIm(pfad, [...GIT_OHNE_HOOKS, "checkout", "--quiet", "--force", "--detach", ref]);
+  if (res.status !== 0) throw new Error(t("paketstandWechselRot", { ref, meldung: (res.stderr || res.stdout || "").trim() }));
+  claudeSpiegeln(repoRoot, pfad);
+}
+
+/**
  * Legt den Worktree einer Kette an und liefert seinen Pfad.
  *
  * Scheitert `git worktree add`, wirft die Funktion mit der git-Meldung; ob daraus ein
@@ -545,8 +573,12 @@ function spiegelLesen(cwd) {
  *
  * Der Pfad ist der realpath (Issue #1372): Ueber den macOS-Symlink des Temp-Verzeichnisses
  * scheitert `npm ci --prefix <pfad>`.
+ *
+ * `hooks: false` (Issue #3272) legt den Worktree ohne Hooks an: `git worktree add` startet sonst
+ * `post-checkout`, und bei relativem `core.hooksPath` liegt dieser Hook im ausgecheckten Stand
+ * selbst. Wer einen Stand auscheckt, dem er nicht vertraut, setzt es.
  */
-export function worktreeAnlegen({ repoRoot, issueId = null, stempel, praefix = "kette", ref = "HEAD", spiegeln = true }) {
+export function worktreeAnlegen({ repoRoot, issueId = null, stempel, praefix = "kette", ref = "HEAD", spiegeln = true, hooks = true }) {
   // Ohne Kartennummer bleibt das Segment ganz weg (Plan #904, E11): Der Prueflauf legt
   // EINEN Worktree je Lauf an, und ein leeres Segment behauptete eine fehlende Nummer.
   const nummer = issueId === null ? "" : `${issueId}-`;
@@ -554,7 +586,7 @@ export function worktreeAnlegen({ repoRoot, issueId = null, stempel, praefix = "
   // Der Halter steht vor dem Ordner: Ein zweiter Start dazwischen saehe sonst einen Ordner
   // ohne Halter und raeumte ihn als verwaist ab (Plan #1113, E1).
   writeFileSync(halterPfad(pfad), JSON.stringify({ host: hostname(), pid: process.pid, seit: abh.jetzt().toISOString() }) + "\n", "utf-8");
-  const res = gitIm(repoRoot, ["worktree", "add", "--detach", pfad, ref]);
+  const res = gitIm(repoRoot, [...(hooks ? [] : GIT_OHNE_HOOKS), "worktree", "add", "--detach", pfad, ref]);
   if (res.status !== 0) {
     rmSync(halterPfad(pfad), { force: true });
     throw new Error(t("worktreeAddFehlgeschlagen", { meldung: (res.stderr || res.stdout || "").trim() }));
@@ -786,7 +818,8 @@ function installationEintragen(pid, marke) {
  * `spawnSync` ohne Frist: Ein Skript, das nicht endet, hielt den Runner im Aufruf fest, und auch
  * die Timer der parallel laufenden Sitzungen — Zeitgrenze, Abbruch — reagierten nicht mehr.
  * Nach `fristMs` beendet die Funktion den ganzen Prozessbaum; die Ausgabe-Rohre schliesst sie
- * selbst, damit ein Enkel, der sie haelt, das Ende nicht aufschiebt.
+ * selbst, damit ein Enkel, der sie haelt, das Ende nicht aufschiebt. Die Frist stellt `abh.installUhr`
+ * (Issue #3174); nach dem Ende des Kommandos bewirkt ihr Ablauf nichts mehr.
  *
  * Das Kommando traegt eine eigene Lauf-Marke in der Umgebung (Issue #2917), an der die Bereinigung
  * auch abgespaltene Prozesse findet. Mit `restBeenden` endet nach einem regulaeren Ende jeder
@@ -816,7 +849,8 @@ function installLaufen(kommando, cwd, env, fristMs, { restBeenden = false } = {}
       if (restBeenden && !abgelaufen && posix) installBaumBeenden(kind.pid, marke, false);
       resolve({ status, signal, ausgabe, abgelaufen, fehler });
     };
-    const uhr = setTimeout(() => {
+    const uhr = abh.installUhr(() => {
+      if (fertig) return;
       abgelaufen = true;
       installBaumBeenden(kind.pid, marke);
       kind.stdout.destroy();
@@ -1044,8 +1078,12 @@ function tempWurzel() {
   return realpathSync(tmpdir());
 }
 
-/** Die Praefixe des Arbeitsbereichs zum Veroeffentlichen (Plan #2579, E5). */
-const FESTER_ORT_PRAEFIXE = new Set(["release", "vorbereitung"]);
+/**
+ * Die Praefixe am festen Ort: der Arbeitsbereich zum Veroeffentlichen (Plan #2579, E5) und die
+ * Messkopie der Fundmessung, deren Sitzung das Temp-Verzeichnis beschreiben darf und darum den
+ * Worktree eines anderen Tests dort erreichte (Issue #3273).
+ */
+const FESTER_ORT_PRAEFIXE = new Set(["release", "vorbereitung", "fundmessung"]);
 
 /**
  * Der Ordner, unter dem ein Worktree mit `praefix` liegt (Issue #2683, Plan #2579, E4, E5).
@@ -1586,6 +1624,9 @@ export function gitResteAusnahmen(cfg) {
     // WIDERSPRUECHLICH" — der Nachweis der Pruefung machte die Rettung unmoeglich, die er
     // belegt. Nachweis einer Pruefung, kein Code-Zustand.
     ".claude/checks-summary.json", // SYNC: kit/checks.mjs schreibt ihn (SUMMARY_DATEI)
+    // Die Grundlage je Karte (Issue #3040), aus demselben Grund: die Zusammenfassung des
+    // letzten Abschlusses, Nachweis einer Pruefung, kein Code-Zustand.
+    ".claude/checks-grundlage.json", // SYNC: kit/checks.mjs schreibt sie (GRUNDLAGE_DATEI)
     // Das Ergebnis des Integrationslaufs (Issue #1982), aus demselben Grund: Nachweis einer
     // Pruefung, kein Code-Zustand.
     ".claude/integration.json", // SYNC: kit/checks.mjs schreibt sie (INTEGRATION_DATEI)

@@ -67,8 +67,10 @@ Alle relevanten Quelltext-Dateien (keine Build-Artefakte, keine `node_modules`, 
 Den Prüfauftrag montiert das Kit aus den Rollen `kit/rollen/code-review.md`, `kit/rollen/sicherheit.md` und `kit/rollen/auftragstreue.md`, der Artenliste und dem Material aus Schritt 1; die Session schreibt keinen Prompt und füllt nichts selbst ein. Die Karten der Auftragstreue ermittelt `--cards-from` aus den Commits von `<basis>` bis `HEAD`, samt ihrem Abschnitt `## Akzeptanzkriterium` (Plan #2581, E12):
 
 ```bash
-node .claude/kit/board.mjs issue-review review-brief --role code-review --role sicherheit --role auftragstreue --material-file <tmpdir>/review-material.txt --cards-from <basis> --file <tmpdir>/review-auftrag.md
+node .claude/kit/board.mjs issue-review review-brief --role code-review --role sicherheit --role auftragstreue --material-file <tmpdir>/review-material.txt --cards-from <basis> --open-cards <plan>[,<plan>…] --file <tmpdir>/review-auftrag.md
 ```
+
+**Offene Karten derselben Pläne.** `--open-cards` nennt die Pläne der gelesenen Karten — die Nummern aus ihren Zeilen `Plan: Issue #N`, durch Komma getrennt; die Karten sind die der Commits von `<basis>` bis `HEAD`. Das Kit gibt dem Auftrag dann je offener Karte dieser Pläne (Backlog, Ready, In progress) Nummer, Titel und Aufgabe mit. Baut eine davon einen Fund WICHTIG des Code-Reviews oder der Auftragstreue ausdrücklich laut ihrer Aufgabe, schreibt der Prüfer unter den Fund `Baut: #N`. Trägt keine gelesene Karte eine Zeile `Plan:`, entfällt die Option.
 
 `<basis>` ist der Basis-Commit aus Schritt 1: `origin/<mainBranch>`, ohne Remote-Commit `HEAD~1`. Material und Karten gehen so vom selben Stand aus; ein Remote-Anker, den es nicht gibt, endete mit `commit-unbekannt` (Issue #2722).
 
@@ -113,6 +115,8 @@ node .claude/kit/board.mjs pro run findings -- check --file <tmpdir>/id-review.m
 ```
 
 **Auftragstreue.** Die Funde aus dem Teil `--- ROLLE auftragstreue ---` stehen im selben Kommentar unter der Zwischenüberschrift `### Auftragstreue`, in derselben Fundblock-Form wie die Funde des Code-Reviews, jeder mit der Karte, auf die er sich bezieht. Darunter nennt der Abschnitt jede Karte aus `ohneKriterium` mit dem Grund „ohne Akzeptanzkriterium, nicht geprüft“ und jede Änderung aus `ohneKarte` als „keiner Karte zugeordnet“. Von Hand entstehen keine Karten, und nichts hält an: Ein Fund KRITISCH der Auftragstreue steht im Ergebnis wie einer des Code-Reviews (Plan #2581, E13).
+
+**Funde, die eine offene Karte baut.** Trägt ein Fund des Code-Reviews oder der Auftragstreue die Zeile `Baut: #N`, steht sie im Ergebnis unverändert unter dem Fund, damit sichtbar ist, welche Karte ihn baut. `/kit-review` legt dafür keine Karte an und schreibt keinen Vermerk `## Vermerkter Fund` an #N — Karten und Vermerke entstehen nur im selbsttätigen Code-Review vor dem Veröffentlichen.
 
 Meldet das Kommando fehlende Angaben, fordert die Session sie beim Reviewer genau **einmal** nach und schreibt die Datei neu. Bleibt eine Angabe danach aus, trägt der betroffene Fundblock die Zeile `Angaben: unvollstaendig`. **Kein Gate:** Weder eine fehlende Angabe noch eine ausgebliebene Nachlieferung hält den Lauf auf; scheitert das Kommando selbst, steht das als eine Zeile im Kommentar. Der Kommentar geht in jedem dieser Fälle ans Board — der Ausfallpfad aus Schritt 2 bleibt davon unberührt, denn ein Review, der nicht lief, liefert nichts.
 

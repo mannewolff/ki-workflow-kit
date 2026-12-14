@@ -58,6 +58,18 @@ Ein Issue ohne Praefix ist ein Arbeitspaket im Vier-Abschnitt-Format oben. Vier 
 ## Verifizierung
 ```
 
+<!-- rule: R-pinned-behavior -->
+
+**Festgeschriebenes Verhalten.** Unter `## Betroffene Bereiche` steht vor `### Vorgeschichte` der Unterabschnitt `### Festgeschriebenes Verhalten`. Er nennt die bestehenden Tests, Texte und Verweise, die ein Verhalten festschreiben, das der Plan bewusst ändert, gefunden auch über Namen von Einstellungen, feste Meldungen und Seitenverweise (`node .claude/kit/board.mjs code pinned-behavior`). Er hat genau eine von drei Formen:
+
+- die Zeile `Gesucht nach: <Begriffe>` und je Stelle eine Zeile `- <Pfad> — <Test|Text|Verweis> — Bezug: <Baustein|Einstellung|Meldung|Anker> — <was gilt>`;
+- `Keine Stelle gefunden.` mit der Zeile `Gesucht nach:`;
+- `Keine bewusste Verhaltensänderung.`
+
+Fehlt er oder trägt er keine der drei Formen, meldet Gate P15 einen Verstoß (`CLAUDE-Plan.md`). Jedes Paket des Plans trägt im `## Kontext` je zugeordneter Stelle eine Zeile `Festgeschrieben: <Pfad> — <ändern|läuft mit> — <was>`. `ändern` geht an genau ein Paket, das erste, dessen `## Aufgabe` den Pfad oder den Bezug wörtlich nennt; `läuft mit` an jedes weitere, das sie nennt. Ein Test ohne Treffer geht als `läuft mit` an jedes Paket des Plans, eine Text- oder Verweis-Stelle ohne Treffer an keines; sie steht im Bericht der Stufe bzw. in der Rückfrage von `/issues`. Den Abgleich macht `node .claude/kit/board.mjs issue pinned-coverage <plan>`, `--fix` vergibt die fehlenden Stellen; `/issues` ruft es am Ende auf, die Kette nach der Stufe `pakete`.
+
+Der Abschluss liest die Zeilen: `issue brief <id>` schreibt sie nach `.claude/berichte/<id>.festgeschrieben.json`, auch als leere Liste, und `checks.mjs run --finish <karte>` liest diese Datei, sonst die Karte am Board; fehlt beides, ist er rot mit `Festgeschrieben: nicht gelesen: <grund>`. Ein genannter Test läuft immer mit, auch aus einem Eintrag mit `notAtCompletion` oder einer späteren Stufe; gehört er zu keinem Prüfkommando, ist der Abschluss rot mit `Festgeschrieben, kein Prüfkommando: <pfad>`. Für Texte und Verweise laufen die Tests mit, die sie laden oder nennen. Ist eine Datei mit `ändern` unverändert, ist der Abschluss rot mit `Festgeschrieben, unverändert: <pfad>`; `läuft mit` verlangt keine Änderung. `--finish` ohne Kartennummer liest weder Datei noch Board.
+
 <!-- rule: R-done-by-human -->
 
 **Done setzt der Mensch** — auch hier. Nach **In review** zieht das Kit Plandokument und fachliche Anforderung, sobald der Plan durch ist: mindestens eines seiner Arbeitspakete liegt feststellbar in In review oder Done, keines in Backlog, Ready oder In progress. Die fachliche Anforderung zieht es erst, wenn jeder ihrer nicht als ueberholt vermerkten Plaene durch ist. Was schon in In review oder Done liegt, bleibt dort. Das gilt gleich, welcher Weg das letzte Paket gebaut hat — Kette, Umsetzungslauf oder interaktive Sitzung. In review heisst fuer Ursprungsdokumente ausschliesslich: alles gebaut, Review dran.
@@ -69,6 +81,10 @@ Ein Issue ohne Praefix ist ein Arbeitspaket im Vier-Abschnitt-Format oben. Vier 
 <!-- rule: R-human-steps -->
 
 **Menschenschritte** (`[Human]`) sind Arbeitspakete im Vier-Abschnitt-Format, aber ihre Aufgabe liegt ausserhalb des Repositories: eine Einstellung in einer Weboberflaeche, ein Konto, ein Zugang, eine Freigabe. Kein Zug einer Sitzung erledigt sie, deshalb startet keine. Bei der Formpruefung fallen sie in die Stufe `issue` wie jedes andere Paket. Der Rueckgabe-Kommentar sagt ausdruecklich, dass die Karte **wartet** und nicht gescheitert ist — im Backlog sieht sie sonst aus wie ein gescheitertes Paket, und wer beim naechsten Blick aufs Board die Spalten liest, findet sie nicht mehr da, wo er sie hingelegt hat. Ohne das Gate startete der Runner eine Session, die den Fall richtig erkennt und nichts tut; er kann diese richtige Untaetigkeit nicht von einem Fehlschlag unterscheiden.
+
+<!-- rule: R-human-step-notice -->
+
+**Ein Menschenschritt in der Kette wird sofort gemeldet.** Stehen unter den geschnittenen Paketen einer Kette offene Menschenschritte, meldet die Kette jeden sofort nach dem Schneiden, bevor das erste Paket beginnt: mit dem Laufstand `wartet` an der Karte des Menschenschritts und einer Einheit in der Laufmeldung an den Leitstand. Die Meldung nennt die Karte, den Handgriff (den ersten Satz unter `## Aufgabe`, höchstens 300 Zeichen), Zahl und Nummern der Pakete, die direkt oder über andere daran hängen, oder dass nichts daran hängt, und dass In review oder Done genügt. Gewartet wird nur in der letzten Kette des Laufs und nur ohne Budgetgrund, längstens bis zum Rest von `night.chain.implementationMin`; während des Wartens ist die Umsetzungssperre freigegeben. Bleibt ein Menschenschritt offen und umfasst das Ziel die Umsetzung, heißt die Kette „wartet auf dich: <n> Menschenschritt(e), <m> Pakete hängen daran“ bzw. „…, nichts hängt daran“ und trägt kein `fertig bis <ziel>`; endet sie vor der Umsetzung (Ziel `pakete`, Variante A), bleibt es bei `fertig`. Die gekennzeichnete Karte bekommt kein `run:waiting`. Ausnahme zu Regel `R-collective-report`: Die sofort geschriebene Sammelmeldung des Reparatur-Kreislaufs (`menschKarteSofort`) trägt den Laufstand `wartet` und zählt als wartende Sache. Ohne Leitstand steht der Laufstand trotzdem an der Karte, und der Lauf hält nicht an.
 
 <!-- rule: R-task-prefix -->
 

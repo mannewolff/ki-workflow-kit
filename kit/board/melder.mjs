@@ -111,6 +111,12 @@ const NACHTLAUF_FEST = {
   // und Fehler traegt der `excerpt` (nachtlaufAuszug).
   festgefahren: ["RED", "CHECKS_RED"],
   fertig: ["GREEN", null],
+  // Ein offener Menschenschritt (Issue #3334, Plan #3331, E1, E4): die Kette, die auf ihn wartet,
+  // und je `[Human]`-Karte eine Einheit, die schon waehrend des Laufs mitgeht. GELB mit wartender
+  // Entscheidung, damit kanban-kit den Anlass „Lauf wartet“ anlegt; nicht GREY, sonst zaehlten
+  // beide als uebersprungen, und nicht unbekannt, sonst RED/UNEXPECTED_STATE.
+  wartet: ["YELLOW", "AWAITING_DECISION"],
+  menschenschritt: ["YELLOW", "AWAITING_DECISION"],
 };
 
 /**
@@ -152,9 +158,14 @@ function nachtlaufFarbe(einheit) {
   return ["RED", "UNEXPECTED_STATE"];
 }
 
-/** Der Auszug einer Einheit: ihr Grund, beim festgefahrenen Paket dazu Pruefung und Fehler. */
+/**
+ * Der Auszug einer Einheit: ihr Grund, beim festgefahrenen Paket dazu Pruefung und Fehler. Die
+ * Einheit eines Menschenschritts traegt im Feld `text` den Teil fuer den PO (Plan #3331, E2); er
+ * geht vor dem Grund.
+ */
 function nachtlaufAuszug(e) {
   const gefuellt = (text) => typeof text === "string" && text !== "";
+  if (e.ausgang === "menschenschritt" && gefuellt(e.text)) return e.text.slice(0, NACHTLAUF_AUSZUG_MAX);
   const grund = gefuellt(e.grund) ? e.grund : null;
   const f = e.ausgang === "festgefahren" ? e.festgefahren : null;
   const teile = [grund];

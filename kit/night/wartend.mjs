@@ -42,7 +42,7 @@ import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnleg
   merkeHartenStopp, resteText, schrittBeginnen, schrittEnden, schrittOeffnen, schreibeErgebnisstand, vermerkeOhneArbeit, vorgangAbschliessen, KIT_MODELLE } from "./grundlagen.mjs";
 import { LAUF_KONTEXT, RECHNER, REGEL_ANMELDUNG, anhaltenLaeuft, anhaltenVermerken, ausfallEndzeitSetzen, ausfallMelden,
   exitText, hatSitzungsereignis, laufVermerken, standSetzen } from "./laufstand.mjs";
-import { abschlussDesLaufs, kartenpruefungAktiv, kartenpruefungStarten, umsetzungLockNehmen, kitStandAbgeben, kitStandInBaum, prozessLaeuft, worktreeEntfernen,
+import { abschlussDesLaufs, kartenpruefungAktiv, kartenpruefungStarten, uebertragungNachPaket, uebertragungStarten, umsetzungLockNehmen, kitStandAbgeben, kitStandInBaum, prozessLaeuft, worktreeEntfernen,
   trackerImWorktreeUmleiten, worktreesAufraeumen } from "./kitstand.mjs";
 import { paketKopieAnlegen } from "../board/arbeitskopie.mjs";
 import { abhaengigkeitsBefund, abhaengigkeitsBlock, parseDeps, gateKarte, kreisLogZeile, leseKarte,
@@ -52,9 +52,11 @@ import { anmeldungGescheitert, ausfallFrist, frischeStufenFelder, KETTE_BUDGET_D
   verifyChecksForSalvage, vorpruefungFristMs } from "./session.mjs";
 import { bewertePruefung, verwerfeZusammenfassung, kommentareVon, paketUmfangMessen, umfangLesen, zielUmsetzungMin } from "./bericht.mjs";
 import { sichernNachPaket } from "./sicherung.mjs";
+import { alleGemerktenHerausnahmen } from "./herausnahmen.mjs";
 import { eintraegeLesen as meldungEintraegeLesen, eintragen as meldungEintragen } from "./meldungen.mjs";
-import { anlassText, integrationFahren, integrationZeile, kartenpruefungStattText, mitReserve, nachholenEntfaelltText, nachholenNoetig, planGesperrtText, planVon, vorbereitungProText,
-  vorbereitungStattText } from "./integration.mjs";
+import { anlassText, herausgenommenAusKommentar, integrationFahren, integrationZeile, kartenJeCommit, kartenpruefungStattText, uebertragungStattText, laufIdAusKommentar, mitReserve,
+  nachholenEntfaelltText, nachholenNoetig, patchKennungen, vertrauteFunde,
+  planGesperrtText, planVon, vorbereitungProText, vorbereitungStattText } from "./integration.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-wartend.mjs (Issue #1525).
 import { TEXTE } from "../texte/night-wartend.mjs";
@@ -175,11 +177,11 @@ export { traegtLabel };
 
 const VORGABEN = Object.freeze({ board, boardRoh, leseKarte, gitClean, gitReste, lesePruefung,
   prozessLebt: prozessLaeuft, jetzt: () => new Date(), integration: integrationFahren, integrationNachholen: nachholenNoetig,
-  abschluss: abschlussDesLaufs, kartenpruefung: kartenpruefungStarten, kartenpruefungAktiv, runde: laufeRunde,
+  abschluss: abschlussDesLaufs, kartenpruefung: kartenpruefungStarten, uebertragung: uebertragungStarten, kartenpruefungAktiv, runde: laufeRunde,
   getrennt: () => PARALLEL !== null, meldungEintragen, meldungEintraege: meldungEintraegeLesen,
   // Das Sichern der Reste im Stash (Issue #2888): einsetzbar wie `gitReste`, damit eine Auswertung im
   // selben Prozess nie den Baum des Aufrufers in den Stash legt.
-  resteInStash: (top) => resteInStash(top),
+  resteInStash: (top, cwd) => resteInStash(top, cwd),
   // Der Abbau einer Arbeitskopie (Issue #2936): einsetzbar, damit ein Test die Frist ohne Wartezeit zeigt.
   worktreeEntfernen: (pfad, repoRoot) => worktreeEntfernen(pfad, repoRoot) });
 const abh = { ...VORGABEN };
@@ -767,7 +769,7 @@ async function versucheSalvage(top, args, sessionWahl, res, pruefung, vorgang) {
   log(t("salvageGestartet", { id: top.id }));
   const commitVorher = lastCommitHash();
   const rettung = await runSession(top.id, args, {
-    prompt: salvagePrompt(top.id, checks.output, checks.formatFixCmd),
+    prompt: salvagePrompt(top.id, checks.output, checks.formatFixCmd, checks.richtiggestellt ?? []),
     timeoutMs: SALVAGE_TIMEOUT_MS,
     // Derselbe Weg wie die regulaere Runde (Issue #665, erweitert um #711): Der Salvage
     // prueft deren Zwischenstand gegen das Issue. Ein anderes Modell beurteilte fremde
@@ -1478,18 +1480,20 @@ const nachtrestName = (id, lauf) => `nachtrest #${id} ${lauf ?? "ohne-lauf"}`;
 /**
  * Legt die Reste eines Pakets in den Stash `nachtrest #<id> <lauf>`. Gesichert wird genau,
  * was `gitReste()` als Rest zaehlt — samt unversionierter Dateien, ohne Journal, Protokoll und
- * Board-Dateien. `ok` erst, wenn der Baum danach sauber ist.
+ * Board-Dateien. `ok` erst, wenn der Baum danach sauber ist. `cwd` ist der Baum, dessen Reste
+ * gesichert werden: die Hauptkopie oder die Arbeitskopie eines Pakets (Issue #3086) — der Stash
+ * gehoert dem Repository und ist aus jeder seiner Arbeitskopien sichtbar.
  */
-function resteInStash(top) {
+function resteInStash(top, cwd = process.cwd()) {
   const name = nachtrestName(top.id, ZUSTAND.LAUF_STEMPEL);
   // Die Pfade einzeln und woertlich, nicht die Ausschluesse als Pathspec: `git stash push`
   // bricht ab, sobald ein Ausschluss auf eine ignorierte Datei zeigt.
   // Ohne Pfad kein Aufruf: `git stash push` ohne Pathspec saehe alles, auch Journal und Protokoll.
-  const pfade = restPfade();
+  const pfade = restPfade(cwd);
   const res = pfade.length > 0
-    ? spawnSync("git", ["stash", "push", "--include-untracked", "-m", name, "--", ...pfade.map((p) => `:(literal)${p}`)], { encoding: "utf-8", cwd: process.cwd() })
+    ? spawnSync("git", ["stash", "push", "--include-untracked", "-m", name, "--", ...pfade.map((p) => `:(literal)${p}`)], { encoding: "utf-8", cwd })
     : { status: 1, stderr: t("keinePfade") };
-  if (res.status === 0 && abh.gitClean()) return { ok: true, name };
+  if (res.status === 0 && abh.gitClean(cwd)) return { ok: true, name };
   return { ok: false, name, meldung: ersteZeile(res.stderr || res.stdout || "Exit " + res.status) };
 }
 
@@ -1873,7 +1877,9 @@ export function stelleAmGateZurueck(top, gate) {
  * bliebe eine geloeschte Stufe bis zum Laufende aktiv.
  */
 function stufenFelderAuffrischen() {
-  const { stufen, stufenRegel, grund } = frischeStufenFelder(ZUSTAND.CONFIG_PATH, ZUSTAND.config);
+  // Aus der Quelle des Laufs (Issue #2988, Plan #2669, E5): im Kind des Kit-Stands dessen Datei.
+  const lokalVon = ZUSTAND.CONFIG_PATH ? dirname(ZUSTAND.CONFIG_PATH) : null;
+  const { stufen, stufenRegel, grund } = frischeStufenFelder(ZUSTAND.CONFIG_QUELLE ?? ZUSTAND.CONFIG_PATH, ZUSTAND.config, { lokalVon });
   if (grund) log(`  ${grund}`);
   ZUSTAND.config.night ??= {};
   for (const [feld, wert] of [["stufen", stufen], ["stufenRegel", stufenRegel]]) {
@@ -2022,7 +2028,10 @@ async function rundeLaufen(top, args, salvageAttempted, pruefungen, vorgang) {
   // macht, in genau den Laeufen unsichtbar, die mit `--verbose no` fahren. `vordergrundCheck`
   // sperrt `Monitor` und hebt die Bash-Zeitlimits; beides gilt nur fuer die
   // Implementierungs-Runde.
-  const res = await runSession(top.id, args, { stream: true, vordergrundCheck: true, ...sessionWahl, ...umsetzungsVorgang(top, vorgang) });
+  // Eine Fundkarte liegt in In progress statt Ready (Issue #3281): `KIT_FINDING_FIX` sagt es der Session
+  // und `issue brief`, das die Karte dann dort erwartet.
+  const fund = top.fundBehebung ? { extraEnv: { KIT_FINDING_FIX: "1" } } : {};
+  const res = await runSession(top.id, args, { stream: true, vordergrundCheck: true, ...sessionWahl, ...umsetzungsVorgang(top, vorgang), ...fund });
   // Einmal lesen und durchreichen (Issue #471): Die Salvage-Session, die in
   // werteRunde laufen kann, wuerde die Datei sonst ueberschreiben, und der
   // zweite Lesevorgang bewertete ihren Lauf statt den der regulaeren Session.
@@ -2349,6 +2358,7 @@ async function laufEndetNachRunde(ausgang, args, lauf, top) {
   if (ausgang === "erfolg") {
     lauf.umgesetzt.push(String(top.id));
     await sichernNachPaket(lauf, String(top.id));
+    await uebertragungNachDemPaket(process.cwd(), String(top.id));
   }
   return kostenbudgetErreicht(args);
 }
@@ -3001,40 +3011,180 @@ function sessionUmgebungGescheitert(res, kommando) {
 }
 
 /**
+ * Sichert die Reste aus der Arbeitskopie eines Pakets ohne Ergebnis (Issue #3086, Regel
+ * `R-stuck-check-brake`), bevor sie abgebaut wird: geaenderte und unversionierte Dateien in den
+ * Stash `nachtrest #<id> <lauf>`, wie `resteSichern` im Nacheinander. Rueckgabe: `pfade` (die
+ * Reste), dazu `name` nach dem Sichern oder `fehler` mit `pfad`, wenn es misslang — dann bleibt
+ * die Arbeitskopie stehen (`eintrag.arbeitskopieBleibt`), und der Lauf geht weiter: Die
+ * Hauptkopie ist nicht beruehrt, kein weiteres Paket baut auf halben Aenderungen auf.
+ */
+function paketResteSichern(eintrag) {
+  const { paket } = eintrag;
+  const pfad = paket.arbeitskopie;
+  if (!pfad || !existsSync(pfad)) return { pfade: [] };
+  const pfade = abh.gitReste(pfad);
+  if (pfade.length === 0) return { pfade };
+  const { ok, name, meldung } = abh.resteInStash({ id: paket.id }, pfad);
+  if (!ok) {
+    eintrag.arbeitskopieBleibt = true;
+    log(t("paketResteGescheitertLog", { id: paket.id, pfad, meldung }), eintrag.schritt);
+    return { pfade, fehler: meldung, pfad };
+  }
+  log(t("stashGesichert", { id: paket.id, name }), eintrag.schritt);
+  laufMeldung({ regel: "kaputter-stand", gegenstand: t("kaputterStandGegenstand", { id: paket.id }),
+    text: t("kaputterStandMeldung", { id: paket.id, name }) });
+  return { pfade, name };
+}
+
+/** Der Satz zum Ort der Reste am Ende eines Vermerks; ohne Reste `null`. */
+function paketResteSatz(sicherung) {
+  if (sicherung.name) return t("paketResteGesichert", { name: sicherung.name });
+  if (sicherung.fehler) return t("paketResteGescheitert", { meldung: sicherung.fehler, pfad: sicherung.pfad });
+  return null;
+}
+
+/** Der Vermerk des Grundes eines Pakets ohne Ergebnis samt Ausgang und Feldern; ohne eigenen Vermerk `vermerk: null`. */
+function paketVermerk(paket, minuten, sicherung) {
+  const res = paket.sitzung;
+  if (paket.festgefahren) {
+    return { vermerk: festgefahrenVermerk(paket.festgefahren, minuten, grenzeMinuten(res), sicherung.pfade.length === 0),
+      ausgang: "festgefahren", felder: { festgefahren: paket.festgefahren } };
+  }
+  // Die Stille-Wache (Issue #2886, Plan #2858, E5): eigener Ausgang, die Karte geht ins Backlog.
+  if (paket.haengend) return { vermerk: null, ausgang: "haengend", felder: { haengend: paket.haengend } };
+  if (paket.wartend) {
+    return { vermerk: wartendVermerk(leseErgebnisText(res?.stdout), sicherung.pfade), ausgang: "deferred", felder: { wartendBeendet: true } };
+  }
+  if (paket.zeitlimit) {
+    return { vermerk: zeitlimitVermerk(grenzeMinuten(res), res?.fortschritt, sicherung.pfade), ausgang: "deferred", felder: { zeitlimitBeendet: true } };
+  }
+  return { vermerk: null, ausgang: "deferred", felder: {} };
+}
+
+// --- Wieder freigegebene herausgenommene Karte (Issue #3161, Regel `R-withdrawn-card-released`) ---
+
+/** Die Zustaende der Abschlusspruefung ohne Mangel am Nachweis, wie in `nachweisMangel`. */
+const NACHWEIS_OHNE_MANGEL = Object.freeze(["geprueft", "leeresPaket"]);
+
+/** git in `dir`; Rueckgabe die Ausgabe ohne Rand, bei einem Fehler `null`. */
+function gitAusgabe(dir, ...args) {
+  const res = spawnSync("git", args, { cwd: dir, encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
+  return res.status === 0 ? String(res.stdout ?? "").trim() : null;
+}
+
+/**
+ * Die Hashes der Commits, die Karte `id` im Stand vor `start` traegt und die noch nicht auf
+ * `origin/<mainBranch>` liegen, aelteste zuerst; ohne lesbares `origin/<mainBranch>` die ganze
+ * Geschichte von `start`. Die Hashes kommen allein aus `git rev-list`, nie aus dem Text einer
+ * Commitnachricht, und nur vollstaendige Commit-IDs zaehlen (Issue #3233); die Nachrichten liest
+ * `kartenJeCommit` getrennt davon. Ein Fehler von git heisst: keine.
+ */
+function kartenCommitsVor(dir, id, start) {
+  const basis = `origin/${ZUSTAND.config?.mainBranch ?? "main"}`;
+  const bereich = gitAusgabe(dir, "rev-parse", "--verify", "-q", "--end-of-options", basis) ? [`${basis}..${start}`] : [start];
+  const liste = gitAusgabe(dir, "rev-list", "--no-merges", "--reverse", "--end-of-options", ...bereich);
+  if (liste === null) return [];
+  const commits = liste.split("\n").map((c) => c.trim()).filter((c) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(c));
+  if (commits.length === 0) return [];
+  try {
+    const karten = kartenJeCommit(dir, commits);
+    return commits.filter((c) => (karten.get(c) ?? []).includes(String(id)));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Die Patch-Kennungen, fuer die eine Herausnahme der Karte `id` belegt ist (Issue #3191): je Kommentar
+ * mit `Herausgenommen:` die Kennungen, die eine Herausnahme derselben Lauf-ID und Karte nennt, die
+ * dieser Rechner in der Hauptkopie `repoRoot` selbst festgehalten hat. Der Kommentar allein belegt
+ * nichts — ihn kann jeder schreiben, der die Karte kommentieren darf.
+ */
+function belegteHerausnahme(karte, id, repoRoot) {
+  const funde = kommentareVon(karte)
+    .map((k) => ({ karte: String(id), patches: herausgenommenAusKommentar(k), laufId: laufIdAusKommentar(k) }))
+    .filter((f) => f.patches !== null);
+  if (funde.length === 0) return new Set();
+  return new Set(vertrauteFunde(funde, alleGemerktenHerausnahmen(repoRoot)).flatMap((f) => f.patches.map((p) => p.toLowerCase())));
+}
+
+/** Traegt jeder der Commits `commits` in `dir` eine Patch-Kennung aus `belegt`? Ein Fehler von git heisst nein. */
+function alleBelegt(dir, commits, belegt) {
+  try {
+    const kennungen = patchKennungen(dir, commits);
+    return commits.every((c) => belegt.has(kennungen.get(c)?.toLowerCase()));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Liegt die Arbeit einer wieder freigegebenen herausgenommenen Karte schon im Stand? Nur aus
+ * Tatsachen, die der Runner selbst prueft, nie aus dem Bericht der Sitzung (#3080) und nie aus einem
+ * Kartenkommentar allein (#3191): Die Sitzung hinterliess keinen Commit, die Karte traegt einen
+ * Kommentar mit `Herausgenommen:`, dessen Lauf-ID und Patch-Kennungen eine Herausnahme nennt, die
+ * dieser Rechner in der Hauptkopie `repoRoot` festgehalten hat, Commits mit ihrer Nummer liegen im
+ * Stand vor dem Ausgangspunkt der Sitzung und jeder davon traegt eine dieser Kennungen, die
+ * Arbeitskopie ist sauber und steht noch auf ihm, und die Abschlusspruefung hat einen Nachweis ohne
+ * Mangel. Rueckgabe die kurzen Hashes der vorgefundenen Commits, sonst `null`.
+ */
+function wiederImStand(paket, repoRoot) {
+  if (paket.commit !== null || !NACHWEIS_OHNE_MANGEL.includes(paket.pruefung?.zustand)) return null;
+  const pfad = paket.arbeitskopie;
+  if (!pfad || !existsSync(pfad) || !paket.start || !repoRoot) return null;
+  if (abh.gitReste(pfad).length > 0) return null;
+  const kopf = gitAusgabe(pfad, "rev-parse", "HEAD");
+  if (kopf === null || kopf !== gitAusgabe(pfad, "rev-parse", paket.basis ?? paket.start)) return null;
+  const belegt = belegteHerausnahme(abh.board("issue", "get", paket.id), paket.id, repoRoot);
+  if (belegt.size === 0) return null;
+  const commits = kartenCommitsVor(pfad, paket.id, paket.start);
+  if (commits.length === 0 || !alleBelegt(pfad, commits, belegt)) return null;
+  return commits.map((c) => c.slice(0, 12));
+}
+
+/**
+ * Die Karte kommt zurueck in die Pruefung (Regel `R-withdrawn-card-released`): ein Kommentar mit
+ * den vorgefundenen Commits, der Zug nach In review, kein Zurueckstellen. Fuer fertig erklaert ist
+ * sie damit nicht; die Pruefung je Karte nimmt sie wieder ins Buendel und prueft sie erneut.
+ */
+function wiederInDiePruefung(paket, commits, minuten, schritt) {
+  const liste = commits.join(", ");
+  log(t("wiederImStandLog", { id: paket.id, minuten, commits: liste }), schritt);
+  abh.board("issue", "comment", paket.id, "--text",
+    vermerkBauen({ was: t("poWiederImStand"), handlungen: null, einzelheiten: nachtlauf("wiederImStandKommentar", { commits: liste }) }));
+  abh.board("issue", "move", paket.id, "in_review");
+  return { ausgang: "erfolg", grund: t("standWiederImStand", { commits: liste }), felder: {} };
+}
+
+/**
  * Ein Paket ohne Nachweis (E24): Der Halt hat die Session schon an die Karte geschrieben; sonst
  * geht der Vermerk des Grundes — Bremse, wartende Sitzung, Zeitlimit oder der Mangel am Nachweis —
- * an die Karte, und sie geht ins Backlog wie im Nacheinander. Die Arbeitskopie wird verworfen.
+ * an die Karte, und sie geht ins Backlog wie im Nacheinander. Die Reste der Arbeitskopie gehen
+ * vorher in den Stash (Issue #3086), der Vermerk nennt ihn; ohne Reste wird sie verworfen.
+ * `repoRoot` ist die Hauptkopie mit den gemerkten Herausnahmen (Issue #3191); ohne sie gilt keine
+ * Herausnahme als belegt.
+ *
+ * Exportiert fuer den Test der Reste; der Runner ruft sie nur aus diesem Teil.
  */
-function paketOhneErgebnis(eintrag, minuten) {
+export function paketOhneErgebnis(eintrag, minuten, repoRoot = null) {
   const { paket, schritt } = eintrag;
   const id = paket.id;
-  const res = paket.sitzung;
   if (paket.halt) {
     log(t("angehalten", { text: t(HALT_LOG_TEXT[paket.halt]), id, minuten }), schritt);
     return { ausgang: "angehalten", felder: { haltArt: paket.halt } };
   }
-  let vermerk = null;
-  let ausgang = "deferred";
-  let felder = {};
-  if (paket.festgefahren) {
-    vermerk = festgefahrenVermerk(paket.festgefahren, minuten, grenzeMinuten(res), true);
-    ausgang = "festgefahren";
-    felder = { festgefahren: paket.festgefahren };
-  } else if (paket.haengend) {
-    // Die Stille-Wache (Issue #2886, Plan #2858, E5): eigener Ausgang, die Karte geht ins Backlog.
-    ausgang = "haengend";
-    felder = { haengend: paket.haengend };
-  } else if (paket.wartend) {
-    vermerk = wartendVermerk(leseErgebnisText(res?.stdout));
-    felder = { wartendBeendet: true };
-  } else if (paket.zeitlimit) {
-    vermerk = zeitlimitVermerk(grenzeMinuten(res), res?.fortschritt);
-    felder = { zeitlimitBeendet: true };
-  }
+  // Die Arbeit einer wieder freigegebenen herausgenommenen Karte liegt schon im Stand (Issue #3161).
+  const vorgefunden = wiederImStand(paket, repoRoot);
+  if (vorgefunden) return wiederInDiePruefung(paket, vorgefunden, minuten, schritt);
+  const sicherung = paketResteSichern(eintrag);
+  const ort = paketResteSatz(sicherung);
+  const { vermerk, ausgang, felder } = paketVermerk(paket, minuten, sicherung);
   const grund = (paket.haengend ? grundHaengend() : null) ?? paket.abbruchGrund ?? nachweisMangel(paket.pruefung)
     ?? (paket.commit === null ? t("ohneCommit", { id }) : t("ohneBericht"));
   log(t("paketOhneErgebnisLog", { minuten, id, grund }), schritt);
-  abh.board("issue", "comment", id, "--text", vermerk ?? nachtlauf("paketOhneErgebnis", { grund }));
+  const ohneVermerk = ort ? `${nachtlauf("paketOhneErgebnisMitResten", { grund })} ${ort}` : nachtlauf("paketOhneErgebnis", { grund });
+  const text = vermerk && ort ? `${vermerk}\n${ort}` : vermerk;
+  abh.board("issue", "comment", id, "--text", text ?? ohneVermerk);
   abh.board("issue", "move", id, "backlog");
   return { ausgang, grund, felder };
 }
@@ -3054,6 +3204,11 @@ function arbeitskopieAbbauen(eintrag, nacht) {
   eintrag.abgebaut = true;
   protokolleZurueck(pfad, nacht.repoRoot);
   kitStandAbgeben(pfad);
+  // Reste, die sich nicht sichern liessen (Issue #3086): Die Arbeitskopie bleibt, der Vermerk nennt sie.
+  if (eintrag.arbeitskopieBleibt) {
+    log(t("arbeitskopieBleibtLog", { pfad }));
+    return;
+  }
   let frist = null;
   try {
     frist = abh.worktreeEntfernen(pfad, nacht.repoRoot);
@@ -3116,7 +3271,8 @@ export function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {},
     }),
   });
   let standGrund = grund;
-  if (ausgang === "erfolg") standGrund = t("standErfolg", { zustand: paket.pruefung?.zustand ?? "ungeprueft", commit: paket.commit });
+  // Ohne eigenen Commit traegt eine Karte, deren Arbeit schon im Stand lag, ihren Grund (Issue #3161).
+  if (ausgang === "erfolg" && !(paket.commit === null && grund)) standGrund = t("standErfolg", { zustand: paket.pruefung?.zustand ?? "ungeprueft", commit: paket.commit });
   if (ausgang === "angehalten") standGrund = t(HALT_STAND_TEXT[paket.halt ?? "klaeren"]);
   paketStandAbschliessen(top, ausgang, standGrund);
   if (ausgang === "erfolg") lauf.umgesetzt.push(paket.id);
@@ -3165,7 +3321,7 @@ async function paketNachSession(eintrag, args, lauf, nacht) {
     nacht.fertig.set(paket.id, eintrag);
     return;
   }
-  paketAbschliessen(eintrag, anmeldung ? { ausgang: "hardStop", grund: anmeldung } : paketOhneErgebnis(eintrag, minuten), lauf, nacht);
+  paketAbschliessen(eintrag, anmeldung ? { ausgang: "hardStop", grund: anmeldung } : paketOhneErgebnis(eintrag, minuten, nacht.repoRoot), lauf, nacht);
 }
 
 /**
@@ -3239,8 +3395,9 @@ async function paketUebernehmen(eintrag, args, lauf, nacht) {
   if (ergebnis.ausgang === "uebernommen") {
     abh.board("issue", "move", paket.id, "in_review");
     paketAbschliessen(eintrag, { ausgang: "erfolg", zusammenfuehrung: "uebernommen" }, lauf, nacht);
-    // Nach der Uebernahme auf den Hauptzweig (Issue #2469, Plan #2461 E9).
+    // Nach der Uebernahme auf den Hauptzweig (Issue #2469, Plan #2461 E9; Issue #3245, Plan #3219, E2).
     await sichernNachPaket(lauf, paket.id);
+    await uebertragungNachDemPaket(nacht.repoRoot, paket.id);
     return ergebnis.ausgang;
   }
   nacht.zurueckgestellt.add(paket.id);
@@ -3527,13 +3684,18 @@ export async function integrationVorErstemPaket(lauf) {
  * merkt er sie nur vor, `vorbereitungAmEnde` faehrt sie nach der Freigabe der Sperre. In Community
  * (A2) bleibt es beim Integrationslauf, und sein Eintrag traegt die Pro-Meldung. In Pro (Plan #2145,
  * E1, E14, E15; Issue #2155) weder das eine noch das andere: Die Pakete stehen im Hauptzweig, und
- * der Runner startet die Pruefung je Karte losgeloest (`--card-check --detach`).
+ * der Runner startet die Pruefung je Karte losgeloest (`--card-check --detach`); in Pro mit
+ * Build-Dienst statt ihrer die Uebertragung (`--card-transfer --detach`, Issue #3245, Plan #3219, E2).
  */
 async function integrationAmEnde(lauf) {
   if (lauf.umgesetzt.length === 0 || lauf.hardStop || anhaltenLaeuft()) return;
   const abschluss = await abh.abschluss(process.cwd());
   if (abschluss.art === "kartenpruefung") {
     log(kartenpruefungStattText(abh.kartenpruefung(process.cwd())));
+    return;
+  }
+  if (abschluss.art === "uebertragung") {
+    log(uebertragungStattText(abh.uebertragung(process.cwd(), { anlass: "ende" })));
     return;
   }
   if (abschluss.art === "vorbereitung") {
@@ -3547,6 +3709,15 @@ async function integrationAmEnde(lauf) {
     log(vorbereitungProText(abschluss.proMeldung));
   }
   integrationVermerken(lauf, eintrag);
+}
+
+/**
+ * Die Uebertragung nach einem Paket im Hauptzweig unter `repoRoot` (Issue #3245, Plan #3219, E2):
+ * nur in Pro mit Build-Dienst, mit den Abhaengigkeiten dieses Teils. Ein gescheiterter Start haelt
+ * nichts an; er steht im Bericht des Laufs.
+ */
+function uebertragungNachDemPaket(repoRoot, id) {
+  return uebertragungNachPaket(repoRoot, id, { abschluss: abh.abschluss, starten: abh.uebertragung });
 }
 
 /**

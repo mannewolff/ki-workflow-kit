@@ -76,7 +76,7 @@ Verlässt der Mensch das Gespräch ohne Entscheidung, steht kein Block am Ende, 
 
 **Pro.** Mit `KIT_DIALOG=board` (Regel `R-board-dialog-mode`) gibt es keine Sitzung, an deren Ende ein Block auf den Klick des Menschen wartet: Das Gespräch läuft als Faden `## Gespräch` an der Karte (Regel `R-board-conversation`), und die Schritte 2 und 3 lesen und antworten dort. Ohne die Variable gilt der Ablauf oben unverändert.
 
-Statt mit dem Block `kit-entscheidung` zu enden, schreibt der Skill die Entscheidung selbst an die Karte, mit denselben Angaben, die der Block trüge. Bei einer gewählten Möglichkeit:
+Statt mit dem Block `kit-entscheidung` zu enden, schreibt der Skill die Entscheidung selbst an die Karte, mit denselben Angaben, die der Block trüge. `app decide` schreibt dabei unter der Anmeldung des Kits, nicht unter der des Menschen (Regel `R-board-dialog-mode`). Bei einer gewählten Möglichkeit:
 
 ```bash
 node .claude/kit/board.mjs app decide <N> --question <n> --choice <n>

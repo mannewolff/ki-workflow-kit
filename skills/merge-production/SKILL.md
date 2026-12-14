@@ -133,6 +133,11 @@ Das Ergebnis entscheidet:
 - **`laeuft`:** Der Skill nennt die laufenden Jobs und fragt genau einmal: `CI läuft noch. PR trotzdem erstellen? (ja/nein)`. Nur die Antwort `ja` fährt fort; jede andere Antwort endet ohne PR. `merge production` läuft nur auf die getippte Phrase und damit nie unbeaufsichtigt, die Rückfrage ist hier also unproblematisch — ausgenommen im Veröffentlichungslauf: Mit gesetztem `KIT_PUBLISH_RUN` wird `laeuft` abgewartet statt gefragt (Abschnitt „Im Veröffentlichungslauf“).
 - **`keine`:** Der Lauf fährt unverändert weiter — ein Projekt ohne CI ist nicht releaseunfähig.
 
+**Zusammengesetzter Nachweis (Issue #3070).** Fährt der Lauf fort, liest der Skill in der Hauptkopie
+`node .claude/kit/worktree.mjs merge-evidence --commit <sha>`. Ist `zeile` nicht `null`, stammt der
+Nachweis aus mehreren Prüfläufen: Der Stand gilt als grün geprüft, und Rückmeldung und PR-Body nennen
+`zeile` unverändert. Sonst ändert sich nichts; ein Fehler des Aufrufs hält nicht auf.
+
 **Warum das Gate hier steht und nicht nach dem Release-Push:** Der Lauf zum eben
 gepushten `chore: vX.Y.Z` ist Sekunden später nie fertig — das Gate lieferte dann im
 Regelfall `laeuft` und fragte jedes Mal. Und ein Stopp bei `rot` ließe den Versionsbump

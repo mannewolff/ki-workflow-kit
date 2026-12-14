@@ -62,6 +62,8 @@ export const TEXTE = Object.freeze({
     meldenTextUndStuecke: "Fuer Issue {id} liegen {anzahl} Stueck(e) unter .claude/{ordner}/ — "
       + "entweder --text oder den Abschluss ohne --text aufrufen, nicht beides.",
     meldenKeinBericht: "Kein Bericht fuer Issue {id}: weder --text noch Stuecke unter .claude/{ordner}/.",
+    meldenPruefblockFehlt: "Bericht fuer Issue {id} nicht gemeldet: Er traegt die Zeile [[checks]], aber .claude/{ordner}/{nummer}.checks.md fehlt. "
+      + "Erst den Abschlusslauf `node .claude/kit/checks.mjs run --finish {nummer}` fahren, dann den Aufruf wiederholen. Karte, Bericht und Stuecke bleiben unberuehrt.",
     meldenKeinZug: "Kein Zug von Issue {id} nach in_progress in .claude/{datei} — ohne Laufkennung kein Bericht. Nichts geschrieben.",
     meldenKeinCommit: "Issue {id} nicht gemeldet: Seit dem Zug nach In progress ({seit}) nennt kein Commit \"Issue #{nummer}\". "
       + "Entweder committen und den Aufruf wiederholen, oder --without-commit '<Begruendung>' fuer Arbeit ohne Aenderung im Repo. "
@@ -73,6 +75,19 @@ export const TEXTE = Object.freeze({
     meldenOhneCommitLeer: "--without-commit braucht eine Begruendung: --without-commit '<Begruendung>'. Nichts geschrieben.",
     meldenOhneCommitZeile: "Ohne Commit: {grund}",
     meldenKarteUnlesbar: "Issue {id} nicht lesbar — kein Bericht geschrieben, Karte bleibt: {grund}",
+    // Reparatur am Test: die Suche nach der Ursache (Issue #3142, Plan #3123, E16).
+    meldenUrsacheImTest: "Issue {id} nicht gemeldet: {grund} Der Bericht braucht dann den Unterabschnitt "
+      + "`### Ursache im Test` mit den Zeilen `Gesucht nach:` und `Gefunden:`; es fehlt {fehlt}. Beispiel:\n"
+      + "### Ursache im Test\nGesucht nach: Date.now( in test/\n"
+      + "Gefunden: test/a.test.mjs (Uhr festgelegt), test/b.test.mjs (Uhr festgelegt), test/c.test.mjs (Uhr festgelegt)\n"
+      + "Karte, Bericht und Stuecke bleiben unberuehrt.",
+    meldenUrsacheImTestWackler: "Die Karte ist eine Reparatur der Art wackler, ihre Ursache liegt im Test.",
+    meldenUrsacheImTestNurTests: "Die Karte ist eine Reparatur, und ihr Commit aendert nur Dateien unter test/ — die Ursache liegt im Test.",
+    meldenDateienUneindeutig: "Bericht fuer Issue {id} nicht geprueft: Die Dateien der Commits dieses Laufs lassen sich nicht eindeutig lesen ({grund}). Karte, Bericht und Stuecke bleiben unberuehrt.",
+    dateienDesLaufsUneindeutig: "Ausgabe von {quelle} uneindeutig: {grund}",
+    dateienDesLaufsOhneHash: "ein Datensatz beginnt nicht mit einem Commit-Hash",
+    dateienDesLaufsOhneEnde: "sie endet nicht mit NUL",
+    dateienDesLaufsLeer: "sie traegt einen leeren Eintrag",
     berichtKommentareUnlesbar: "Kommentare von Issue {id} nicht lesbar — kein Bericht geschrieben, Karte bleibt: {grund}",
     berichtOhneKommentarId: "der Bericht dieses Laufs traegt keine Kommentar-ID.",
     berichtNichtAbgelegt: "Bericht fuer Issue {id} nicht abgelegt, Karte bleibt in In progress: {grund}",
@@ -132,6 +147,8 @@ export const TEXTE = Object.freeze({
     geschwisterHinweisNichtLesbar: "Karten nicht lesbar (siehe Lücken)",
     lueckeGeschwisterSpalte: "Geschwister #{id}: Spalte nicht feststellbar (in keiner Spalte des Boards)",
     lueckeSpalte: "Spalte des Pakets: nicht feststellbar",
+    ablageKennungUngueltig: "Kennung {kennung} taugt nicht als Dateiname im Berichtsordner",
+    lueckeFestgeschrieben: "Zeilen „Festgeschrieben:“ nicht abgelegt ({pfad}): {grund} — der Abschluss liest sie dann von der Karte am Board",
     lueckeVoraussetzung: "Voraussetzung #{id}: nicht feststellbar ({grund})",
     geschuetztSchritte: "Geschuetzte Datei {pfade} — eine menschliche Handlung wartet, wird nicht implementiert. "
       + "Schritte: 1. Karte nach Backlog. 2. `node .claude/kit/board.mjs issue label add {id} {label}` — "
@@ -226,6 +243,8 @@ export const TEXTE = Object.freeze({
     meldenTextUndStuecke: "Issue {id} has {anzahl} piece(s) under .claude/{ordner}/ — "
       + "call either --text or the completion without --text, not both.",
     meldenKeinBericht: "No report for issue {id}: neither --text nor pieces under .claude/{ordner}/.",
+    meldenPruefblockFehlt: "Report for issue {id} not filed: it carries the line [[checks]], but .claude/{ordner}/{nummer}.checks.md is missing. "
+      + "First run the completion check `node .claude/kit/checks.mjs run --finish {nummer}`, then repeat the call. Card, report and pieces stay untouched.",
     meldenKeinZug: "No move of issue {id} to in_progress in .claude/{datei} — no report without a run stamp. Nothing written.",
     meldenKeinCommit: "Issue {id} not reported: since the move to In progress ({seit}) no commit names \"Issue #{nummer}\". "
       + "Either commit and repeat the call, or use --without-commit '<reason>' for work without a change in the repo. "
@@ -237,6 +256,19 @@ export const TEXTE = Object.freeze({
     meldenOhneCommitLeer: "--without-commit needs a reason: --without-commit '<reason>'. Nothing written.",
     meldenOhneCommitZeile: "Without commit: {grund}",
     meldenKarteUnlesbar: "Issue {id} not readable — no report written, the card stays: {grund}",
+    // Repair at a test: the search for the cause (Issue #3142, Plan #3123, E16).
+    meldenUrsacheImTest: "Issue {id} not reported: {grund} The report then needs the subsection "
+      + "`### Ursache im Test` with the lines `Gesucht nach:` and `Gefunden:`; missing: {fehlt}. Example:\n"
+      + "### Ursache im Test\nGesucht nach: Date.now( in test/\n"
+      + "Gefunden: test/a.test.mjs (clock fixed), test/b.test.mjs (clock fixed), test/c.test.mjs (clock fixed)\n"
+      + "Card, report and pieces stay untouched.",
+    meldenUrsacheImTestWackler: "The card is a repair of the kind flaky; its cause lies in the test.",
+    meldenUrsacheImTestNurTests: "The card is a repair, and its commit changes only files under test/ — the cause lies in the test.",
+    meldenDateienUneindeutig: "Report for issue {id} not checked: the files of this run's commits cannot be read unambiguously ({grund}). Card, report and pieces stay untouched.",
+    dateienDesLaufsUneindeutig: "Output of {quelle} ambiguous: {grund}",
+    dateienDesLaufsOhneHash: "a record does not begin with a commit hash",
+    dateienDesLaufsOhneEnde: "it does not end with NUL",
+    dateienDesLaufsLeer: "it carries an empty entry",
     berichtKommentareUnlesbar: "Comments of issue {id} not readable — no report written, the card stays: {grund}",
     berichtOhneKommentarId: "the report of this run carries no comment ID.",
     berichtNichtAbgelegt: "Report for issue {id} not filed, the card stays in In progress: {grund}",
@@ -296,6 +328,8 @@ export const TEXTE = Object.freeze({
     geschwisterHinweisNichtLesbar: "Cards not readable (see gaps)",
     lueckeGeschwisterSpalte: "Sibling #{id}: column not determinable (in no column of the board)",
     lueckeSpalte: "Column of the package: not determinable",
+    ablageKennungUngueltig: "identifier {kennung} is not usable as a file name in the reports folder",
+    lueckeFestgeschrieben: "Lines “Pinned:” not stored ({pfad}): {grund} — the completion then reads them from the card on the board",
     lueckeVoraussetzung: "Prerequisite #{id}: not determinable ({grund})",
     geschuetztSchritte: "Protected file {pfade} — a human action is waiting, not implemented. "
       + "Steps: 1. Card to Backlog. 2. `node .claude/kit/board.mjs issue label add {id} {label}` — "

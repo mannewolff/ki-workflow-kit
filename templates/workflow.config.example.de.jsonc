@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Ein neues Projekt setzt 8 Einstellungen; 84 weitere kann es setzen.
+// Ein neues Projekt setzt 8 Einstellungen; 87 weitere kann es setzen.
 // Beispieldatei zu .claude/workflow.config.json: jede Einstellung, die ein Projekt setzen kann, mit dem Satz der Einstellungsseite.
 // Das Kit liest diese Datei nie, und jedes Update erneuert sie — Änderungen hier gehen verloren.
 // Aktiv stehen die Einstellungen, die beim Einrichten nötig sind, mit Beispielwerten; alle übrigen stehen auskommentiert mit ihrer Vorgabe.
@@ -32,7 +32,10 @@
   // `buildChecks[].quality.marker` — Der Prozentwert, ab dem die Messung genügt. Werte: 0 bis 100. Keine Vorgabe.
   // `buildChecks[].concurrent` — Ob diese Prüfung in "checks.mjs run" neben anderen laufen darf. Vorgabe: `false`.
   // `buildChecks[].upfront` — Ob diese Prüfung in "checks.mjs run" vor allen anderen läuft. Vorgabe: `false`.
+  // `buildChecks[].retry` — Ob diese Prüfung bei Rot einmal auf demselben Stand wiederholt wird, wenn "checks.mjs run" mit --finish oder --retry fährt. Vorgabe: `true`.
   // `buildChecks[].deferOnHotfix` — Ein Hotfix verschiebt die Prüfung auf den nächsten regulären Weg. Vorgabe: `false`.
+  // `buildChecks[].textOnly` — Die Prüfung liest nur Texte; grün ohne Messdaten zur Testabdeckung ist sie keine Lücke, führt sie doch Code aus, ist der Prüflauf rot. Vorgabe: `false`.
+  // `buildChecks[].fixCommand` — Kommando, das beim Abschluss einer Karte richtigstellt, was die Prüfung bemängelt; danach läuft sie erneut, und der Abschlussbericht nennt es. Vorgabe: keines, ihr Rot hält den Abschluss an.
   // `buildChecks[].weight` — Das Gewicht der Prüfung, wenn `checks.mjs` sie mit `--part` auf Teile verteilt. Werte: ab 1. Vorgabe: bei `node --test` die Zahl seiner Testdateien, sonst 1.
   // `buildChecks[].description` — Ein Satz, was die Prüfung sichert, höchstens 200 Zeichen; Reparaturkarte und App nennen ihn statt des Kommandos. Vorgabe: keine, die Prüfung heißt nach ihrem Kommando.
   // `buildChecks[].kind` — Mit `hinweis` meldet die Prüfung nur und hält nie an, mit `mutation` bricht sie erst nach Stille ab. Gültig: `hinweis`, `mutation`. Vorgabe: eine gewöhnliche Prüfung, deren Rot den Lauf anhält.
@@ -93,6 +96,9 @@
   // `false` hält den Verzicht auf das Commit-Gate fest. Vorgabe: `true`. Ohne das Gate prüft niemand vor dem Commit; nicht von Hand setzen, der Installer schreibt den Wert, wenn das Gate abgelehnt wird.
   // "commitGate": true,
 
+  // Gleicht die Hauptversion von Node auf diesem Rechner mit der jeder Prüfmaschine des Build-Diensts ab; weicht sie ab, ist der Abschluss einer Karte rot und der Runner beginnt keine Karte. Vorgabe: `false`. Setzen, wenn eine Karte auf diesem Rechner grün und im Build-Dienst rot wurde, weil dort eine andere Node-Version läuft.
+  // "nodeVersionMatch": false,
+
   // Zielmarke eines Hotfix in Minuten. Werte: ab 1. Vorgabe: `20`. Ändert die Marke, an der ein Hotfix als zu langsam gilt; setzen, wenn ein Hotfix im Projekt länger dauern darf.
   // "hotfixMinutes": 20,
 
@@ -117,6 +123,11 @@
 
   // Kommando, das die Abhängigkeiten herstellt. Vorgabe: leer. Läuft in einem frischen Worktree; setzen, wenn das Projekt Worktrees nutzt und Pakete installieren muss, etwa mit `npm ci`.
   // "installCommand": "",
+
+  // "findingMeasurement": {
+    // Kommando, mit dem das Projekt eine einzelne Testdatei fährt, mit dem Platzhalter {file} für deren Pfad, etwa "node --test {file}". Keine Vorgabe. Erst damit kann ein Prüfer einen Fund mit einem Test belegen, den das Kit abgeschirmt fährt; setzen, wenn Funde aus Code-Review und Prüfung auf Auftragstreue an einem Test gemessen werden sollen.
+    // "testCommand": ""
+  // },
 
   // "release": {
     // Die Befehlszeilen der Reihe nach, im Kit-Repo `node tools/version.mjs --patch`, `node tools/changelog.mjs --marke v<version>` und `node tools/sync-blobs.mjs`. Vorgabe: `[]`. Schreibt Version und Änderungsprotokoll mit jeder geprüften Karte fort; setzen, wenn beide zum geprüften Stand gehören sollen.
@@ -405,7 +416,9 @@
     // Obergrenze in Minuten für Prüfläufe vor dem Veröffentlichen und den Integrationslauf, ab Werk 20. Werte: ab 1. Vorgabe: `20`. Ab dieser Dauer meldet das Kit eine Prüfung vor dem Veröffentlichen als lang, und der Integrationslauf endet ohne Urteil; höher setzen, wenn der volle Lauf des Projekts länger braucht.
     // "publishMin": 20,
     // Stille in Minuten, nach der eine Prüfung oder eine Sitzung des automatischen Laufs als hängend abgebrochen wird, ab Werk 15. Werte: ab 1. Vorgabe: `15`. Gilt für jede Prüfung in `checks.mjs` und für jede Sitzung des Runners, die so lange weder etwas ausgibt noch ihren Stand ändert; höher setzen, wenn eine Prüfung des Projekts lange nichts ausgibt, ohne zu hängen, niedriger, wenn ein Hänger früher auffallen soll.
-    // "silenceMin": 15
+    // "silenceMin": 15,
+    // Frist in Minuten für das Code-Review vor dem Veröffentlichen, ab Werk 30. Werte: ab 1. Vorgabe: `30`. Gilt für push main, den vollen Weg und den Veröffentlichungslauf; ist sie aufgebraucht, endet das Code-Review als Ausfall. Höher setzen, wenn viel Stoff seit der letzten Veröffentlichung zusammenkommt und das Review an der Frist scheitert, niedriger, wenn push main schneller enden soll.
+    // "codeReviewMin": 30
   // },
 
   // --- App ---

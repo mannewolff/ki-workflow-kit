@@ -85,10 +85,10 @@ Lies alle Abschnitte der Aufgabe im Auftrag erneut; ein weiteres `issue get` bra
 **Nur die Tests des Pakets laufen lassen.** Die volle Suite ist der teuerste Einzelposten einer Session — sie mehrfach zu starten, kostet Minuten und bringt nichts dazu:
 
 1. Während der Arbeit laufen nur die Tests, die das Paket berührt — gezielt per Datei oder Filter des Test-Runners, zum Beispiel `node --test test/<datei>.test.mjs`. Dazu gehören auch die Tests dessen, was von der geänderten Datei abhängt — nicht nur die der Datei selbst. Gibt es die dafür nur als vollständige Gruppe, fährt die Session sie über `node .claude/kit/checks.mjs run --area <name>`; das ist dann kein Verstoß gegen die Zehn-Minuten-Marke, sondern der vorgesehene Weg.
-2. Die volle Suite startet die Session nicht selbst. Der eine volle Lauf ist `node .claude/kit/checks.mjs run --finish <kartennummer>` vor dem Commit. Sein Block `Fuer den Abschlussbericht:` beginnt mit der Zeile `Wartezeit:`, die wie der Rest wortgetreu in den Bericht geht. Die Abschlussprüfung wiederholt eine rote Prüfung selbst einmal auf demselben Stand — die Session wiederholt sie nicht zusätzlich; eine `Gewackelt:`-Zeile geht wortgetreu in den Bericht, und das Paket geht wie gewohnt nach In review.
+2. Die volle Suite startet die Session nicht selbst. Der eine volle Lauf ist `node .claude/kit/checks.mjs run --finish <kartennummer>` vor dem Commit. Sein Block `Fuer den Abschlussbericht:` beginnt mit der Zeile `Wartezeit:`, die wie der Rest wortgetreu in den Bericht geht. Die Abschlussprüfung wiederholt eine rote Prüfung selbst einmal auf demselben Stand, außer einer mit `"retry": false` in `buildChecks` — die Session wiederholt sie nicht zusätzlich; eine `Gewackelt:`-Zeile geht wortgetreu in den Bericht, und das Paket geht wie gewohnt nach In review.
 3. Ein zweiter `checks.mjs run` auf **unverändertem Stand** fährt kein Kommando mehr: Das Kommando übernimmt das Ergebnis des vorigen Laufs samt Exitcode und meldet das — nur ein grünes; ein rotes misst es neu, weil seine Ursache außerhalb der versionierten Dateien liegen kann. `--fresh` erzwingt den echten Lauf.
 4. Hinweis dazu: Wer die Ausgabe eines langen Laufs mehrfach auswerten will, schreibt sie am einfachsten einmal in eine Datei außerhalb des Projektverzeichnisses (`<tmpdir>/…`, den Pfad wörtlich wie in der Transportregel) und liest sie daraus.
-5. Ist `checks.mjs run` rot, genügt nach der Korrektur derselbe Aufruf `checks.mjs run --finish <kartennummer>`: Er fährt selbst zuerst die zuletzt roten Prüfungen und erst, wenn sie grün sind, im selben Aufruf einmal den vollen Lauf. Gezielte Einzeltests während der Korrektur bleiben erlaubt.
+5. Die vorab laufenden Prüfungen (`upfront`) zeigen alle ihre Funde in einem Anlauf; die Sitzung korrigiert alle, bevor sie den Abschlusslauf erneut startet. Ist `checks.mjs run` rot, genügt nach der Korrektur derselbe Aufruf `checks.mjs run --finish <kartennummer>`. Er fährt die Prüfungen, die rot waren, und die, deren Bereich die Korrektur berührt; jede andere behält ihr grünes Ergebnis, und ein voller Lauf folgt nicht mehr. `--fresh` fährt alles. Gezielte Einzeltests während der Korrektur bleiben erlaubt.
 
 **Rueckfall: Schreibzugriff auf eine geschuetzte Datei abgewiesen.** Weist Claude Code einen Schreibzugriff ab, weil die Datei geschützt ist, obwohl die Aufgabe sie nicht beim Namen nennt, hält die Session an — ohne weiteren Versuch. Der Schutz wird nie umgangen, auch nicht über die Shell. Das ist nicht der Halt einer Stopp-Frage: anderes Label, anderer Anker, eine andere Reihenfolge, und der Weg nach vorn ist die Handlung des Menschen an der Datei, kein Fachkonzept. In dieser Reihenfolge:
 
@@ -147,6 +147,41 @@ Eine Hinweis-Pruefung haelt dagegen nie an: Sie endet gruen und schreibt ihre Fu
 `hinweis:`-Zeilen gehen wortgetreu in den Berichtsteil Tests und Checks mit und halten die Fertigmeldung nicht an —
 kein Fix im selben Paket, keine Rueckfrage, kein Halt (Issue #1156).
 
+**Nach einem Wackler: die Karte zum Test** (Regel `R-repair-test-cause`). Steht im Block
+`Fuer den Abschlussbericht:` eine Zeile `Gewackelt: <Kommando> → erst rot, dann gruen` aus
+diesem Lauf — nicht die Form `(früherer Lauf vom …)` —, ruft die Sitzung danach als eigenen
+Aufruf allein in der Zeile
+
+```bash
+node .claude/kit/board.mjs issue repair --summary .claude/checks-summary.json
+```
+
+auf. Das legt je Kommando und roter Testdatei des Erstlaufs eine Karte der Art `wackler` im
+Backlog an, ohne `kit:repair` — das GO gibt der Mensch —, oder kommentiert die offene Karte
+derselben Ursache. Die Ausgabe nennt sie unter `wackler`; jede steht im Bericht unter
+`### Hinweise`. Ein Fehlschlag steht dort ebenso und hält den Abschluss nicht an: Der Lauf ist
+grün, und das Paket geht wie gewohnt nach In review.
+
+**Reparatur am Test: die Ursache überall beheben** (Regel `R-repair-test-cause`). Trägt die
+Karte im `## Kontext` eine Zeile `Reparatur:` und liegt ihre Ursache im Test statt im
+Gebauten — die Karte ist von der Art `wackler` (Titel `Wackler:`), oder die Behebung ändert
+nur Dateien unter `test/` —, sucht die Sitzung dieselbe Ursache in allen Tests, nicht nur in
+der roten Datei, und behebt jede Fundstelle. Der Abschlussbericht trägt dann den
+Unterabschnitt `### Ursache im Test`:
+
+```
+### Ursache im Test
+Gesucht nach: <Suchmuster, etwa `Date.now(` unter test/>
+Gefunden:
+- `<Datei>` — <was behoben wurde>
+```
+
+Je Fundstelle eine Zeile unter `Gefunden:`, die rote eingeschlossen; ohne weitere Fundstelle
+steht dort die rote allein. Fehlt der Abschnitt, weist `issue report` den Bericht ab und
+nennt, was fehlt; die Karte bleibt, wo sie ist. Belegt wird die Suche, ob wirklich jede
+Stelle behoben ist, bleibt Urteil der Sitzung und des Reviews. Für eine Reparatur am
+Gebauten ändert sich nichts.
+
 Das Kommando nennt in seiner Ausgabe die **gelaufenen und die ausgelassenen**
 Pruefungen, jeweils mit Grund. Beides gehoert in den Abschlussbericht (Schritt 5):
 Nur die Laeufe zu nennen genuegt nicht — dann muesste man die Auslassungen indirekt
@@ -179,7 +214,7 @@ Refs #N
 Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>"
 ```
 
-Nur explizit veränderte Dateien stagen — kein `git add -A` oder `git add .`. Nennt der Bericht `Format-Fix: … → ausgefuehrt`, gehören alle vom Fix geänderten Dateien (`git status`) in denselben Commit und in den Abschlussbericht.
+Nur explizit veränderte Dateien stagen — kein `git add -A` oder `git add .`. Nennt der Bericht `Format-Fix: … → ausgefuehrt`, gehören alle vom Fix geänderten Dateien (`git status`) in denselben Commit und in den Abschlussbericht. Nennt er `Richtiggestellt: <Prüfung> — <Dateien>`, hat das Kit eine Prüfung mit `fixCommand` beim Abschluss selbst richtiggestellt (Issue #3136): Die Zeile steht wortgetreu im Abschlussbericht, und die genannten Dateien gehen in denselben Commit.
 
 **Kein `Closes`/`Fixes`/`Resolves #N` im Commit.** Diese Keywords schließen das Issue automatisch beim Push/Merge, und die Board-Automation zieht es dann sofort nach Done — noch bevor der Mensch getestet hat. `Refs #N` verlinkt, ohne zu schließen. Das Schließen macht ausschließlich der Mensch.
 
@@ -201,6 +236,8 @@ node .claude/kit/board.mjs issue report <id> --author-model "<Modell der Sitzung
 ```
 
 **Maskierung:** Ein `'` im Bericht wird als `'\''` geschrieben — das ist die einzige Regel, alles andere steht im Bericht, wie es ist.
+
+**Den Prüfblock setzt das Kit ein** (Issue #3401). Unter `### Tests und Checks` steht die Zeile `[[checks]]` allein; `issue report` ersetzt sie durch den Block `Fuer den Abschlussbericht:` des letzten `checks.mjs run --finish <kartennummer>`, den der Lauf unter `.claude/berichte/<id>.checks.md` abgelegt hat, und räumt die Datei nach der Ablage. Die Sitzung schreibt den Block nicht ab; sie liest ihn weiter in der Ausgabe von `checks.mjs run`, etwa wegen einer Zeile `Gewackelt:`, `Richtiggestellt:` oder `Format-Fix:`. Fehlt die Datei, weist `issue report` ab und nennt den Aufruf `checks.mjs run --finish <id>`; die Karte bleibt. Ohne die Zeile gilt der Bericht, wie er ist.
 
 **Über 6.000 Zeichen** geht der Bericht in nummerierten Stücken, jedes ein **eigener** Werkzeugaufruf, weil die Grenze je Aufruf gilt. Ein Stück berührt das Board nicht, und eine Wiederholung überschreibt es:
 
@@ -228,17 +265,21 @@ Format des Abschlussberichts:
 - `DateiTest.java` — was getestet wird (von /implement-test vorbereitet)
 
 ### Tests und Checks
-<die Zeilen aus dem Block `Fuer den Abschlussbericht:` der Ausgabe von `checks.mjs run`, wortgetreu, nicht umformuliert oder gekuerzt:>
+[[checks]]
+- Szenario „<Titel>“ → Test <Testname>   (je Szenario, das das Paket aus dem Fachplan uebernommen hat; schreibt die Sitzung selbst)
+<fuer `[[checks]]` setzt `issue report` den Block `Fuer den Abschlussbericht:` des letzten `checks.mjs run --finish <kartennummer>` wortgetreu ein; er traegt diese Zeilen, die Sitzung schreibt sie nicht ab:>
 - Wartezeit: <s> s, zusammen <s> s in <n> Laeufen fuer Karte #<n>   (ohne Kartennummer: Wartezeit: <s> s)
-- Teillauf: nur die zuletzt roten Pruefungen   (nur nach einem roten Teillauf)
+- Laeufe: <v> voll (<s> s), <t> teilweise (<s> s), <k> vorab; vorab gelaufen: <Kommandos>; behalten: <m>   (mit Kartennummer, direkt unter der Wartezeit)
+- Teillauf: nur die zuletzt roten Pruefungen   (nur nach einem roten Teillauf ohne `--finish`)
+- Teillauf: <n> gelaufen, <m> behalten   (nach einer Korrektur mit `--finish`)
 - gelaufen: <Kommando> → <Ergebnis>, <Dauer> — <Grund>
+- behalten: <Kommando> → gruen aus Lauf <Zeitpunkt>, <Dauer> — <Grund>   (je Pruefung, die ihr gruenes Ergebnis ohne erneuten Lauf behalten hat)
 - hinweis: <Datei und Grund>   (je Fund einer Hinweis-Pruefung, direkt unter ihrer Zeile)
 - ausgelassen: <Kommando> → <Grund>
 - teilweise: <Kommando> → <n> von <m> Tests   (ein Testkommando, das beim Abschluss nur die Tests des Pakets gefahren hat)
 - ausgelassen: <Kommando> → wartet auf den Integrationslauf
 - ausgelassen: <Kommando> → keine Datei des Pakets
 - bei `leeresPaket`: keine Pruefung, weil nichts veraendert wurde
-- Szenario „<Titel>“ → Test <Testname>   (je Szenario, das das Paket aus dem Fachplan uebernommen hat)
 
 ### Hinweise
 - <verbleibende Risiken, offene Punkte, manuelle Folgeschritte>
