@@ -32,7 +32,9 @@ Herkunft; der Skill gibt sie unverändert weiter, denn mit diesem Stand des Kits
 (Plan #2145, E16). Dann nennt er in einer Zeile das `ergebnis` mit den Karten aus `karten` und
 darunter die Zeile zum Code-Review: das `ergebnis` aus `codeReview` mit seinem `grund`, danach
 die Zusammenfassung `zeile` unverändert (Plan #2533, E9, E10). Ist `codeReview` `null`, entfällt
-sie; `vor-push` heißt, das Code-Review läuft erst in Schritt 2 (Plan #2837, E11). Darunter folgen die
+sie; `vor-push` heißt, das Code-Review läuft erst in Schritt 2 (Plan #2837, E11). Trägt `sicherheit` ein
+Feld `kitBefunde`, nennt er die Befunde daraus als „Befunde zum Kit, halten nichts an“: Sie betreffen
+unveränderte Teile des Kits, ändern das `ergebnis` nicht und lösen keine Frage aus (Issue #3658). Darunter folgen die
 Zeilen aus `pruefstandZeilen` unverändert, je Zeile eine (Plan #3056, E6 bis E9; Kriterien 4, 5, 6 und 9
 der fachlichen Quelle #2787): je Prüfung der Lauf der Herkunft (`Herkunft:`, ein behaltenes Ergebnis mit
 `(behalten)`), setzt sich die Testabdeckung aus mehreren Läufen zusammen, die Zahl der Läufe und ihre
@@ -185,6 +187,13 @@ Dann der Push, `<commit>` ist der volle Wert aus `publish-state`:
 node .claude/kit/worktree.mjs push --commit <commit> --to main
 ```
 
+**Das Wort des Menschen** (Issue #3661), auf jedem Weg von `push main`: Der Push nach `main` überträgt
+nur mit Nachweis für genau diesen Stand. Hat der Mensch in diesem Lauf auf die Frage zur ausgefallenen
+oder nicht grünen Sicherheitsprüfung oder zum roten Code-Review mit `ja` geantwortet, hängt der Skill
+`--with-human-word` an dasselbe Kommando, sonst nie: nicht nach der Phrase `push main` allein, nicht
+ohne Menschen und nicht, um eine Abweisung zu umgehen. Fehlt der Nachweis, endet der Lauf wie bei
+einem abgewiesenen Push mit der Meldung, die das Fehlende nennt. Den Weg aus `grund` nennt der Bericht.
+
 Der Push geht ohne Worktree, ohne Prüflauf und ohne Commit: Hinaus geht genau der Commit, den der
 Build-Dienst geprüft hat, bei erreichbarem Code-Host innerhalb der Frist `checkLimits.codeReviewMin`
 (Vorgabe 30 Minuten) und im ersten Anlauf.
@@ -257,7 +266,7 @@ Nachweiszeile:
 <commit> — gedeckt von: Build-Dienst, Prüfzweig <zweig> (gruen, <adresse>)
 ```
 
-Dazu das Ergebnis der Sicherheitsprüfung aus `sicherheit` mit ihren Befunden, nach einem `ja`
+Dazu das Ergebnis der Sicherheitsprüfung aus `sicherheit` mit ihren Befunden und denen aus `kitBefunde`, nach einem `ja`
 „ohne Sicherheitsprüfung veröffentlicht“, die Zeile zum Code-Review aus der Ausgabe von `code-review-run` nach `code-review.md` samt den
 Einträgen in die Sammelmeldung, nach einem `ja` auf `rot` dazu „ohne grünes Code-Review veröffentlicht“, ob das lokale `<mainBranch>` nachgezogen wurde oder mit
 welchem Grund nicht und ob der Prüfzweig gelöscht ist. Hat das Projekt einen Mutationstest

@@ -3,7 +3,7 @@
  * board/config-arten.mjs — je Einstellung ihre Art (Issue #2595, Plan #2593 E1, E7, E8, E14).
  *
  * Eine Einstellung gibt es nur, wo ein Projekt etwas entscheidet (Regel `R-config`). Dieser
- * Katalog legt fest, welche Art jede der 153 Einstellungen hat, gezaehlt wie in #2548: jeder
+ * Katalog legt fest, welche Art jede der 158 Einstellungen hat, gezaehlt wie in #2548: jeder
  * einzeln einstellbare Wert, eine Liste einmal, `pushCheck` einmal mit seinen drei Blaettern.
  *
  *   einrichten  beim Einrichten noetig, das Kit kann es nicht erraten
@@ -158,7 +158,7 @@ export const EINSTELLUNGEN = Object.freeze({
   "toolbox.host": einrichten("board"),
   "toolbox.tokenFile": einrichten("board"),
 
-  // Vorgabe genuegt (86)
+  // Vorgabe genuegt (92)
   strictness: vorgabe("strenge"),
   "strictnessOverrides.pushScope": vorgabe("strenge"),
   "strictnessOverrides.mutation": vorgabe("strenge"),
@@ -228,6 +228,13 @@ export const EINSTELLUNGEN = Object.freeze({
   "night.chain.transitions.implementationPreparation": vorgabe("lauf"),
   "pacer.enabled": vorgabe("lauf"),
   "pacer.stage2": vorgabe("lauf"),
+  "pacer.stage3": vorgabe("lauf"),
+  "pacer.preparation": vorgabe("lauf"),
+  // Den Zeitpunkt setzt das Kit beim Einschalten (Issue #3591). Nicht „verwaltet“: Was keine
+  // Einstellung mehr ist, streicht normalisiereConfig beim Lesen, und der Taktgeber saehe ihn nicht.
+  "pacer.preparationSince": vorgabe("lauf"),
+  "pacer.preparationModel": vorgabe("lauf"),
+  "pacer.maxTasks": vorgabe("lauf"),
   "pacer.intervalMinutes": vorgabe("lauf"),
   "pacer.dialogMinutes": vorgabe("lauf"),
   "pacer.machine": vorgabe("lauf"),

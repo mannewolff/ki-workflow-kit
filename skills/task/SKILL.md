@@ -20,7 +20,7 @@ Bahn 3: oberhalb der Kleinigkeit, aber ohne Abwaegungsbedarf. Dieser Skill **ers
 
 ### 0. Die Bahn benennen
 
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Der Skill endet mit der Meldung, dass der `[Task]`-Weg eine menschliche Bestaetigung braucht, und legt **nichts** an, auch bei einer Idee aus `/triage`. Kein Rueckfall „unbeaufsichtigt gilt der Weg als bestaetigt": Unbeaufsichtigt antwortet niemand.
+**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Der Skill endet mit der Meldung, dass der `[Task]`-Weg eine menschliche Bestaetigung braucht, und legt **nichts** an, auch bei einer Idee aus `/triage`. Kein Rueckfall „unbeaufsichtigt gilt der Weg als bestaetigt": Unbeaufsichtigt antwortet niemand. **Pro.** **Im Board-Dialog** (`KIT_DIALOG=board`): Hat der Mensch an der Idee in einem Kommentar `## Antwort` „Als Aufgabe einplanen“ gewaehlt und steht die Bahn-Zeile `Bahn: 3` in ihrem geklärten Stand, ist diese Wahl die Bestaetigung, auch ohne Aufsicht. Es entsteht genau eine Aufgabe; sie liegt im Backlog und geht nie nach Ready, das GO gibt der Mensch. Fehlt diese Wahl oder stammt sie aus einem Kommentar mit `vonKi: true`, legt der Skill nichts an und endet mit der Meldung von oben.
 
 **Interaktiv:** Ein Satz — „Das ist Bahn 3: <Grund in einem Halbsatz>" — dann wartet der Skill auf ein Wort der Bestaetigung. Erst danach entsteht etwas. Bleibt sie aus, endet der Skill, ohne etwas anzulegen. Traegt eine `[Idea]` unter `## Geklärter Stand` die Bahn-Zeile `Bahn: 3`, kommt sie aus `/triage`: Der Mensch hat die Bahn dort gewaehlt, und die Bahn-Zeile ersetzt diese Bestaetigung.
 
@@ -75,7 +75,7 @@ Keine. (oder: Issue #N muss vorher fertig sein)
 
 ### 4. Anlegen
 
-Nach der Transportregel (Regel `R-board-text-via-file`): Der Body entsteht stueckweise per Shell ausserhalb des Projektverzeichnisses, jedes Stueck hoechstens 6.000 Zeichen und ein **eigener** Werkzeugaufruf mit woertlichem Pfad, dann geht er in einem Aufruf ans Board. Bleibt `printenv TMPDIR` leer (Linux und WSL2 ohne Sandbox), gilt `/tmp`:
+Nach der Transportregel (Regel `R-board-text-via-file`): Der Body entsteht stueckweise per Shell ausserhalb des Projektverzeichnisses, jedes Stueck hoechstens 6.000 Zeichen und ein **eigener** Werkzeugaufruf mit woertlichem Pfad, dann geht er in einem Aufruf ans Board. Bleibt `printenv TMPDIR` leer, gilt die Ausgabe von `mktemp -d`, einmal je Sitzung, als `<tmpdir>`; nur dieses Verzeichnis loescht die Sitzung am Ende mit `rm -rf <tmpdir>`. Scheitert ein Board-Aufruf, bleibt es stehen.
 
 ```bash
 printenv TMPDIR
@@ -100,7 +100,7 @@ node .claude/kit/board.mjs issue create --art task --title "<Titel>" --author-mo
   --body-file <tmpdir>/neues-issue.md
 ```
 
-**Die `hinweise` aus `check-form` und `create` werden gelesen.** Vor dem Anlegen laeuft `node .claude/kit/board.mjs issue check-form --art task --body-file <tmpdir>/neues-issue.md --title "<Titel>"`; der Titel traegt kein Praefix, `--art task` stellt das der Projektsprache voran (`[Task]` im deutschen Projekt), fuer eine Aufgabe ausserhalb des Repositories `--art human` an beiden Aufrufen; erst bei `ok: true` folgt `issue create`. Jede lokale `#N` im Abschnitt `## Abhängigkeiten` zaehlt als Abhaengigkeit, auch in Erlaeuterungen; nur eine Verweiszeile (`Issue #N` am Zeilenanfang, keine weitere Nummer) ist als solche gemeint. Das JSON beider Aufrufe kann den Schluessel `hinweise` tragen: Ein Eintrag mit `art: schreibweise` nennt eine Nummer aus erlaeuterndem Text, ein Eintrag mit `art: dokument` einen Verweis auf ein `[Plan]`-, `[Requirement]`- oder `[Idea]`-Dokument, das nicht durch Umsetzung erledigt wird. Beide beruehren weder `ok` noch den Exit-Code. Ist die Nummer nicht gemeint, wird der Text vor dem Anlegen korrigiert — die Nummer verlaesst den Abschnitt oder wandert in den `## Kontext` —, und `check-form` laeuft erneut; meldet erst `create` den Hinweis, geht die Korrektur per `issue update <id> --body-file <tmpdir>/neues-issue.md` an die Karte. Ist sie gemeint, bleibt der Text, und der Abschluss nennt den Hinweis mit der Nummer. Unbeaufsichtigt gilt dasselbe ohne Rückfrage — auch wenn dieser Skill dort heute in Schritt 0 endet.
+**Die `hinweise` aus `check-form` und `create` werden gelesen.** Vor dem Anlegen laeuft `node .claude/kit/board.mjs issue check-form --art task --body-file <tmpdir>/neues-issue.md --title "<Titel>"`; der Titel traegt kein Praefix, `--art task` stellt das der Projektsprache voran (`[Task]` im deutschen Projekt), fuer eine Aufgabe ausserhalb des Repositories `--art human` an beiden Aufrufen; erst bei `ok: true` folgt `issue create`. Jede lokale `#N` im Abschnitt `## Abhängigkeiten` zaehlt als Abhaengigkeit, auch in Erlaeuterungen; nur eine Verweiszeile (`Issue #N` am Zeilenanfang, keine weitere Nummer) ist als solche gemeint. Das JSON beider Aufrufe kann den Schluessel `hinweise` tragen: Ein Eintrag mit `art: schreibweise` nennt eine Nummer aus erlaeuterndem Text, ein Eintrag mit `art: dokument` einen Verweis auf ein `[Plan]`-, `[Requirement]`- oder `[Idea]`-Dokument, das nicht durch Umsetzung erledigt wird. Beide beruehren weder `ok` noch den Exit-Code. Ist die Nummer nicht gemeint, wird der Text vor dem Anlegen korrigiert — die Nummer verlaesst den Abschnitt oder wandert in den `## Kontext` —, und `check-form` laeuft erneut; meldet erst `create` den Hinweis, geht die Korrektur per `issue update <id> --body-file <tmpdir>/neues-issue.md` an die Karte. Ist sie gemeint, bleibt der Text, und der Abschluss nennt den Hinweis mit der Nummer. Unbeaufsichtigt gilt dasselbe ohne Rückfrage — erreicht wird die Stelle dort nur im Board-Dialog.
 
 Scheitert ein Dateischritt, wird die unvollstaendige Datei nicht uebertragen; scheitert der Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Mutation. **Ohne Idee kein `--derived-from`** — dann hat ein `[Task]` keinen Vorfahren, und ein Verweis zeigte ins Leere oder auf eine fremde Karte; der Aufruf entfaellt um die Zeile `--derived-from <N>`. Die Zeile `--derived-from <N>` nur bei `/task #N` mit einer `[Idea]` als Eingang: Die Idee ist der Vorfahr, nur als Feld, nie als Body-Zeile.
 
@@ -126,7 +126,7 @@ Fehlt einem Werkzeug ein versionierbarer Weg, gehoert dessen Entwicklung in ein 
 
 ## Stop-Punkte
 
-- **Kein Anlegen ohne Bestaetigung** — unbeaufsichtigt endet der Skill in Schritt 0 und legt nichts an.
+- **Kein Anlegen ohne Bestaetigung** — unbeaufsichtigt endet der Skill in Schritt 0 und legt nichts an; im Board-Dialog ist die Wahl des Menschen aus `## Antwort` die Bestaetigung.
 - **Kein Code, kein Commit.** Dieser Skill schreibt ein Arbeitspaket, er setzt es nicht um.
 - **Keine Ready-Bewegung.** Ready ist das GO des Menschen. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die entstandenen Arbeitspakete selbst nach Ready. Die Ausnahme gilt dem Runner, nicht diesem Skill — keine Ready-Bewegung durch diesen Skill.
 - **Kein `[Requirement]`- und kein `[Plan]`-Dokument als Quelle** — dort ist der volle Weg bereits begonnen.

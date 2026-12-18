@@ -147,7 +147,7 @@ Issue anlegen ueber den Board-Adapter:
 printenv TMPDIR
 ```
 
-Bleibt die Ausgabe von `printenv TMPDIR` leer (Linux und WSL2 ohne Sandbox), gilt `/tmp` als `<tmpdir>`.
+Bleibt `printenv TMPDIR` leer, gilt die Ausgabe von `mktemp -d`, einmal je Sitzung, als `<tmpdir>`; nur dieses Verzeichnis löscht die Sitzung am Ende mit `rm -rf <tmpdir>`. Scheitert ein Board-Aufruf, bleibt es stehen.
 
 ```bash
 cat  > <tmpdir>/neues-issue.md <<'TEIL1'

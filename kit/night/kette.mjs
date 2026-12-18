@@ -108,11 +108,13 @@ const {
   istPlan: isPlan,
   istIdee: isIdee,
   istMensch: isMensch,
+  istStapel: isStapel,
 } = await import(pathToFileURL(join(NACHBAR_DIR, "board", "dokumente.mjs")).href).catch(() => ({
   istFachlich: praefixFehlt("[Requirement]"),
   istPlan: praefixFehlt("[Plan]"),
   istIdee: praefixFehlt("[Idea]"),
   istMensch: praefixFehlt("[Human]"),
+  istStapel: praefixFehlt("[Intake]"),
 }));
 
 // Die Marker in Body und Kommentaren kommen aus dem Register im Board-Teil und gelten unter
@@ -1884,6 +1886,21 @@ function gateVermerken(karte, id, gate) {
   } else if (gate.unmet) {
     const res = abh.boardRoh("issue", "comment", id, "--text", gateVermerk(gate));
     if (res.status !== 0) log(t("abhaengigkeitNicht", { id, text: res.text.slice(0, 200) }));
+  } else if (isStapel(karte.title)) {
+    stapelZurueckstellen(karte, id, gate);
+  }
+}
+
+/**
+ * Die Karte eines Stapels unter den Paketen (Issue #3630, Plan #3395 E1): der Kommentar wie im
+ * Einzellauf, und liegt sie in Ready, geht sie zurueck nach Backlog. Ein Fehlschlag haelt nichts an.
+ */
+function stapelZurueckstellen(karte, id, gate) {
+  const zuege = [["comment", id, "--text", gateVermerk(gate)]];
+  if (karte.status === "ready") zuege.push(["move", id, "backlog"]);
+  for (const zug of zuege) {
+    const res = abh.boardRoh("issue", ...zug);
+    if (res.status !== 0) log(t("stapelNicht", { id, text: res.text.slice(0, 200) }));
   }
 }
 
@@ -2115,8 +2132,10 @@ async function paketeDerReihe(kette, paketIds, lauf) {
  */
 async function menschenschritteAbwarten(kette, lauf, umsetzen, { kitStand = true } = {}) {
   for (;;) {
-    const am = offeneMenschenschritte(kette);
-    const mitPaketen = (am?.je ?? []).filter((e) => e.haengen.length > 0).map((e) => e.id);
+    // Vor dem Warten erledigt (Issue #3412): erst die Pakete nachholen, deren Menschenschritt schon erledigt ist.
+    const abbruch = await schonErledigteNachholen(kette, lauf, umsetzen);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die frei gewordenen Pakete vor dem naechsten Warten
+    if (abbruch) return abbruch;
+    const mitPaketen = menschenschritteMitPaketen(kette);
     if (mitPaketen.length === 0 || kette.letzte === false || umsetzungBudgetGrund(kette, lauf)) return { ausgang: "fertig" };
     const restMs = lauf.budgetMs - (abh.jetzt().getTime() - lauf.stufeStart);
     if (restMs <= 0) return { ausgang: "fertig" };
@@ -2132,6 +2151,33 @@ async function menschenschritteAbwarten(kette, lauf, umsetzen, { kitStand = true
     }
     log(t("menschenschrittErledigtWeiter", { ids: warten.erledigt.map((id) => "#" + id).join(", "), anzahl: frei.length }));
     const ergebnis = await umsetzen(frei);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die frei gewordenen Pakete vor dem naechsten Warten
+    if (ergebnis.ausgang !== "fertig") return ergebnis;
+  }
+}
+
+/** Die offenen Menschenschritte, an denen noch Pakete haengen — auf sie wartet die Stufe. */
+function menschenschritteMitPaketen(kette) {
+  return (offeneMenschenschritte(kette)?.je ?? []).filter((e) => e.haengen.length > 0).map((e) => e.id);
+}
+
+/**
+ * Holt die Pakete nach, deren Menschenschritt der Mensch schon vor dem Warten erledigt hat — etwa
+ * waehrend eines unabhaengigen Pakets (Issue #3412). Massgeblich sind die Menschenschritte, die die
+ * Stufe als nicht begonnen vermerkt hat (`mensch: true`), abgeglichen mit dem Board; das wiederholt
+ * sich, bis keiner mehr erledigt ist. Rueckgabe ist ein Ergebnis von `umsetzen`, das nicht `fertig`
+ * ist, sonst `null`.
+ */
+async function schonErledigteNachholen(kette, lauf, umsetzen) {
+  for (;;) {
+    const vermerkt = [...new Set(lauf.stand.nichtBegonnen.filter((e) => e.mensch).map((e) => e.id))];
+    const erledigt = vermerkt.filter((id) => {
+      const karte = leseKarte(id);
+      return Boolean(karte) && !menschenschrittOffen(karte);
+    });
+    if (erledigt.length === 0) return null;
+    const frei = menschenschrittErledigt(kette, lauf, erledigt);
+    log(t("menschenschrittErledigtWeiter", { ids: erledigt.map((id) => "#" + id).join(", "), anzahl: frei.length }));
+    const ergebnis = await umsetzen(frei);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die frei gewordenen Pakete vor dem naechsten Abgleich
     if (ergebnis.ausgang !== "fertig") return ergebnis;
   }
 }
@@ -2368,9 +2414,10 @@ async function umsetzungGetrennt(kette, paketIds, lauf) {
   });
   const ids = paketIds.map(String);
   const entschieden = new Set();
-  // Ein Menschenschritt zaehlt nicht als Vorgaenger im Lauf: Kein Zug einer Session erledigt ihn, ein
-  // Paket daran ist im ersten Durchgang entschieden (Plan #3331, E7).
-  const imLauf = new Set(ids.filter((id) => !isMensch(leseKarte(id)?.title ?? "")).map(Number));
+  // Ein Menschenschritt und die Karte eines Stapels (Issue #3630) zaehlen nicht als Vorgaenger im Lauf:
+  // Kein Zug einer Session erledigt sie, ein Paket daran ist im ersten Durchgang entschieden (Plan #3331, E7).
+  const ohneSession = (titel) => isMensch(titel) || isStapel(titel);
+  const imLauf = new Set(ids.filter((id) => !ohneSession(leseKarte(id)?.title ?? "")).map(Number));
   // Die Pakete des laufenden Aufrufs des Kerns: erst alle, nach dem Warten die frei gewordenen.
   let durchgangIds = ids;
   const kandidaten = (offen) => {

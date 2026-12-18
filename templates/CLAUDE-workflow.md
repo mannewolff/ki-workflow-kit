@@ -44,7 +44,7 @@ Dies ist der Kern des Regeltexts, jede Sitzung liest ihn. Die Kapitel liegen unt
 | Ziel einer Kette, Vorbereitung der Veröffentlichung, Prüfung je Karte, Prüflauf | `run-goals` | 2 |
 | Fachplan oder Plan prüfen lassen, Befunde der Modell-Prüfungen, Vorgeschichte | `reviews` | 2 |
 | Regeltext, Werkzeuge oder Config pflegen, Aufwand und Wirksamkeit lesen, KI-Retro | `maintenance` | 2 |
-| Fernbetrieb: Dialog über das Board, Taktgeber im Rechenzentrum, Freigabe am Board | `remote-operation` | 2 |
+| Dialog über das Board, auch ohne Fernbetrieb; Fernbetrieb: Taktgeber im Rechenzentrum, Freigabe am Board | `remote-operation` | 2 |
 
 ---
 
@@ -226,7 +226,7 @@ Erkannt wird eine Mitteilung am Inhalt; wer eindeutig sein will, schreibt „Mit
 
 <!-- rule: R-lane-3 -->
 
-**Bahn 3 — `[Task]`** (ersetzt Schritt 2 und 3): oberhalb der Kleinigkeit, aber ohne Abwaegungsbedarf. Kein `[Requirement]`, kein `[Plan]`, keine Zerlegung — ein Arbeitspaket mit dem Titel-Praefix `[Task]`, angelegt mit `/task` nach menschlicher Bestaetigung des Wegs, danach freigegeben wie jedes Arbeitspaket. Typisch: eine Umbenennung ueber mehrere Dateien, ein abgelehnter Werkzeug-Befund, eine mechanische Nachzieharbeit.
+**Bahn 3 — `[Task]`** (ersetzt Schritt 2 und 3): oberhalb der Kleinigkeit, aber ohne Abwaegungsbedarf. Kein `[Requirement]`, kein `[Plan]`, keine Zerlegung — ein Arbeitspaket mit dem Titel-Praefix `[Task]`, angelegt mit `/task` (Pro: im Stapel mit `/intake`) nach Bestaetigung des Wegs, danach freigegeben wie jedes Arbeitspaket. Typisch: eine Umbenennung ueber mehrere Dateien, ein abgelehnter Werkzeug-Befund, mechanisches Nachziehen.
 
 <!-- rule: R-lane-selection -->
 
@@ -288,7 +288,7 @@ Absolut bindend:
 
 <!-- rule: R-board-text-via-file -->
 
-**Jeder Text, den eine Sitzung ans Board schreibt, geht ueber eine Datei ausserhalb des Projektverzeichnisses — nie im Befehl selbst.** Erst `printenv TMPDIR` — bleibt die Ausgabe leer (Linux und WSL2 ohne Sandbox), gilt `/tmp` —, dann stueckweise `cat >` und `cat >>` in `<tmpdir>/<name>.md`, dann ein Aufruf mit `--text-file` bzw. `--body-file`. Vier Regeln, jede mit einem Beleg dahinter:
+**Jeder Text, den eine Sitzung ans Board schreibt, geht ueber eine Datei ausserhalb des Projektverzeichnisses — nie im Befehl selbst.** Erst `printenv TMPDIR` — leer: einmal je Sitzung `mktemp -d`, am Ende `rm -rf <tmpdir>` —, dann stueckweise `cat >` und `cat >>` in `<tmpdir>/<name>.md`, dann ein Aufruf mit `--text-file` bzw. `--body-file`. Vier Regeln, jede mit einem Beleg dahinter:
 
 <!-- rule: R-board-text-6000-chars -->
 

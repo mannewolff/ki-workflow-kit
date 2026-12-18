@@ -53,7 +53,7 @@ export const LABEL_FARBEN = Object.freeze({
   erledigt: "#108548", // erledigter Schritt
   wartet: "#c17d10", // wartet auf einen Menschen
   freigabe: "#6e49cb", // Freigabe fuer den unbeaufsichtigten Lauf
-  ziel: "#0b7285", // Ziel und Zuschnitt des Laufs
+  ziel: "#0b7285", // Ziel des Laufs
   sperre: "#737278", // der Automat fasst die Karte nicht an
 });
 
@@ -87,15 +87,19 @@ export const LABELS = Object.freeze({
   ereignis: labelEintrag("wartet", "kit:on-hold"),
   // Die Hotfix-Karte, solange der Hotfix nicht abgeschlossen ist (Issue #2053, Plan #2038 E9); kein deutscher Altname.
   hotfix: labelEintrag("fehler", "kit:hotfix"),
-  // Der Mensch setzt sie an der Anforderung und legt damit fest, wie viele Modelle den Plan der
-  // Kette pruefen — ein Zuschnitt des Laufs wie das Ziel, kein erledigter Schritt (Issue #3371).
-  planreview1: runnerEintrag("ziel", "planreview:1"),
-  planreview2: runnerEintrag("ziel", "planreview:2"),
+  // Gruen wie in der Tabelle im Kontext von Issue #3371 (Issue #3419).
+  planreview1: runnerEintrag("erledigt", "planreview:1"),
+  planreview2: runnerEintrag("erledigt", "planreview:2"),
   // Die Reparaturkarte aus einer Vorbereitung, die der Runner ohne GO umsetzt (Issue #2135, Plan #2131 E4); kein deutscher Altname.
   repair: runnerEintrag("hinweis", "kit:repair"),
   // Die Karte aus einem Fund WICHTIG des selbsttaetigen Code-Reviews, die der Runner am Ende eines
   // Laufs ueber Ready umsetzt (Issue #2539, Plan #2533 E5, E7); kein deutscher Altname.
   reviewFinding: runnerEintrag("hinweis", "kit:review-finding"),
+  // Die Karte aus einem Fund der Sicherheitspruefung, die in Community wie in Pro vor jedem
+  // Veroeffentlichen laeuft, darum auch ohne Runner verlangt (Issue #3422, Anforderung #3421); kein deutscher Altname.
+  securityFinding: labelEintrag("hinweis", "kit:security-finding"),
+  // Die Karte aus einem Fund der Pruefung auf Auftragstreue (Issue #3422, Anforderung #3421); kein deutscher Altname.
+  fidelityFinding: runnerEintrag("hinweis", "kit:fidelity-finding"),
   // Die Karte, die der Taktgeber in keiner Ausbaustufe anstoesst (Issue #2439, Plan #2427 E5); nur
   // der Mensch setzt und nimmt es ab.
   manuell: runnerEintrag("sperre", "kit:manuell", "kit:manual"),
@@ -180,6 +184,9 @@ export const PRAEFIXE = Object.freeze({
   mensch: eintrag("[Mensch]", "[Human]"),
   plan: eintrag("[Plan]"),
   task: eintrag("[Task]"),
+  // Die Karte eines Stapels aus `/intake` (Issue #3629, Plan #3395 E1): ein Dokument, das keine
+  // Sitzung umsetzt und das nie nach Ready geht. Der interne Schluessel bleibt deutsch.
+  stapel: eintrag("[Intake]"),
 });
 
 // Labels zeichengenau, wie der Bestand sie vergleicht (`labels.includes("kit:klaeren")`).
@@ -315,6 +322,11 @@ export const MARKER = Object.freeze({
   planModell: eintrag("Plan-Modell:", "Plan-Model:"),
   plan: eintrag("Plan:"),
   fachlicheQuelle: eintrag("Fachliche Quelle:", "Requirement:"),
+  // Der Stapel aus `/intake` (Issue #3629, Plan #3395 E2, E7): die Zeile, mit der eine Aufgabe an
+  // der Karte ihres Stapels haengt, und die Zeilen, an denen ein Fund wiedererkannt wird.
+  stapel: eintrag("Stapel:", "Intake:"),
+  fundliste: eintrag("Fundliste:", "Findings list:"),
+  stelle: eintrag("Stelle:", "Location:"),
   planEntscheidungen: eintrag("Plan-Entscheidungen:", "Plan-Decisions:"),
   entscheidung: eintrag("Entscheidung:", "Decision:"),
   aufgabenstufe: eintrag("Aufgabenstufe:", "Task-Tier:"),
@@ -376,6 +388,17 @@ export const MARKER = Object.freeze({
   vonKi: eintrag("Von: KI", "From: AI"),
   // Die Zeile unter dem Kopf einer Rueckfrage, die eine aeltere schliesst (Issue #2526, Plan #2521 E3).
   ersetzt: eintrag("Ersetzt:", "Replaces:"),
+  // Der Stand des Einarbeitens einer Antwort am Board (Issue #3513, Plan #3510 A5, A12): Kopf und
+  // Zeile `Antworten:` schreibt `issue dialog answer --begin|--done`, darunter die Zeile `stand`
+  // mit dem Schluessel `begonnen` oder `eingearbeitet`; die App liest den Kommentar.
+  einarbeitungAntwort: eintrag("## Einarbeitung der Antwort", "## Answer being processed"),
+  antwortenListe: eintrag("Antworten:", "Answers:"),
+  // Der Grund, warum der Taktgeber nicht vorbereitet, im Kommentar `## Taktgeber` (Issue #3513,
+  // Plan #3510 A6, E9): `Grund: <Schluessel>` (`WARTE_GRUENDE` in kit/board/dialog.mjs) und `Weiter: <Zeit>`.
+  warteGrund: eintrag("Grund:", "Reason:"),
+  weiterAb: eintrag("Weiter:", "Resumes:"),
+  // Der Anstoss des Menschen, eine Sache vorzubereiten, als Kommentar (Issue #3592, Plan #3581 E4).
+  vorbereitenLassen: eintrag("## Vorbereiten lassen", "## Prepare this"),
   // Die Meldungen zu Commit, Uebertragung und Veroeffentlichung, die kanban-kit je Zeilenanfang
   // liest (Issue #1833, Plan #1831 V1 bis V4, E9). `Stand:` bleibt allein die Laufstand-Zeile.
   commit: eintrag("Commit:"),
@@ -821,13 +844,18 @@ export function pruefeParitaet(tabelle) {
  * Einstieg. Getippt wird allein der englische Wert.
  */
 export const EINGABEWERTE = Object.freeze({
-  art: Object.freeze({ fachlich: "requirement", idee: "idea", mensch: "human", plan: "plan", task: "task" }),
+  art: Object.freeze({ fachlich: "requirement", idee: "idea", mensch: "human", plan: "plan", task: "task", stapel: "intake" }),
   state: Object.freeze({ laeuft: "running", abgebrochen: "aborted", wartet: "waiting", fertig: "done" }),
   stage: Object.freeze({ fachlich: "requirement", plan: "plan", issue: "issue" }),
 });
 
-/** Die Paare einer Ebene, deren beide Namen sich unterscheiden. */
-const nurAbweichende = (ebene) => Object.freeze(Object.fromEntries(Object.entries(ebene).filter(([de, en]) => de !== en)));
+// Interne Schluessel, die nach Version 5 dazukamen und nie getippt wurden: Sie haben keinen
+// frueheren deutschen Namen (die Karte eines Stapels, Issue #3629).
+const OHNE_ALTNAMEN = Object.freeze({ art: new Set(["stapel"]) });
+
+/** Die Paare einer Ebene, deren beide Namen sich unterscheiden und die einmal getippt wurden. */
+const nurAbweichende = (ebene, option) => Object.freeze(Object.fromEntries(Object.entries(ebene)
+  .filter(([de, en]) => de !== en && !OHNE_ALTNAMEN[option]?.has(de))));
 
 /**
  * Die frueheren deutschen Namen der Achsen, Befehle, Optionen und Auswahlwerte von
@@ -855,7 +883,7 @@ export const ALTNAMEN = Object.freeze({
     "nur-pfad": "path-only", stufe: "stage", rolle: "role", datei: "file", "material-datei": "material-file",
     auftrag: "brief", ausgabe: "output", protokoll: "transcript", begriffe: "terms", dateien: "files",
     ohne: "without", vergleich: "compare", "ohne-commit": "without-commit" }),
-  werte: Object.freeze(Object.fromEntries(Object.entries(EINGABEWERTE).map(([option, ebene]) => [option, nurAbweichende(ebene)]))),
+  werte: Object.freeze(Object.fromEntries(Object.entries(EINGABEWERTE).map(([option, ebene]) => [option, nurAbweichende(ebene, option)]))),
 });
 
 const ALTNAMEN_TEXTE = Object.freeze({

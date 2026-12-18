@@ -117,7 +117,7 @@ export { UMSETZUNG_LOCK, KIT_STAND_MARKIERUNG } from "../board/arbeitskopie.mjs"
 // Vorgabe und Modellliste kommen aus dem Katalog (Issue #2603, Plan #2593 E8): `night.modelle`
 // ist keine Einstellung mehr, sondern die Liste der Modelle, die das Kit ausliefert.
 import { MODELLE, MODELLVORGABE } from "../board/config-arten.mjs";
-import { LOCAL_OVERRIDE_ALLOWLIST, zerlegeAllowlist, setzePersoenlichesFeld } from "../board/grundlagen.mjs";
+import { LOCAL_OVERRIDE_ALLOWLIST, zerlegeAllowlist, setzePersoenlichesFeld, zugangNurPersoenlich } from "../board/grundlagen.mjs";
 
 // SYNC: Die Vorgaben stehen auch im Hilfetext von kit/night.mjs. Der Einstieg beantwortet
 // --help, bevor dieser Teil geladen ist, und kann sie darum nicht von hier holen;
@@ -191,6 +191,7 @@ export function laufArt(args) {
   // Die Uebertragung (Issue #3242) teilt Sperre und Kit-Stand mit der Pruefung je Karte.
   if (args?.kartenpruefung || args?.uebertragung) return "card-check";
   if (args?.reparatur) return "reparatur";
+  if (args?.direkt) return "direkt";
   if (args?.pruefen) return "pruefung";
   return args?.kette ? "kette" : "implementierung";
 }
@@ -238,6 +239,8 @@ const WERT_FLAGS = {
   "--max": (args, wert) => { args.max = Number(wert); },
   // Die Zahl der Aufgaben eines Starts aus der App (Issue #2395, Plan #2393, A1): zaehlt anders als --max.
   "--max-tasks": (args, wert) => { args.maxTasks = Number(wert); },
+  // Die Karten eines Starts aus der App (Issue #3640, Plan #3545, E4): der Text, geprueft in pruefeAufgabenListe.
+  "--tasks": (args, wert) => { args.aufgabenListe = wert === undefined ? "" : String(wert); },
   "--model": (args, wert) => { args.model = wert; args.modelGesetzt = true; },
   "--label": (args, wert) => { args.label = wert; args.labelGesetzt = true; },
   "--timeout-min": (args, wert) => { args.timeoutMin = Number(wert); args.timeoutGesetzt = true; },
@@ -248,9 +251,11 @@ const WERT_FLAGS = {
   "--card": (args, wert) => { args.karte = wert === undefined ? "" : String(wert).replace(/^#/, ""); },
   // Der Reparaturlauf des Kreislaufs der Pruefung je Karte (Issue #2153, Plan #2145, E10).
   "--repair": (args, wert) => { args.reparatur = wert === undefined ? "" : String(wert).replace(/^#/, ""); },
+  // „Gleich erledigen“ an genau einer Idee (Issue #3603, Plan #3581, E10).
+  "--direct": (args, wert) => { args.direkt = wert === undefined ? "" : String(wert).replace(/^#/, ""); },
   // Der neue Versuch fuer eine gescheiterte Karte des Taktgebers (Issue #2441, Plan #2427, E3).
   "--retry": (args, wert) => { args.taktgeberNochmal = wert === undefined ? "" : String(wert).replace(/^#/, ""); },
-  // Der Teil einer Dialog-Sitzung (Issue #2529, Plan #2521 E5): 1 legt die Rueckfrage ab, 2 nimmt die Antwort.
+  // Der Teil einer Dialog-Sitzung (Issue #2529, Plan #2521 E5): 1 legt die Rueckfrage ab, 2 nimmt die Antwort, weg geht den gewaehlten Weg.
   "--part": (args, wert) => { args.dialogTeil = wert === undefined ? "" : String(wert); },
 };
 
@@ -363,7 +368,7 @@ export function parseArgs(argv, env = process.env) {
   // max bleibt bewusst null: Der Default haengt am Modus, und der steht erst fest,
   // wenn alle Flags gelesen sind. Ein unbedingtes 10 hier machte einen modusabhaengigen
   // Wert von einem gesetzten ununterscheidbar (Issue #517). pruefeArgs loest ihn auf.
-  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, uebertragung: false, nochmal: false, voll: false, ausHook: false, abbrechen: false, taktgeber: false, veroeffentlichung: false, auftrag: false, mergeProduction: false, fortsetzen: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null, maxTasks: null, taktgeberNochmal: null, dialog: false, dialogTeil: null,
+  const args = { max: null, model: DEFAULT_MODEL, modelGesetzt: false, timeoutMin: 60, dryRun: false, noChecksOk: false, verbose: true, label: DEFAULT_LABEL, labelGesetzt: false, kette: false, pruefen: false, vorbereiten: false, losloesen: false, kartenpruefung: false, uebertragung: false, nochmal: false, voll: false, ausHook: false, abbrechen: false, taktgeber: false, veroeffentlichung: false, auftrag: false, mergeProduction: false, fortsetzen: false, timeoutGesetzt: false, concurrentPackages: null, implementationNightMin: null, karte: null, reparatur: null, direkt: null, maxTasks: null, aufgabenListe: null, aufgabenAbdruecke: null, taktgeberNochmal: null, dialog: false, dialogTeil: null,
     // Die Kennung eines Durchgangs des Taktgebers (Issue #2438, Plan #2427, A4): eine Variable,
     // die ein Mensch nicht tippt. Mit ihr nehmen Prueflauf und Kette die mit --card genannte
     // Karte ohne Kennzeichen an.
@@ -377,7 +382,71 @@ export function parseArgs(argv, env = process.env) {
     i = liesArgument(args, argv, i);
   }
   pruefeArgs(args);
+  // Die Liste eines Starts aus der App und die des Taktgebers schliessen sich aus (Issue #3640, E4):
+  // An der des Taktgebers haengen Tagesgrenze und Eintraege, an `--tasks` nichts davon.
+  if (args.aufgabenListe !== null && kartenListe(env?.KIT_PACER_TASKS).length > 0) fail(t("tasksMitTakt"));
+  args.taktAufgaben = taktAufgabenLesen(args, env);
   return args;
+}
+
+/** Die Nummern einer Liste, durch Komma getrennt; Leerraum und leere Stuecke zaehlen nicht. */
+function kartenListe(text) {
+  return String(text ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Die Liste, nach der der Umsetzungslauf aus Ready waehlt: die des Taktgebers (`KIT_PACER_TASKS`) oder
+ * die eines Starts aus der App (`--tasks`, Issue #3640, Plan #3545, E4); `null` ohne Liste, dann filtert
+ * das Label. Beide stehen nie zugleich (parseArgs). Bremse, Tagesgrenze und Eintraege fragen allein
+ * `args.taktAufgaben`.
+ */
+export function auswahlListe(args) {
+  if (Array.isArray(args?.taktAufgaben)) return args.taktAufgaben;
+  return Array.isArray(args?.aufgabenListe) ? args.aufgabenListe : null;
+}
+
+/**
+ * Eine Kartennummer ohne fuehrende Nullen, nur zum Vergleichen: Der lokale Tracker fuehrt `0046`, die App
+ * nennt dieselbe Karte `46` (Issue #3679). Ans Board geht weiter die Nummer des Trackers.
+ */
+export const ohneFuehrendeNullen = (id) => String(id).replace(/^0+(?=\d)/, "");
+
+/**
+ * Die Auswahlliste als Filter ueber Kartennummern, auf beiden Seiten ohne fuehrende Nullen verglichen
+ * (Issue #3679); `null` ohne Liste. Auswahl und Nachholen fragen denselben Filter.
+ */
+export function auswahlFilter(args) {
+  const karten = auswahlListe(args);
+  if (!karten) return null;
+  const liste = new Set(karten.map(ohneFuehrendeNullen));
+  return (id) => liste.has(ohneFuehrendeNullen(id));
+}
+
+/**
+ * Die Kartenliste der dritten Ausbaustufe (Issue #3491, Plan #3487, E3): Der Taktgeber waehlt die
+ * Karten und gibt ihre Nummern in `KIT_PACER_TASKS` mit, der Lauf nimmt nur sie. Beachtet wird die
+ * Variable allein im Umsetzungslauf aus Ready; jeder andere Lauf — auch ein Durchgang, eine
+ * Dialog-Sitzung oder die Vorbereitung, die `laufArt` ebenfalls als Umsetzung fuehrt — bleibt bei
+ * `null`, damit keine geerbte Liste eine fremde Auswahl filtert. Eine Variable ohne Nummer zaehlt nicht.
+ */
+function taktAufgabenLesen(args, env) {
+  if (laufArt(args) !== "implementierung" || args.taktgeber || args.dialog || args.vorbereiten) return null;
+  const karten = kartenListe(env?.KIT_PACER_TASKS);
+  return karten.length > 0 ? karten : null;
+}
+
+/**
+ * Die Felder des Ergebnisstands zur Zahl und zur Liste der Aufgaben (Issue #2395; Issue #3491, Plan
+ * #3487, Fund 7): `aufgabenGrenze` mit `--max-tasks` und mit Kartenliste immer (`gewaehlt` dann die
+ * Zahl oder `null`), dort stehen `begonnen` und `ende`; `umsetzung` nur mit Kartenliste, mit den
+ * Karten und der Kennung des Durchgangs, ohne ein zweites `begonnen` oder `ende`.
+ */
+export function aufgabenFelder(args) {
+  const liste = Array.isArray(args?.taktAufgaben) ? args.taktAufgaben : null;
+  if (args?.maxTasks == null && liste === null) return {};
+  const grenze = { aufgabenGrenze: { gewaehlt: args.maxTasks ?? null, begonnen: [], ende: null, uebrig: null } };
+  if (liste === null) return grenze;
+  return { ...grenze, umsetzung: { karten: [...liste], durchgang: args.pacer ?? args.anstoss ?? null } };
 }
 
 /**
@@ -446,7 +515,9 @@ function pruefeArgs(args) {
   if (args.pruefen && args.labelGesetzt) {
     fail(t("pruefenLabel"));
   }
+  pruefeDirekt(args);
   pruefeAufgabenGrenze(args);
+  pruefeAufgabenListe(args);
   pruefeVeroeffentlichung(args);
   pruefeTaktgeber(args);
   pruefeDialog(args);
@@ -478,6 +549,27 @@ function pruefeAufgabenGrenze(args) {
   }
   if (args.reparatur !== null) fail(t("maxTasksNichtMit", { flag: "--repair" }));
   if (!(Number.isInteger(args.maxTasks) && args.maxTasks >= 1)) fail(t("ganzeZahl", { flag: "--max-tasks" }));
+}
+
+// Die Karten eines Starts aus der App (Issue #3640, Plan #3545, E4) gelten nur der Umsetzung aus Ready
+// und treten an die Stelle des Labels. Aus dem Text wird die Liste der Nummern; ein `#` davor ist erlaubt,
+// fuehrende Nullen bleiben (lokaler Tracker, Issue #1942). Hinter der Nummer darf `:<abdruck>` stehen, die
+// bestaetigte Fassung der Karte (`kartenAbdruck`, Issue #3675); `args.aufgabenAbdruecke` haelt ihn je Nummer.
+const OHNE_AUFGABEN_LISTE = [...OHNE_AUFGABEN_GRENZE, ["taktgeber", "--pacer"], ["dialog", "--dialog"]];
+
+function pruefeAufgabenListe(args) {
+  if (args.aufgabenListe === null) return;
+  for (const [feld, flag] of OHNE_AUFGABEN_LISTE) {
+    if (args[feld]) fail(t("tasksNichtMit", { flag }));
+  }
+  if (args.reparatur !== null) fail(t("tasksNichtMit", { flag: "--repair" }));
+  if (args.direkt !== null) fail(t("tasksNichtMit", { flag: "--direct" }));
+  if (args.labelGesetzt) fail(t("tasksMitLabel"));
+  const karten = kartenListe(args.aufgabenListe).map((s) => s.replace(/^#/, ""));
+  if (karten.length === 0 || !karten.every((s) => /^\d+(?::[0-9a-f]{64})?$/.test(s))) fail(t("tasksForm", { wert: args.aufgabenListe }));
+  const paare = karten.map((s) => s.split(":"));
+  args.aufgabenListe = paare.map(([nummer]) => nummer);
+  args.aufgabenAbdruecke = Object.fromEntries(paare.filter(([, abdruck]) => abdruck));
 }
 
 // Der Veroeffentlichungslauf ist ein eigener Lauf (Issue #2702, Plan #2642, E13): genau eine der drei
@@ -518,7 +610,7 @@ function pruefeDialog(args) {
     if (args.karte !== null || args.dialogTeil !== null) fail(t("dialogDurchgangKarte"));
     return;
   }
-  if (!/^\d+$/.test(args.karte ?? "") || !["1", "2", "gespraech", "veroeffentlichen"].includes(args.dialogTeil)) fail(t("dialogKarte"));
+  if (!/^\d+$/.test(args.karte ?? "") || !["1", "2", "weg", "gespraech", "veroeffentlichen"].includes(args.dialogTeil)) fail(t("dialogKarte"));
 }
 
 // Die Vorbereitung allein ist ein eigener Lauf (Issue #2139): keine Kette, kein Prueflauf, keine
@@ -550,6 +642,14 @@ function pruefeReparatur(args) {
   if (args.reparatur === null) return;
   if (args.kette || args.pruefen || args.vorbereiten || args.kartenpruefung || args.dryRun) fail(t("reparaturAllein"));
   if (!/^\d+$/.test(args.reparatur)) fail(t("reparaturNummer"));
+}
+
+// „Gleich erledigen“ (Issue #3603, Plan #3581 E10) setzt genau eine Idee um: kein anderer Lauf daneben.
+function pruefeDirekt(args) {
+  if (args.direkt === null) return;
+  const daneben = ["kette", "pruefen", "vorbereiten", "losloesen", "kartenpruefung", "uebertragung", "taktgeber", "dialog", "veroeffentlichung", "dryRun"];
+  if (daneben.some((feld) => args[feld]) || [args.reparatur, args.karte, args.maxTasks].some((wert) => wert !== null)) fail(t("direktAllein"));
+  if (!/^\d+$/.test(args.direkt)) fail(t("direktNummer"));
 }
 
 // Genau eine Karte gibt es fuer die Kette (Issue #1942) und den Prueflauf (Issue #2438): Die App
@@ -613,6 +713,10 @@ export const ZUSTAND = {
   // er zweimal: beim Anheften an die betroffene Einheit und, falls das ausbleibt, vom
   // Sicherheitsnetz in laufAbschliessen().
   STOPP_GRUND: "",
+
+  // Gesetzt, wenn die Vorpruefung die Aufgabentafel als nicht bestaetigt fand (Issue #3453): Dann
+  // fragen Einlieferung und Sammelmeldung die Tafel nicht.
+  TAFEL_GESPERRT: false,
 
   // Die geladene Config, zugewiesen in main() (Issue #232). Dasselbe Muster wie LOG_FILE
   // darueber, und aus demselben Grund: gitReste() braucht sie, wird aber aus der
@@ -1176,6 +1280,11 @@ function meldezeile(zeile) {
 // selben Prozess sieht.
 export function laufMelden({ budgetMs, datei = ZUSTAND.ERGEBNIS_FILE, stand = ZUSTAND.LAUF, spawn } = {}) {
   if (!datei || !stand) return;
+  // Ohne bestaetigte Aufgabentafel fragt der Lauf sie nicht (Issue #3453, Plan #3442 E11).
+  if (ZUSTAND.TAFEL_GESPERRT) {
+    meldezeile(t("einlieferungTafel"));
+    return;
+  }
   const tracker = ZUSTAND.config?.issueTracker;
   if (tracker !== "toolbox" && !process.env.NIGHT_MELDEN_ERZWINGEN) {
     meldezeile(t("einlieferungTracker", { tracker }));
@@ -1529,7 +1638,7 @@ export function ladeConfigMitOverrides(sharedPfad, { lokalVon = null } = {}) {
   // Mit `lokalVon` liegt die persoenliche Datei dort (Issue #2988, Plan #2669, A8): Der Kit-Stand ist
   // ohne Spiegel angelegt, persoenlich gilt die Hauptkopie.
   const lokalPfad = join(lokalVon ?? dirname(sharedPfad), "workflow.config.local.json");
-  if (!existsSync(lokalPfad)) return shared;
+  if (!existsSync(lokalPfad)) return zugangNurPersoenlich(shared, null);
 
   let local;
   try {
@@ -1537,7 +1646,7 @@ export function ladeConfigMitOverrides(sharedPfad, { lokalVon = null } = {}) {
   } catch {
     // Eine persoenliche Datei mit Tippfehler darf den Lauf nicht kippen.
     process.stderr.write(t("hinweis", { hinweis: t("lokalUngueltig", { pfad: lokalPfad }) }) + "\n");
-    return shared;
+    return zugangNurPersoenlich(shared, null);
   }
 
   return mischeErlaubteFelder(shared, normalisiertMitHinweisen(local, { sprache: shared.language ?? shared.sprache, ...testOptionen() }));
@@ -1579,7 +1688,7 @@ function mischeErlaubteFelder(shared, local) {
       process.stderr.write(t("hinweis", { hinweis: t("feldTeamweit", { feld }) }) + "\n");
     }
   }
-  return config;
+  return zugangNurPersoenlich(config, local);
 }
 
 /**

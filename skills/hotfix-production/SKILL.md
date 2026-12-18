@@ -127,11 +127,21 @@ Er fährt die Tests des Fix, den vollen Testlauf und jede Prüfung der Stufe `pu
 
 ### 8. Sicherheitsprüfung (E5)
 
-Dieselbe Sicherheitsprüfung wie in `/push-main`, Abschnitt „Die Sicherheitsprüfung vor jedem Push", mit dem Anker `v<laufend>` statt des Merge-Base:
+Dieselbe Sicherheitsprüfung wie in `/push-main`, Abschnitt „Die Sicherheitsprüfung vor jedem Push", mit dem Anker `v<laufend>` statt des Merge-Base. Wie dort fehlen die unveränderten Dateien des Kits im Material, jede als `:(exclude,literal)<pfad>` am `git diff`:
 
 ```bash
-git -C <pfad> diff v<laufend>...HEAD > <tmpdir>/sicherheit-material.txt
+node .claude/kit/worktree.mjs in <pfad> -- node .claude/kit/board.mjs code kit-parts --commit HEAD > <tmpdir>/sicherheit-kit-teile.json
 ```
+
+```bash
+node -e "const f=require('fs');const [von,nach]=process.argv.slice(1);f.writeFileSync(nach,['.',...JSON.parse(f.readFileSync(von,'utf-8')).dateien.map((p)=>':(exclude,literal)'+p)].join('\0'))" <tmpdir>/sicherheit-kit-teile.json <tmpdir>/sicherheit-pfade.txt
+```
+
+```bash
+xargs -0 git -C <pfad> diff v<laufend>...HEAD -- < <tmpdir>/sicherheit-pfade.txt > <tmpdir>/sicherheit-material.txt
+```
+
+Steht in der Ausgabe von `code kit-parts` ein `grund`, bleibt jede Datei des Kits im Material, und der Bericht nennt die Zeile wörtlich, mit dem Weg „Kit-Update ausführen“. Scheitert `code kit-parts` oder der Aufruf danach, etwa weil der ausgelieferte Stand das Kommando noch nicht kennt, entsteht das Material ohne Ausnahme mit `git -C <pfad> diff v<laufend>...HEAD`.
 
 ```bash
 node .claude/kit/board.mjs issue-review review-brief --role sicherheit --material-file <tmpdir>/sicherheit-material.txt --file <tmpdir>/sicherheit-auftrag.md
@@ -140,8 +150,10 @@ node .claude/kit/board.mjs issue-review review-brief --role sicherheit --materia
 Prüfer, Zeitgrenze und Antwortdatei wie dort; ausgewertet wird im Worktree:
 
 ```bash
-node .claude/kit/worktree.mjs in <pfad> -- node .claude/kit/board.mjs issue-review security-result --file <tmpdir>/sicherheit-antwort.md --base v<laufend> --cards
+node .claude/kit/worktree.mjs in <pfad> -- node .claude/kit/board.mjs issue-review security-result --file <tmpdir>/sicherheit-antwort.md --base v<laufend> --commit HEAD --cards
 ```
+
+Befunde zu unveränderten Teilen des Kits stehen im Feld `kitBefunde` und halten nichts an, auch nicht KRITISCH; der Bericht nennt sie mit Schweregrad, Titel, Fundstelle und der Nummer ihrer `[Human]`-Karte aus `karte`, dazu die Zeilen aus `kitZeilen` wortgetreu.
 
 - **`gruen`** — weiter mit Schritt 9.
 - **`kritisch`** — hält an wie ein roter Lauf: kein Push, Abbau, der Bericht nennt jeden Befund KRITISCH im Wortlaut und seine Karte.

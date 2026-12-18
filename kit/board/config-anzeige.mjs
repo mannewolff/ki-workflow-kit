@@ -3,14 +3,14 @@
  * board/config-anzeige.mjs — die Anzeigenamen der Einstellungen in der App (Issue #1950, Plan #1939
  * A15, A16, E6, Kriterium 18 aus #1937).
  *
- * Die Einstellungs-Oberflaeche aus kit/settings.mjs zeigt mit `--app` Abschnitte, Teile und
- * Einstellungen unter Namen in Alltagssprache statt unter ihren englischen Namen; die Namen in
- * den Dateien bleiben, wie sie sind. Beide Sprachen stehen in dieser einen Datei (E6), damit keine
+ * Die Einstellungs-Oberflaeche aus kit/settings.mjs zeigt Teile und Einstellungen unter Namen in
+ * Alltagssprache statt unter ihren englischen Namen; die Namen in den Dateien bleiben, wie sie
+ * sind. Beide Sprachen stehen in dieser einen Datei (E6), damit keine
  * zweite gleich gebaute Tabelle entsteht.
  *
  * Schluessel einer Einstellung ist ihr englischer Pfad, wie die Datei ihn schreibt
- * (`night.chain`, `app.brand.accent`). Abschnitte sind die Teile nach Zweck aus
- * config-arten.mjs, Teile die Kennungen aus `TEILE` in kit/settings.mjs.
+ * (`night.chain`, `app.brand.accent`). Teile sind die Kennungen aus `TEILE` in kit/settings.mjs;
+ * die Namen der zwei Teile nach Zweck sind mit ihrem Aufbau entfallen (Issue #3390).
  * test/app-texte.test.mjs haelt die Namen frei von Entwicklerbegriffen und verlangt fuer jede
  * Einstellung, die die Oberflaeche zeigt, einen Namen in beiden Sprachen.
  *
@@ -22,15 +22,6 @@
  */
 
 const paar = (de, en) => Object.freeze({ de, en });
-
-/**
- * Je Teil sein Name, wie die Doku-Seite zu den Einstellungen ihn als Ueberschrift fuehrt: die zwei
- * Teile der Oberflaeche aus dem Katalog kit/board/config-arten.mjs (Issue #2609, Plan #2593 E10).
- */
-export const ABSCHNITTE = Object.freeze({
-  einrichten: paar("Beim Einrichten nötig", "Needed at setup"),
-  vorgabe: paar("Vorgabe genügt", "Default is enough"),
-});
 
 /** Die Ueberschriften der zusammengefassten Teile je Kennung. */
 export const TEILE = Object.freeze({
@@ -60,7 +51,9 @@ export const EINSTELLUNGEN = Object.freeze({
   scaffoldOnly: paar("Nur vorbereitete Dateien", "Prepared-only files"),
   mutationCommand: paar("Gründliche Testprüfung", "Thorough test check"),
   mutationQuality: paar("Marke des Mutationstests", "Mutation test threshold"),
-  strictness: paar("Strenge", "Strictness"),
+  "mutationQuality.pattern": paar("Fundstelle des Werts im Mutationstest", "Where the mutation test reports its value"),
+  "mutationQuality.marker": paar("Marke des Mutationstests", "Mutation test threshold"),
+  strictness: paar("Strenge des Projekts", "Project strictness"),
   strictnessOverrides: paar("Abweichungen von der Strenge", "Deviations from the strictness"),
   "strictnessOverrides.pushScope": paar("Umfang der Prüfung vor dem Teilen", "Scope of checks before sharing"),
   "strictnessOverrides.mutation": paar("Mutationstest vor dem Teilen", "Mutation test before sharing"),
@@ -101,34 +94,56 @@ export const EINSTELLUNGEN = Object.freeze({
   toolbox: paar("Eigene Aufgabentafel", "Own task board"),
   "toolbox.host": paar("Adresse der Aufgabentafel", "Task board address"),
   "toolbox.tokenFile": paar("Datei mit dem Zugangsschlüssel", "File with the access key"),
-  "issueReview.requiredBeforeReady": paar("Prüfung vor der Freigabe verlangen", "Require a review before approval"),
+  "issueReview.requiredBeforeReady": paar("Aufgaben erst nach Gegenlesen freigeben", "Approve tasks only after a review"),
   "issueReview.reviewers": paar("Prüfende KI-Modelle", "Reviewing AI models"),
   "issueReview.pairs": paar("Wer wen prüft", "Who reviews whom"),
   reviewStages: paar("Prüfstufen", "Review stages"),
   "reviewStages.requirement": paar("Anforderung", "Requirement"),
   "reviewStages.plan": paar("Umsetzungsplan", "Implementation plan"),
   "reviewStages.issue": paar("Aufgabe", "Task"),
+  "reviewStages.requirement.reviewer": paar("Gegenleser je Anforderung", "Reviewers per requirement"),
+  "reviewStages.plan.reviewer": paar("Gegenleser je Umsetzungsplan", "Reviewers per implementation plan"),
+  "reviewStages.issue.reviewer": paar("Gegenleser je Aufgabe", "Reviewers per task"),
   "night.chain": paar("Automatischer Durchlauf", "Automatic run"),
+  "night.chain.costUsdB": paar("Kostenrahmen eines Durchlaufs mit Umsetzung", "Cost limit of a run with implementation"),
+  "night.chain.costUsd": paar("Kostenrahmen eines Durchlaufs ohne Umsetzung", "Cost limit of a run without implementation"),
+  "night.chain.planMin": paar("Zeit für den Umsetzungsplan im Durchlauf", "Time for the implementation plan in the run"),
+  "night.chain.reviewMin": paar("Zeit fürs Gegenlesen des Plans im Durchlauf", "Time for reviewing the plan in the run"),
+  "night.chain.packagesMin": paar("Zeit fürs Aufteilen in Aufgaben im Durchlauf", "Time for splitting into tasks in the run"),
+  "night.chain.coverageMin": paar("Zeit für den Abgleich mit der Anforderung im Durchlauf", "Time for matching against the requirement in the run"),
+  "night.chain.implementationMin": paar("Zeit fürs Umsetzen im Durchlauf", "Time for implementing in the run"),
+  "night.chain.preparationMin": paar("Zeit fürs Vorbereiten des Veröffentlichens im Durchlauf", "Time for preparing publication in the run"),
+  "night.chain.transitions.implementationPreparation": paar("Nach dem Umsetzen das Veröffentlichen vorbereiten", "Prepare publication after implementing"),
   "night.model": paar("KI für unbeaufsichtigte Arbeit", "AI for unattended work"),
   "night.tiers": paar("KI je Schwierigkeit", "AI per difficulty"),
   "night.tiers.hard": paar("Schwere Aufgaben", "Hard tasks"),
   "night.tiers.medium": paar("Mittlere Aufgaben", "Medium tasks"),
   "night.tiers.easy": paar("Leichte Aufgaben", "Easy tasks"),
+  "night.tiers.hard.model": paar("KI für schwere Aufgaben", "AI for hard tasks"),
+  "night.tiers.hard.effort": paar("Denktiefe bei schweren Aufgaben", "Thinking depth for hard tasks"),
+  "night.tiers.medium.model": paar("KI für mittlere Aufgaben", "AI for medium tasks"),
+  "night.tiers.medium.effort": paar("Denktiefe bei mittleren Aufgaben", "Thinking depth for medium tasks"),
+  "night.tiers.easy.model": paar("KI für leichte Aufgaben", "AI for easy tasks"),
+  "night.tiers.easy.effort": paar("Denktiefe bei leichten Aufgaben", "Thinking depth for easy tasks"),
   "night.concurrentPackages": paar("Gleichzeitige Aufgaben", "Tasks at the same time"),
-  "night.implementationNightMin": paar("Zeitrahmen eines Umsetzungslaufs", "Implementation run time limit"),
-  "night.implementationCostUsd": paar("Kostenrahmen je Umsetzung", "Cost limit per implementation"),
+  "night.implementationNightMin": paar("Zeitrahmen beim Umsetzen freigegebener Aufgaben", "Time limit for implementing approved tasks"),
+  "night.implementationCostUsd": paar("Kostenrahmen beim Umsetzen freigegebener Aufgaben", "Cost limit for implementing approved tasks"),
   checkRun: paar("Täglicher Prüfdurchlauf", "Daily review run"),
-  "checkRun.costUsd": paar("Kostenrahmen je Durchlauf", "Cost limit per run"),
+  "checkRun.costUsd": paar("Kostenrahmen des täglichen Prüfdurchlaufs", "Cost limit of the daily review run"),
   pacer: paar("Taktgeber", "Pacer"),
-  "pacer.enabled": paar("Taktgeber eingeschaltet", "Pacer switched on"),
+  "pacer.enabled": paar("Die KI arbeitet von selbst", "The AI works on its own"),
   "pacer.stage2": paar("Auch planen und schneiden", "Also plan and split"),
-  "pacer.dailyCostUsd": paar("Kostengrenze je Tag", "Cost limit per day"),
+  "pacer.stage3": paar("Auch umsetzen", "Also implement"),
+  "pacer.preparation": paar("Auch Ideen und Fragen vorbereiten", "Also prepare ideas and questions"),
+  "pacer.preparationModel": paar("KI fürs Vorbereiten", "AI for preparing"),
+  "pacer.maxTasks": paar("Höchstzahl je Umsetzung", "Maximum per implementation"),
+  "pacer.dailyCostUsd": paar("Kostenrahmen am Tag insgesamt", "Total cost limit per day"),
   "pacer.intervalMinutes": paar("Abstand zwischen zwei Durchgängen", "Interval between two passes"),
   "pacer.machine": paar("Rechner des Taktgebers", "Computer of the pacer"),
   "pacer.dialogMinutes": paar("Abstand beim Dialog", "Interval for dialogue"),
   publishRun: paar("Veröffentlichungslauf", "Publish run"),
-  "publishRun.deadline": paar("Endzeit des Laufs", "Deadline of the run"),
-  "publishRun.costUsd": paar("Kostendeckel je Lauf", "Cost cap per run"),
+  "publishRun.deadline": paar("Späteste Uhrzeit fürs Veröffentlichen", "Latest time for publishing"),
+  "publishRun.costUsd": paar("Kostenrahmen beim Veröffentlichen", "Cost limit for publishing"),
   hosting: paar("Fernbetrieb", "Remote operation"),
   "hosting.mode": paar("Betrieb beim Anbieter", "Operation at the provider"),
   backup: paar("Sichern", "Backup"),
@@ -161,7 +176,7 @@ const SPRACHEN = new Set(["de", "en"]);
 const inSprache = (tabelle, sprache) =>
   Object.fromEntries(Object.entries(tabelle).map(([schluessel, namen]) => [schluessel, namen[SPRACHEN.has(sprache) ? sprache : "de"]]));
 
-/** Alle Anzeigenamen in einer Sprache: `{ abschnitte, teile, einstellungen }`, je Schluessel ein Text. */
+/** Alle Anzeigenamen in einer Sprache: `{ teile, einstellungen }`, je Schluessel ein Text. */
 export function anzeigeNamen(sprache) {
-  return { abschnitte: inSprache(ABSCHNITTE, sprache), teile: inSprache(TEILE, sprache), einstellungen: inSprache(EINSTELLUNGEN, sprache) };
+  return { teile: inSprache(TEILE, sprache), einstellungen: inSprache(EINSTELLUNGEN, sprache) };
 }

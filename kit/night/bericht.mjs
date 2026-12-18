@@ -375,7 +375,7 @@ function pruefSummenzeile(pruefungen) {
  * Arbeitspaket (Abschlussbericht, Issue #426) und hier.
  */
 export function pruefBericht(pruefungen, einheiten = [], zielMin = undefined, lauf = null) {
-  const zahlen = [...prueflaufZeilen(einheiten, zielMin), ...gleichzeitigZeilen(einheiten, lauf), ...kostenbudgetZeilen(lauf),
+  const zahlen = [...taktgeberZeilen(lauf), ...prueflaufZeilen(einheiten, zielMin), ...gleichzeitigZeilen(einheiten, lauf), ...kostenbudgetZeilen(lauf),
     ...integrationZeilen(lauf), ...sicherungZeilen(lauf), ...uebertragungZeilen(lauf), ...kartenpruefungZeilen(einheiten, lauf)];
   if (pruefungen.length === 0) return [t("pruefKeineRunde"), ...zahlen];
   return [t("pruefKopf"), ...pruefungen.flatMap(pruefZeilen), pruefSummenzeile(pruefungen), ...zahlen];
@@ -427,6 +427,24 @@ function nacharbeitImLauf(pruefungen) {
   }
   const plaene = [...jePlan.keys()].sort((a, b) => Number(a) - Number(b));
   return nacharbeitZeilen({ plaene, zaehlung: plaene.flatMap((plan) => jePlan.get(plan)) });
+}
+
+/**
+ * Wer den Lauf gestartet hat (Issue #3491, Plan #3487, Fachplan #3367 Kriterium 9): eine Zeile, wenn
+ * der Ergebnisstand die Kartenliste der dritten Ausbaustufe traegt, mit dem Durchgang und dem Ende aus
+ * `aufgabenGrenze.ende`; ein Lauf, der noch kein Ende hat, nennt einen Strich. Endete er an der
+ * Tagesgrenze des Taktgebers, folgt eine Zeile mit Grenze und Kosten (Issue #3495).
+ */
+function taktgeberZeilen(lauf) {
+  const umsetzung = lauf?.umsetzung;
+  if (!umsetzung || typeof umsetzung !== "object") return [];
+  const zeilen = [t("taktgeberGestartet", { durchgang: umsetzung.durchgang ?? t("strich"), ende: lauf.aufgabenGrenze?.ende ?? t("strich") })];
+  // An der Tagesgrenze nennt der Bericht Grenze und Kosten (Issue #3495, Fachplan #3367 Kriterium 7).
+  const grenze = lauf.aufgabenGrenze?.tagesgrenze;
+  if (endlicheZahl(grenze?.grenzeUsd) !== null && endlicheZahl(grenze?.kostenUsd) !== null) {
+    zeilen.push(t("taktgeberTagesgrenze", { kosten: grenze.kostenUsd.toFixed(2), grenze: grenze.grenzeUsd.toFixed(2) }));
+  }
+  return zeilen;
 }
 
 /** Der Verbrauch, an dem der Lauf ueber Ready anhielt (Issue #1949) — nur, wenn er anhielt. */

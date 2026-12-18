@@ -31,7 +31,7 @@ Binding process for AI-assisted software development in this project. Based on t
 ---
 
 ## Task without a skill → chapter
-<!-- de: 8f224c733a39 -->
+<!-- de: 7f95e3f28f8c -->
 
 <!-- rule: R-chapter-by-task -->
 
@@ -47,7 +47,7 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 | Goal of a chain, preparation of the publication, check per card, check run | `run-goals` | 2 |
 | Have a requirement or plan reviewed, findings of the model reviews, history | `reviews` | 2 |
 | Maintain the rule text, tools or config, read effort and effectiveness, AI retro | `maintenance` | 2 |
-| Remote operation: dialog via the board, pacer at the data centre, approval on the board | `remote-operation` | 2 |
+| Dialog via the board, also without remote operation; remote operation: pacer at the data centre, approval on the board | `remote-operation` | 2 |
 
 ---
 
@@ -222,7 +222,7 @@ A message is recognised by its content; whoever wants to be unambiguous writes "
 ---
 
 ## Three lanes
-<!-- de: b5ff8f135c3b -->
+<!-- de: 0d135e5c8b2a -->
 
 <!-- rule: R-lane-1 -->
 
@@ -234,7 +234,7 @@ A message is recognised by its content; whoever wants to be unambiguous writes "
 
 <!-- rule: R-lane-3 -->
 
-**Lane 3 — `[Task]`** (replaces steps 2 and 3): above the trifle, but without need for weighing. No `[Requirement]`, no `[Plan]`, no decomposition — one work package with the title prefix `[Task]`, created with `/task` after the human has confirmed the way, then released like every work package. Typical: a renaming across several files, a rejected tool finding, a mechanical follow-up job.
+**Lane 3 — `[Task]`** (replaces steps 2 and 3): above the trifle, but without need for weighing. No `[Requirement]`, no `[Plan]`, no decomposition — one work package with the title prefix `[Task]`, created with `/task` (Pro: as an intake with `/intake`) after the human has confirmed the way, then released like every work package. Typical: a renaming across several files, a rejected tool finding, mechanical follow-up.
 
 <!-- rule: R-lane-selection -->
 
@@ -295,11 +295,11 @@ Absolutely binding:
 ---
 
 ## Long texts to the board
-<!-- de: 7c7b5ffe26ea -->
+<!-- de: 910f79f205b2 -->
 
 <!-- rule: R-board-text-via-file -->
 
-**Every text a session writes to the board goes via a file outside the project directory — never in the command itself.** First `printenv TMPDIR` — if the output stays empty (Linux and WSL2 without a sandbox), `/tmp` applies —, then piece by piece `cat >` and `cat >>` into `<tmpdir>/<name>.md`, then a call with `--text-file` or `--body-file`. Four rules, each with evidence behind it:
+**Every text a session writes to the board goes via a file outside the project directory — never in the command itself.** First `printenv TMPDIR` — if empty: `mktemp -d` once per session, at the end `rm -rf <tmpdir>` —, then piece by piece `cat >` and `cat >>` into `<tmpdir>/<name>.md`, then a call with `--text-file` or `--body-file`. Four rules, each with evidence behind it:
 
 <!-- rule: R-board-text-6000-chars -->
 

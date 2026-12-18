@@ -33,6 +33,9 @@ export const TEXTE = Object.freeze({
     zweiterVersuch: "2. Versuch: {grund}",
     versuchVermerk: "2. Versuch nach Umgebungsfehler um {zeit}: {grund}",
     umgebungsfehlerWeiter: "Umgebungsfehler: {grund} — {nr}. Versuch nach {sekunden} s Pause.",
+    tafelGesperrt: "Der Lauf beginnt nicht ({kennung}): Die Aufgabentafel ist auf diesem Rechner nicht bestätigt — keine Anfrage an die Tafel.\n{zeile}",
+    tafelGrund: "{grund} ({kennung}: die Aufgabentafel ist auf diesem Rechner nicht bestätigt — kein weiterer Versuch; "
+      + "bestätigen am Terminal mit „node .claude/kit/board.mjs tracker confirm“)",
     anmeldungGrund: "{grund} (Anmeldung abgelaufen — kein weiterer Versuch)",
     ausfallOhneWarten: "{grund} (dieser Lauf wartet nicht auf einen ausgefallenen Dienst)",
     ausfallEndzeit: "{grund} (bis zur Endzeit {endzeit} wiederholt, {versuche} Versuche)",
@@ -90,6 +93,9 @@ export const TEXTE = Object.freeze({
     zweiterVersuch: "2nd attempt: {grund}",
     versuchVermerk: "2nd attempt after environment error at {zeit}: {grund}",
     umgebungsfehlerWeiter: "Environment error: {grund} — attempt {nr} after a {sekunden} s pause.",
+    tafelGesperrt: "The run does not start ({kennung}): the task board is not confirmed on this computer — no request to the board.\n{zeile}",
+    tafelGrund: "{grund} ({kennung}: the task board is not confirmed on this computer — no further attempt; "
+      + "confirm in a terminal with \"node .claude/kit/board.mjs tracker confirm\")",
     anmeldungGrund: "{grund} (login expired — no further attempt)",
     ausfallOhneWarten: "{grund} (this run does not wait for a failed service)",
     ausfallEndzeit: "{grund} (retried until the end time {endzeit}, {versuche} attempts)",

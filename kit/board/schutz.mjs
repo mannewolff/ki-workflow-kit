@@ -126,7 +126,8 @@ function kopfAusGit(zweig) {
 }
 
 /**
- * Der Zustand des Schutzes (E1): `{ geschuetzt, fehlt: [...], ungeprueft: null | { commit, kommando } }`.
+ * Der Zustand des Schutzes (E1): `{ geschuetzt, fehlt: [...], ungeprueft: null | { commit, kommando },
+ * hauptRuleset }`.
  *
  * `fehlt` nennt: einen Code-Host ohne Schutz mit seinem Grund, eine Pruefung vor dem Push
  * ausserhalb des Build-Dienstes, fehlende oder abweichende Rulesets je Zweig und das
@@ -139,13 +140,18 @@ function kopfAusGit(zweig) {
  * zaehlen nicht. Es aendert `geschuetzt` nicht: Der Schutz steht, nur dieser eine Stand kam
  * am Nachweis vorbei.
  *
+ * `hauptRuleset` sagt dem Notfallweg, ob er etwas auszusetzen hat (Issue #3531): `fehlt` ohne
+ * Ruleset auf `mainBranch`, `ausgesetzt` bei `enforcement` ungleich `active`, sonst `aktiv`;
+ * ohne Schutzfunktion des Code-Hosts `null`. Es kommt aus demselben `getRulesets`-Ergebnis
+ * wie `fehlt` und aendert `geschuetzt` nicht.
+ *
  * `abh.kopfVon(zweig)` liefert den Kopf; Vorgabe ist `git rev-parse` im aktuellen Verzeichnis.
  */
 export async function schutzZustand(host, config, { kopfVon = kopfAusGit } = {}) {
   const unterstuetzt = typeof host.schutzUnterstuetzt === "function"
     ? host.schutzUnterstuetzt()
     : { ja: false, grund: t("keinSchutz") };
-  if (!unterstuetzt.ja) return { geschuetzt: false, fehlt: [unterstuetzt.grund], ungeprueft: null };
+  if (!unterstuetzt.ja) return { geschuetzt: false, fehlt: [unterstuetzt.grund], ungeprueft: null, hauptRuleset: null };
 
   const mainBranch = config?.mainBranch || "main";
   const productionBranch = config?.productionBranch || "production";
@@ -165,7 +171,13 @@ export async function schutzZustand(host, config, { kopfVon = kopfAusGit } = {})
   const ungeprueft = kopf && !(await pflichtjobsGruen(host, kopf, jobs))
     ? { commit: kopf, kommando: NACHPRUEFEN_KOMMANDO }
     : null;
-  return { geschuetzt: fehlt.length === 0, fehlt, ungeprueft };
+  return { geschuetzt: fehlt.length === 0, fehlt, ungeprueft, hauptRuleset: hauptRulesetZustand(haupt) };
+}
+
+/** Der Zustand des Rulesets auf dem Hauptzweig fuer den Notfallweg (Issue #3531). */
+function hauptRulesetZustand(haupt) {
+  if (!haupt) return "fehlt";
+  return haupt.enforcement === "active" ? "aktiv" : "ausgesetzt";
 }
 
 /** Was an den Rulesets der Zweige fehlt: fehlend, ausgesetzt (E10) oder abweichend. */
@@ -270,7 +282,8 @@ export async function notfallGate(pfad) {
 
 /**
  * Die Sperre ohne Aufsicht (E8): Mit gesetztem `KIT_AGENT_MODEL` brechen `setup`, `suspend` und
- * `verify` von `code protection` ab; `status` bleibt erlaubt.
+ * `verify` von `code protection` ab; `status`, `restore` und das lesende `gate` (Issue #3531)
+ * bleiben erlaubt.
  */
 export function nachtSperre(aktion, env = process.env) {
   if (env.KIT_AGENT_MODEL && NACHT_GESPERRT.includes(aktion)) {

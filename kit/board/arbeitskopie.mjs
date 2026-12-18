@@ -30,7 +30,7 @@ import { join, dirname, basename, resolve, relative, isAbsolute } from "node:pat
 import { tmpdir, hostname } from "node:os";
 
 import { normalisiereConfig } from "./config-namen.mjs";
-import { festeBasis, festerOrtFuer } from "./fester-ort.mjs";
+import { festeBasis, festerOrtFuer, projektKennung } from "./fester-ort.mjs";
 import { text } from "./namen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-arbeitskopie.mjs.
@@ -313,6 +313,16 @@ export function hauptkopieVonWorktree(basis, git = (cwd, gitArgs) => abh.git(cwd
   if (!gitDir || !commonDir) return null;
   const common = resolve(basis, commonDir);
   return resolve(basis, gitDir) === common ? null : dirname(common);
+}
+
+/**
+ * Die Datei mit dem Zugang des Kits fuer das Projekt `basis` in `ordner`, dem Ordner des globalen
+ * Logins (Issue #3563): `kit-token.<ordnername>-<kennung>.json`. Ein verknuepfter Worktree nutzt die
+ * Datei seiner Hauptkopie. Der Name folgt allein aus dem Ablageort des Projekts, keine Einstellung im
+ * Repo kann ihn umlenken. Adapter und `doctor` rechnen ihn beide hier.
+ */
+export function kitTokenDateiFuer(ordner, basis) {
+  return join(ordner, `kit-token.${projektKennung(hauptkopieVonWorktree(basis) ?? basis)}.json`);
 }
 
 /**
@@ -1583,6 +1593,10 @@ export function gitResteAusnahmen(cfg) {
     // SYNC: dieselben Pfade stecken als ZUSTAND_DATEI und PROTOKOLL_DATEI in kit/night/taktgeber.mjs.
     ".claude/taktgeber.json",
     ".claude/taktgeber.log",
+    // Der Zustand der Vorarbeit (Issue #3594, Plan #3581 A2), getrennt von dem des normalen Durchgangs.
+    ".claude/vorarbeit.json", // SYNC: kit/night/vorarbeit.mjs schreibt ihn (VORARBEIT_DATEI)
+    // Der Abdruck des Texts je Karte aus dem Board-Dialog (Issue #3593): Zustand dieses Rechners.
+    ".claude/dialog-abdruck.json", // SYNC: kit/board/dialog.mjs schreibt ihn (DIALOG_ABDRUCK_DATEI)
     // Die Wegmarken (Issue #733) entstehen bei JEDEM Zug nach In progress oder In review —
     // der Runner schreibt zwei je Runde, die Session weitere. Buchhaltung, kein
     // Code-Zustand, und aus demselben Grund hier ausgeschlossen wie das Protokoll darueber:
@@ -1624,6 +1638,8 @@ export function gitResteAusnahmen(cfg) {
     // WIDERSPRUECHLICH" — der Nachweis der Pruefung machte die Rettung unmoeglich, die er
     // belegt. Nachweis einer Pruefung, kein Code-Zustand.
     ".claude/checks-summary.json", // SYNC: kit/checks.mjs schreibt ihn (SUMMARY_DATEI)
+    // Das Urteil der Sicherheitspruefung mit seinem Baum (Issue #3661), aus demselben Grund.
+    ".claude/sicherheit-nachweis.json", // SYNC: kit/board/sicherheit.mjs schreibt ihn (SICHERHEIT_NACHWEIS)
     // Die Grundlage je Karte (Issue #3040), aus demselben Grund: die Zusammenfassung des
     // letzten Abschlusses, Nachweis einer Pruefung, kein Code-Zustand.
     ".claude/checks-grundlage.json", // SYNC: kit/checks.mjs schreibt sie (GRUNDLAGE_DATEI)

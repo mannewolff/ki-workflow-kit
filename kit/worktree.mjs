@@ -22,7 +22,8 @@
  *   node .claude/kit/worktree.mjs attempt --base <sha> --commit <sha> --result <e> [--reason <text>]
  *   node .claude/kit/worktree.mjs clean-check-branch
  *   node .claude/kit/worktree.mjs fetch
- *   node .claude/kit/worktree.mjs push [--in <pfad>] [--commit <sha>] --to main|check-branch|full-check-branch
+ *   node .claude/kit/worktree.mjs push [--in <pfad>] [--commit <sha>] --to main [--with-human-word]
+ *   node .claude/kit/worktree.mjs push [--in <pfad>] [--commit <sha>] --to check-branch|full-check-branch
  *   node .claude/kit/worktree.mjs push --delete check-branch|full-check-branch --lease <sha>
  *   node .claude/kit/worktree.mjs publish-state [--no-fetch]
  *   node .claude/kit/worktree.mjs publish-run --run <id>
@@ -55,6 +56,11 @@
  * Hook-Verzeichnis ein ausfuehrbarer `pre-push` oder `reference-transaction`, weisen sie ab, und der
  * Abruf von `publish-state` nennt ihn als Ursache: Ein Hook des Projekts ist ein fremder Befehl.
  *
+ * NACHWEIS (Issue #3661, Plan #3649, E10): `push --to main` uebertraegt nur, wenn fuer den Baum des
+ * Commits ein Nachweis gilt (`nachweisErmitteln`), oder mit `--with-human-word` nach dem ausdruecklichen
+ * Wort des Menschen. Das haelt einen Fehlgriff auf, keine Absicht: Wer die Dateien schreiben oder den
+ * Schalter setzen kann, kommt vorbei. Der harte Schutz bleibt der des Hauptzweigs beim Code-Host.
+ *
  * AUSGABE: eine Zeile JSON auf stdout, immer als LETZTE Zeile — der Rueckweg kann ihr einen
  * Hinweis des Runners voranstellen (`befundeZurueck` protokolliert ein gescheitertes
  * Anhaengen, statt daran zu scheitern). Bei einem Fehler steht `{"ok":false,"fehler":…}`
@@ -86,7 +92,7 @@ import { TEXTE } from "./texte/worktree.mjs";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.5.0";
+const KIT_VERSION = "6.6.0";
 
 // Die Texttabelle liegt im Teil texte/ (Issue #1524); exportiert bleibt sie unter ihrem Namen.
 export { TEXTE };
@@ -105,6 +111,8 @@ function t(schluessel, werte = {}) {
 const ANGEHAENGT = ".claude/ausfuehrungen.tsv";
 /** Die Datei, die der Rueckweg ERSETZT: Sie bezeugt genau einen Stand. */
 const ZUSAMMENFASSUNG = ".claude/checks-summary.json";
+/** Das Urteil der Sicherheitspruefung mit seinem Baum, ebenso ersetzt; SYNC: kit/board/sicherheit.mjs schreibt es. */
+const SICHERHEIT_NACHWEIS = ".claude/sicherheit-nachweis.json";
 
 const SUPPORT = "poSupportFragen";
 
@@ -292,14 +300,17 @@ function rueckweg(repoRoot, cliArgs) {
   const pfad = cliArgs.find((a) => !a.startsWith("--"));
   if (!pfad) throw new Error(t("rueckwegPfad"));
 
-  const quelle = pfadIn(pfad, ZUSAMMENFASSUNG);
-  const ziel = pfadIn(repoRoot, ZUSAMMENFASSUNG);
-  let zusammenfassung = false;
-  if (existsSync(quelle)) {
+  const ersetzen = (datei) => {
+    const quelle = pfadIn(pfad, datei);
+    if (!existsSync(quelle)) return false;
+    const ziel = pfadIn(repoRoot, datei);
     mkdirSync(dirname(ziel), { recursive: true });
     copyFileSync(quelle, ziel);
-    zusammenfassung = true;
-  }
+    return true;
+  };
+  const zusammenfassung = ersetzen(ZUSAMMENFASSUNG);
+  // Das Urteil der Sicherheitspruefung gehoert zum selben Nachweis (Issue #3661).
+  ersetzen(SICHERHEIT_NACHWEIS);
 
   let ausfuehrungen = 0;
   const protokoll = pfadIn(pfad, ANGEHAENGT);
@@ -883,12 +894,13 @@ const nichtLeereListe = (quelle, feld) => (Array.isArray(quelle[feld]) && quelle
 /**
  * Das Sicherheitsurteil der Statusdatei fuer `commit`, oder `null`. Ein `entfallen` gilt nur, solange
  * die Strenge die Pruefung weiter vor die Auslieferung legt, wie in der Vorbereitung (Issue #2534).
+ * `kitBefunde` nennt Befunde zu unveraenderten Teilen des Kits; sie halten nichts an (Issue #3658).
  */
 function sicherheitFuer(status, commit, config) {
   const s = status.sicherheit;
   if (s?.commit !== commit) return null;
   if (s.ergebnis === "entfallen" && strengeVorgaben(config ?? {}).sicherheit !== "vor-auslieferung") return null;
-  return { ergebnis: s.ergebnis, ursache: s.ursache ?? null, befunde: s.befunde ?? [], ...(s.strenge ? { strenge: s.strenge } : {}) };
+  return { ergebnis: s.ergebnis, ursache: s.ursache ?? null, befunde: s.befunde ?? [], ...(s.strenge ? { strenge: s.strenge } : {}), ...nichtLeereListe(s, "kitBefunde") };
 }
 
 // Der Satz fuer den PO zu den Ergebnissen ohne eigene Unterscheidung (Issue #2300).
@@ -1029,6 +1041,9 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
  * voraussichtliche Dauer aus der Schaetzung der Statusdatei, sonst ist es `null`. In Community und in Pro
  * ohne Build-Dienst entsteht der Grund nie.
  *
+ * `mitBuildDienst` ist wahr genau in Pro mit Build-Dienst (Issue #3427): Dort startet die volle Pruefung
+ * nicht von selbst, sondern beim Veroeffentlichen; Anzeige und App waehlen danach ihre Saetze.
+ *
  * Commits herausgenommener Karten (Issue #2701, Plan #2642, E7) fehlen nicht: `ausgelasseneCommits`
  * liest sie beim Abruf `pflicht` am Board, sonst aus der Statusdatei.
  *
@@ -1047,13 +1062,15 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
   const kitStand = kitStandMelden(repoRoot, mainBranch, kit);
   // Der eigene Pruefzweig: `push main` loescht nach dem Push nur ihn, mit Lease auf `commit` (Issue #2157).
   const zweig = teil.eigenerPruefzweig(config, u.rechner ? { rechner: u.rechner } : {});
+  // Pro mit Build-Dienst: Die volle Pruefung startet nicht von selbst, sondern beim Veroeffentlichen (Issue #3427).
+  const mitBuildDienst = !vollePruefungVonSelbstIn(teil, config, repoRoot);
   const anzeige = u.nurStatus ? { status: teil.statusLesen(repoRoot), lauf: teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }) } : {};
   let abrufGescheitert = false;
   let offen = { eigeneOffen: null, ungeprueft: null, ohneKarte: [], ungeprueftOhneKarte: [], juengsterCommit: null, juengsterCommitZeit: null };
   let abbruch = anzeige.status?.abbruch ?? null;
   const melden = (ergebnis, felder = {}) => {
     const stand = {
-      ok: true, ergebnis, commit: null, zweig, karten: [], jobs: [], adresse: null, sicherheit: null, codeReview: null, kitStand, handgriff: null, ursache: null,
+      ok: true, ergebnis, commit: null, zweig, mitBuildDienst, karten: [], jobs: [], adresse: null, sicherheit: null, codeReview: null, kitStand, handgriff: null, ursache: null,
       grund: null, wartend: null, abrufGescheitert, ...offen, abbruch, ...PRUEFSTAND_LEER, ...anzeige, ...felder,
     };
     stand.naechsterSchritt = naechsterSchritt({ ...stand, mainBranch, kommando });
@@ -1564,6 +1581,20 @@ export async function codeReviewAnlaufAufruf(repoRoot, cliArgs, ersatz = {}) {
 }
 
 /**
+ * Der letzte Veroeffentlichungslauf fuer die Anzeige neben „Veröffentlichen möglich“ (Issue #3565), wenn er
+ * ohne Veroeffentlichung endete, aus `.claude/publish-run.json`; nur zu einem gruenen Stand, sonst `null`.
+ * Er ergaenzt die Anzeige nur: Ein Fehler beim Lesen laesst sie, wie sie ohne ihn waere.
+ */
+async function letzterLaufLesen(repoRoot, stand) {
+  if (stand.ergebnis !== "gruen" || !stand.commit) return null;
+  try {
+    return (await laufLaden())?.laufOhneVeroeffentlichung(repoRoot, { commit: stand.commit, zeitpunkt: stand.status?.pruefung?.zeitpunkt ?? null }) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Der Aufruf `card-check-state [--fetch]` (Issue #2315, Plan #2309, E3 bis E5): der Pruefstand fuer
  * Sitzungszeile und Desktop-App, immer aus der Statusdatei. Ohne Pro-Teil endet er vor jedem
  * Git-Aufruf. `--fetch` holt `origin` mit Zeitlimit, ausser eine lebende Pruefung haelt die Sperre:
@@ -1579,7 +1610,7 @@ async function pruefstandAufruf(cliArgs) {
   try {
     const abruf = cliArgs.includes("--fetch") && !teil.pruefungLaeuft(repoRoot).laeuft ? "versuch" : "ohne";
     const stand = await veroeffentlichungsStand({ repoRoot, config, teil, umgebung: { abruf, nurStatus: true } });
-    return { ok: true, ...teil.pruefanzeigeBauen({ stand, jetzt }) };
+    return { ok: true, ...teil.pruefanzeigeBauen({ stand, letzterLauf: await letzterLaufLesen(repoRoot, stand), jetzt }) };
   } catch (err) {
     if (statusLesbar(teil, repoRoot)) throw err;
     const stand = { ergebnis: "nicht-geprueft", zweig: teil.eigenerPruefzweig(config), ursache: err.message, statusUnlesbar: true };
@@ -1638,13 +1669,15 @@ export function gleicherGepruefterStand(repoRoot, geprueft, commit) {
 
 /**
  * Der Aufruf `pacer-state` (Issue #2444, Plan #2427, E9): die Zeile des Taktgebers zu Sitzungsbeginn
- * aus `sitzungszeile` des Pro-Teils `pacer`. Ohne den Teil `{ ok: true, zeile: null }`.
+ * aus `sitzungszeilen` des Pro-Teils `pacer`: `zeile` fuer den Menschen, `kontext` fuer das Sprachmodell
+ * ohne freien Fehlertext (Issue #3506). Ohne den Teil `{ ok: true, zeile: null, kontext: null }`.
  */
 async function taktgeberZeileAufruf() {
   const repoRoot = repoWurzel();
   const pro = await import(new URL("./board/pro.mjs", import.meta.url).href).catch(() => null);
   const teil = pro ? await pro.proLaden("pacer", undefined, repoRoot) : null;
-  return { ok: true, zeile: teil ? teil.sitzungszeile(repoRoot) : null };
+  const { anzeige, kontext } = teil ? teil.sitzungszeilen(repoRoot) : { anzeige: null, kontext: null };
+  return { ok: true, zeile: anzeige, kontext };
 }
 
 function statusLesbar(teil, repoRoot) {
@@ -1674,6 +1707,9 @@ const NETZ_HOOKS = Object.freeze(["pre-push", "reference-transaction"]);
  * (Issue #2754).
  */
 const PUSH_ZIELE = Object.freeze(["main", "check-branch", "full-check-branch"]);
+
+/** Der Schalter fuer `push --to main` nach dem ausdruecklichen Wort des Menschen (Issue #3661, Plan #3649, E10). */
+const MENSCHENWORT = "--with-human-word";
 
 /** Die Pruefzweige, die `push --delete` mit Lease loescht (E8, Issue #2754). */
 const LOESCH_ZIELE = Object.freeze(["check-branch", "full-check-branch"]);
@@ -1938,7 +1974,8 @@ function holen(repoRoot, cliArgs) {
 
 /**
  * Die Optionen von `push`, streng gelesen: jede hoechstens einmal, jede mit einem Wert, der nicht
- * mit `-` beginnt; jedes andere Argument weist ab, `--force` und `-f` mit eigener Meldung.
+ * mit `-` beginnt, ausser `--with-human-word`, das keinen nimmt; jedes andere Argument weist ab,
+ * `--force` und `-f` mit eigener Meldung.
  */
 function pushOptionen(cliArgs) {
   const bekannt = new Set(["--in", "--commit", "--to", "--delete", "--lease"]);
@@ -1946,6 +1983,12 @@ function pushOptionen(cliArgs) {
   for (let i = 0; i < cliArgs.length; i += 2) {
     const name = cliArgs[i];
     if (name === "-f" || name.startsWith("--force")) throw new Error(t("pushForce", { arg: name }));
+    // Der einzige Schalter ohne Wert (Issue #3661).
+    if (name === MENSCHENWORT && !Object.hasOwn(optionen, name)) {
+      optionen[name] = true;
+      i -= 1;
+      continue;
+    }
     const wert = cliArgs[i + 1];
     if (!bekannt.has(name) || Object.hasOwn(optionen, name) || wert === undefined || wert.startsWith("-")) throw new Error(t("pushForm"));
     optionen[name] = wert;
@@ -2033,7 +2076,8 @@ function configMitPersoenlichem(repoRoot) {
  * uebertraegt ohne `--force` nach `mainBranch`, auf den eigenen Pruefzweig oder auf den Pruefzweig
  * des vollen Laufs (Issue #2754); `push --delete check-branch|full-check-branch --lease <sha>`
  * loescht den genannten Pruefzweig nur, solange er auf `<sha>` steht, mit `check-branch` danach den
- * eigenen Uebertragungszweig (Issue #3246). `productionBranch` ist nie ein Ziel, auch wenn er wie
+ * eigenen Uebertragungszweig (Issue #3246). Nach `mainBranch` nur mit Nachweis fuer den Baum des
+ * Commits oder mit `--with-human-word` (Issue #3661). `productionBranch` ist nie ein Ziel, auch wenn er wie
  * `mainBranch` heisst.
  */
 async function uebertragen(repoRoot, cliArgs) {
@@ -2043,19 +2087,137 @@ async function uebertragen(repoRoot, cliArgs) {
   return o["--delete"] === undefined ? zielUebertragen(k) : pruefzweigLoeschen(k);
 }
 
-/** `push --to <ziel>`: ohne `--force`, nie auf `productionBranch`, einen Pruefzweig nie gleich `mainBranch`. */
-async function zielUebertragen({ repoRoot, cfg, o, mainBranch, produktion, cwd }) {
+/** Das Objekt der Nachweisdatei `nachweisDatei`, `null` ohne lesbare Datei. */
+function nachweisLesen(nachweisDatei) {
+  try {
+    return JSON.parse(readFileSync(nachweisDatei, "utf-8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Das Urteil der Pruefung je Karte fuer genau `commit` (Pro). Ein gruenes Ergebnis in der Statusdatei
+ * gilt ohne weitere Abfrage; sonst liest der Aufruf wie `publish-state` am Build-Dienst nach, der einen
+ * Lauf nach einer Wiederholung anders melden kann. `null`, wenn die Pruefung einem anderen Commit gilt.
+ */
+async function kartenpruefungFuer({ repoRoot, cfg, commit, teil, u }) {
+  const status = teil?.statusLesen(repoRoot);
+  const pruefung = status?.pruefung;
+  if (pruefung?.commit !== commit) return null;
+  const urteil = pruefung.zweig && pruefung.ergebnis !== "gruen" ? await urteilAmCommit({ repoRoot, config: cfg, teil, pruefung, commit, u }) : urteilLokal({ repoRoot, teil, pruefung, u });
+  return { gruen: urteil.ergebnis === "gruen", sicherheit: sicherheitFuer(status, commit, cfg) };
+}
+
+/** Ob der Build-Dienst `commit` auf dem Pruefzweig des vollen Laufs gruen meldet; ein Fehler beim Abfragen ist kein Gruen. */
+async function buildDienstGruen({ cfg, commit, u }) {
+  const pp = cfg.pushPruefung;
+  if (pp?.ort !== "buildDienst" || typeof pp.zweig !== "string") return false;
+  try {
+    return (await (await u.codeHost(cfg)).getCiStatus(commit, pp.zweig))?.status === "gruen";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Das Urteil der Sicherheitspruefung fuer `baum` aus `.claude/sicherheit-nachweis.json` in `cwd`;
+ * `entfallen` ohne Urteil nur, solange die Strenge die Pruefung vor die Auslieferung legt, sonst `null`.
+ */
+function sicherheitAmBaum(cwd, baum, cfg) {
+  const s = nachweisLesen(pfadIn(cwd, SICHERHEIT_NACHWEIS));
+  if (s?.baum === baum) return { ergebnis: s.ergebnis };
+  return strengeVorgaben(cfg).sicherheit === "vor-auslieferung" ? { ergebnis: "entfallen" } : null;
+}
+
+/**
+ * Der Nachweis fuer `push --to main` (Issue #3661, Plan #3649, E10): `{ weg, fehlt }`, `weg` `null`
+ * ohne Nachweis, `fehlt` dann die Saetze dazu. Es gilt der erste Weg:
+ * - `kartenpruefung`: die gruene Pruefung je Karte fuer genau diesen Commit samt Sicherheitspruefung (Pro);
+ * - `vorbereitung`: die Vorbereitung, die `check-preparation` fuer genau diesen Commit uebernimmt;
+ * - `prueflauf`: der ganze gruene Lauf der Stufe `push` in `cwd` fuer den Baum des Commits;
+ * - `build-dienst`: das gruene Urteil des Build-Diensts fuer genau diesen Commit, der Weg von
+ *   `/push-main full`, dessen Nachweislauf im Worktree die Paketstufe faehrt.
+ * Die letzten beiden verlangen dazu ein freies Urteil der Sicherheitspruefung fuer denselben Baum. Ein
+ * rotes Code-Review fuer den Commit nimmt jeden Weg; sein Ausfall nicht, denn `push main` geht nach ihm
+ * ohne Frage weiter (Plan #2858, E10). `umgebung` ersetzt Pro-Teil, Runner, Code-Host und Uhr fuer Tests.
+ */
+export async function nachweisErmitteln({ repoRoot, cwd, cfg, commit, umgebung = {} }) {
+  const u = {
+    codeHost: async (c) => (await import(new URL("./board/adapter.mjs", import.meta.url).href)).resolveCodeHost(c),
+    jetzt: Date.now, lebt: undefined, ...umgebung,
+  };
+  const teil = u.teil === undefined ? await kartenpruefungLaden(repoRoot) : u.teil;
+  const review = nachweisLesen(join(repoRoot, ...CODE_REVIEW_ABLAGE))?.codeReview;
+  const reviewRot = review?.commit === commit && review.ergebnis === "rot" ? [t("nachweisCodeReview")] : [];
+  const mitReview = (weg) => ({ weg: reviewRot.length > 0 ? null : weg, fehlt: reviewRot });
+  const frei = (sicherheit) => SICHERHEIT_FREI.includes(sicherheit?.ergebnis);
+  const ohne = (gruen, sicherheit) => ({
+    weg: null,
+    fehlt: [
+      ...(gruen ? [] : [t("nachweisPrueflauf")]),
+      ...(frei(sicherheit) ? [] : [t("nachweisSicherheit", { sicherheit: sicherheitText(sicherheit) })]),
+      ...reviewRot,
+    ],
+  });
+
+  const karte = await kartenpruefungFuer({ repoRoot, cfg, commit, teil, u });
+  if (karte?.gruen && frei(karte.sicherheit)) return mitReview("kartenpruefung");
+
+  const runner = u.runner === undefined ? await runnerLaden() : u.runner;
+  const vorbereitung = runner?.vorbereitungPruefen({ repoRoot });
+  if (vorbereitung?.uebernehmen === true && vorbereitung.commit === commit) return mitReview("vorbereitung");
+
+  const baum = gitOk(cwd, ["rev-parse", `${commit}^{tree}`]);
+  const { ganzerPushLauf, zusammenfassungBezeugt } = await import(new URL("./checks.mjs", import.meta.url).href);
+  const daten = nachweisLesen(pfadIn(cwd, ZUSAMMENFASSUNG));
+  const lokal = daten?.baum === baum && ganzerPushLauf(daten) && zusammenfassungBezeugt(cwd, []).ergebnis === "gruen";
+  const sicherheit = sicherheitAmBaum(cwd, baum, cfg);
+  const gruen = lokal || await buildDienstGruen({ cfg, commit, u });
+  if (gruen && frei(sicherheit)) return mitReview(lokal ? "prueflauf" : "build-dienst");
+  // Ist die Pruefung je Karte gruen und nur ihre Sicherheitspruefung nicht frei, fehlt allein diese.
+  return karte?.gruen && !gruen ? ohne(true, karte.sicherheit) : ohne(gruen, sicherheit);
+}
+
+/** Der Satz zum Weg im Ergebnis von `push --to main`. */
+const NACHWEIS_WEGE = Object.freeze({
+  kartenpruefung: "nachweisWegKarte", vorbereitung: "nachweisWegVorbereitung", prueflauf: "nachweisWegPrueflauf",
+  "build-dienst": "nachweisWegBuildDienst", "wort-des-menschen": "nachweisWegWort", "veroeffentlichungslauf": "nachweisWegLauf",
+});
+
+/**
+ * `push --to <ziel>`: ohne `--force`, nie auf `productionBranch`, einen Pruefzweig nie gleich `mainBranch`.
+ * Nach `main` nur mit Nachweis (`nachweisErmitteln`) oder nach dem Wort des Menschen; das Ergebnis nennt
+ * den Weg in `nachweis` und `grund`. `nachweis` setzt `publish-run`, der die Urteile selbst und strenger
+ * geprueft hat. Hook und Hilfsprogramm des Projekts weisen vorher ab, damit ihr Rueckfall greift.
+ */
+async function zielUebertragen({ repoRoot, cfg, o, mainBranch, produktion, cwd, nachweis = null }) {
   if (o["--lease"] !== undefined) throw new Error(t("pushForm"));
+  if (o[MENSCHENWORT] && o["--to"] !== "main") throw new Error(t("pushWortNurMain"));
   if (!PUSH_ZIELE.includes(o["--to"])) throw new Error(o["--to"] === undefined ? t("pushForm") : t("pushZiel", { ziel: o["--to"] }));
   const zweig = await zweigZumZiel(repoRoot, cfg, o["--to"], mainBranch);
   if (zweig === produktion || (o["--to"] !== "main" && zweig === mainBranch)) throw new Error(t("pushProduktion", { zweig }));
   const commit = commitIn(cwd, o["--commit"] ?? "HEAD", "pushCommit");
-  netzGit(cwd, ["push", "-q", "origin", `${commit}:refs/heads/${zweig}`]);
-  return { ok: true, zweig, commit, geloescht: false, grund: t("pushFertig", { zweig, commit: kurz(commit) }) };
+  const uebertragen = () => netzGit(cwd, ["push", "-q", "origin", `${commit}:refs/heads/${zweig}`]);
+  const fertig = t("pushFertig", { zweig, commit: kurz(commit) });
+  if (o["--to"] !== "main") {
+    uebertragen();
+    return { ok: true, zweig, commit, geloescht: false, grund: fertig };
+  }
+  netzAbsichern(cwd);
+  let weg = nachweis ?? (o[MENSCHENWORT] ? "wort-des-menschen" : null);
+  if (weg === null) {
+    const ermittelt = await nachweisErmitteln({ repoRoot, cwd, cfg, commit });
+    if (ermittelt.weg === null) throw new Error(t("pushOhneNachweis", { commit: kurz(commit), zweig, fehlt: ermittelt.fehlt.join("; ") }));
+    weg = ermittelt.weg;
+  }
+  uebertragen();
+  return { ok: true, zweig, commit, geloescht: false, nachweis: weg, grund: `${fertig} — ${t(NACHWEIS_WEGE[weg])}` };
 }
 
 /** `push --delete check-branch|full-check-branch --lease <sha>`: loescht den Pruefzweig nur mit Lease (E8, Issue #2754). */
 async function pruefzweigLoeschen({ repoRoot, cfg, o, mainBranch, produktion, cwd, teil = null }) {
+  if (o[MENSCHENWORT]) throw new Error(t("pushWortNurMain"));
   if (o["--to"] !== undefined || o["--commit"] !== undefined) throw new Error(t("pushForm"));
   if (!LOESCH_ZIELE.includes(o["--delete"])) throw new Error(t("pushLoeschZiel", { ziel: o["--delete"] }));
   if (o["--lease"] === undefined) throw new Error(t("pushOhneLease"));
@@ -2266,7 +2428,7 @@ export async function laufVeroeffentlichen({ repoRoot, config, id, teil, lauf = 
     return nichtUebertragen("kein-fast-forward", t("prKeinFastForward", { commit: kurz(commit), haupt: mainBranch, basis: kurz(basis) }));
   }
   try {
-    await zielUebertragen({ repoRoot, cfg: config, o: { "--to": "main", "--commit": commit }, mainBranch, produktion: config.productionBranch || "production", cwd: repoRoot });
+    await zielUebertragen({ repoRoot, cfg: config, o: { "--to": "main", "--commit": commit }, mainBranch, produktion: config.productionBranch || "production", cwd: repoRoot, nachweis: "veroeffentlichungslauf" });
   } catch (err) {
     await anlauf(["--result", "aborted", "--reason", err.message]);
     return nichtUebertragen("abgewiesen", t("prAbgewiesen", { commit: kurz(commit), haupt: mainBranch, meldung: err.message }));
@@ -2388,10 +2550,16 @@ function hilfe() {
                                                         free argument; fields zweig, commit, grund
   push [--in <path>] [--commit <sha>]                   Pushes <sha> (default HEAD of <path>, a
       --to main|check-branch|full-check-branch          worktree of this repo, or of the main
-                                                        copy) to mainBranch, to the own check
+      [--with-human-word]                               copy) to mainBranch, to the own check
                                                         branch of the card check or to
                                                         pushCheck.branch for the full run; never
-                                                        productionBranch, no --force
+                                                        productionBranch, no --force. To main only
+                                                        with evidence for the tree of <sha>: green
+                                                        check and cleared security review, no red
+                                                        code review; otherwise only with
+                                                        --with-human-word, set solely after the
+                                                        explicit word of the human. The fields
+                                                        nachweis and grund name the way taken
   push --delete check-branch|full-check-branch          Deletes that check branch on origin
       --lease <sha>                                     only while it stands on <sha>; never
                                                         without --lease. With check-branch also

@@ -102,6 +102,15 @@ ueber eine Faehigkeit, die es dort nie geben wird.
 Wenn der Adapter bei den uebrigen Aufrufen einen Fehler zurueckgibt: Schritt
 ueberspringen, kein harter Abbruch.
 
+**Ausnahme: Die Aufgabentafel ist nicht bestaetigt** (Issue #3450, Plan #3442,
+E12). Beginnt die Fehlermeldung eines Aufrufs — auch von `issue epics` — mit
+`Aufgabentafel nicht bestätigt (task board not confirmed).`, wird sie nicht
+still uebersprungen: Der Startstatus nennt sie einmal unveraendert als eigene
+Zeile unter der Kopfzeile, samt dem Schritt zum Bestaetigen, den sie nennt
+(`node .claude/kit/board.mjs tracker confirm` am eigenen Terminal). Der Skill
+bestaetigt nichts selbst und schickt keine Anfrage an die Tafel; nennt der
+Hook zu Sitzungsbeginn dieselbe Zeile schon, steht sie trotzdem nur einmal da.
+
 ### 6. Neue Fassung des Kits (beide Modi)
 
 **Pro.** Die Erinnerung an eine neue Fassung gehört zu Pro (Plan #2008, A9). In Community entfällt dieser Schritt ohne Zeile; ob die Installation Community ist, sagt das Feld `ausgabe` aus Schritt 6b, dessen Aufruf die Session darum zuerst fährt. Ein Community-Projekt kommt auf eine neue Fassung, indem der Mensch den Installer von docs.mwolff.org erneut aufruft. In Pro sagt ein eigener Aufruf, ob eine neue Fassung des Kits erschienen ist:

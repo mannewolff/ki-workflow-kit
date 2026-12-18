@@ -292,7 +292,7 @@ function abweichungenText(abweichend) {
 }
 
 /** Die Werte der Texte einer Abweichung: lokal, die Abweichungen, die Zielversion und die Liste der fernen. */
-function werteDerAbweichung(abgleich) {
+export function werteDerAbweichung(abgleich) {
   const fern = [...new Set(abgleich.abweichend.map((m) => m.node))];
   return { lokal: abgleich.lokal, abweichungen: abweichungenText(abgleich.abweichend), ziel: fern.join("/"), fern: fern.join(", ") };
 }

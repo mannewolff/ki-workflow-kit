@@ -30,8 +30,9 @@
  *   enthaltenen Karten und wird von der Abschlussmeldung ersetzt.
  *
  * - Pruefschleife (Issue #2704, A2, E4, E5, E8, E13): ab der Phase `uebernommen` den Stand aus dem
- *   Elternteil des Auftrags-Commits und den Reparatur-Commits des Laufs bauen, vor jeder Pruefung auf
- *   das neue `origin/<mainBranch>` setzen, ueber `standPruefen` auf dem Pruefzweig des Rechners
+ *   Elternteil des Auftrags-Commits und den Reparatur-Commits des Laufs bauen: auf dem Kopf der letzten
+ *   Korrektur weiter, nach einem neuen `origin/<mainBranch>` oder einer Herausnahme neu zusammengesetzt
+ *   (Issue #3564), ueber `standPruefen` auf dem Pruefzweig des Rechners
  *   pruefen, jedes Ergebnis nach seiner Art einordnen (`artVon`), warten und den Abbruch pruefen.
  *   Ein echter Fehler geht als offene Ursache an die Phase `reparieren`. Solange der Lauf prueft,
  *   haelt er die Sperre der Pruefung je Karte; ein Start dort setzt nur den Nachlauf.
@@ -40,9 +41,9 @@
  *   ueber die Reparaturkarten mit `kit:repair` und den Reparaturlauf `--repair` wie am Tag
  *   (`einVersuch` aus kit/night/kartenpruefung.mjs), danach eine volle Pruefung. Je Ursache zaehlt
  *   der Zustand des Laufs die Versuche und vergleicht Schluessel und Fingerabdruck des Funds: Bewegt
- *   sich nichts, folgt genau ein Versuch mit dem Modell der Stufe `schwer`; bleibt es unbewegt, ist
- *   die Ursache nicht reparierbar und geht an die Phase `herausnehmen`. Eine feste Hoechstzahl gibt
- *   es nicht.
+ *   sich nichts oder kehrt ein frueherer Fund des Laufs wieder, folgt genau ein Versuch mit dem Modell
+ *   der Stufe `schwer`; bleibt es unbewegt, ist die Ursache nicht reparierbar und geht an die Phase
+ *   `herausnehmen`. Nach `REPARATUR_VERSUCHE_MAX` Versuchen je Ursache ebenso (Issue #3534).
  *
  * - Herausnehmen (Issue #2706, E4, E6, E7): eine nicht reparierbare Ursache und ein Fund KRITISCH
  *   der Sicherheitspruefung nehmen ihre Verursacher-Karten aus dem Stand (ein Fund des Code-Reviews
@@ -112,11 +113,13 @@ import { ausgabe } from "../board/ausgabe.mjs";
 // SYNC: Die Vorgaben von Endzeit und Kostendeckel stehen in kit/board/config-arten.mjs (Issue #2697, E3).
 import { CODE_REVIEW_FRIST_VORGABE_MIN, codeReviewFristMs, familieVon, MODELLVORGABE, VEROEFFENTLICHUNGSLAUF_VORGABEN } from "../board/config-arten.mjs";
 import { mitEnglischenNamen } from "../board/config-namen.mjs";
+import { kommentarErsetzenOderAnlegen } from "../board/grundlagen.mjs";
 import { eintragFamilie } from "../board/issue-review.mjs";
 import { meldungBauen, prueferFuerBoard } from "../board/meldung.mjs";
 import { leseMarker, markerName, markerWerte, prozessSprache, text } from "../board/namen.mjs";
 import { rechnerKennung } from "../board/rechner.mjs";
 import { strengeVorgaben } from "../board/strenge.mjs";
+import { tafelVorpruefung } from "../board/tafel-bestaetigung.mjs";
 import {
   REGEL_ANMELDUNG, REGEL_AUSFALL, RECHNER, VORFLUG_ENGPASS_MUSTER, VORFLUG_ENGPASS_WARTEZEIT_MS, anmeldungAbgelaufen, mitPuls,
   veroeffentlichungsPulsLebt, veroeffentlichungsPulsStarten,
@@ -424,18 +427,24 @@ async function eintragFuerAuftrag({ ab, tafel, repoRoot, config, jetzt, melden, 
 /**
  * `--request`: legt den Auftrag an. Rueckgabe `{ ergebnis }` mit `angelegt` (samt `id`, `kopf`,
  * `basis`, mit Bestaetigung auch `eintrag` `{ id, expiresAt }`), `offen` (samt `id` des offenen
- * Auftrags), `voraussetzung` (samt `gruende`), `andereTafel` (samt `grund`), `konflikt` oder `fehler`
- * (samt `grund`). Braucht der Auftrag eine Bestaetigung (Plan #3293, E3), entsteht er nur mit der Tafel
- * des Kits (`issueTracker: toolbox`, E9), und nach dem Push liegt sein Eintrag an der Tafel; ohne
- * Bestaetigung geht kein Aufruf an die Tafel. `tafel` ersetzt den Adapter der Tafel (Tests).
+ * Auftrags), `voraussetzung` (samt `gruende`), `andereTafel` (samt `grund`), `abgeschirmt` (samt
+ * `grund`), `konflikt` oder `fehler` (samt `grund`). Braucht der Auftrag eine Bestaetigung (Plan #3293,
+ * E3), entsteht er nur mit der Tafel des Kits (`issueTracker: toolbox`, E9), und nach dem Push liegt
+ * sein Eintrag an der Tafel; ohne Bestaetigung geht kein Aufruf an die Tafel. `tafel` ersetzt den
+ * Adapter der Tafel (Tests). `abgeschirmt` (Issue #3529): Der Zusatz `merge production` aus einer
+ * abgeschirmten Sitzung (`umgebung.SANDBOX_RUNTIME` ist `1`) wird nur abgelehnt, wenn der Lauf ohne
+ * Bestaetigung auf diesem Rechner starten wuerde; dann entsteht weder Zweig noch Commit noch Eintrag.
  */
-export async function auftragAnlegen({ repoRoot, config, mergeProduction = false, rechner = RECHNER, jetzt = () => new Date(), melden = zeileAus, tracker = null, tafel = null }) {
+export async function auftragAnlegen({ repoRoot, config, mergeProduction = false, rechner = RECHNER, jetzt = () => new Date(), melden = zeileAus, tracker = null, tafel = null, umgebung = process.env }) {
   const fehlt = voraussetzungen(config, { wurzel: repoRoot });
   if (fehlt.length > 0) return { ergebnis: "voraussetzung", gruende: fehlt };
   const bestaetigung = await bestaetigungFuerNeuen(repoRoot, config);
   if (bestaetigung.fehler) return { ergebnis: "fehler", grund: bestaetigung.fehler };
   if (bestaetigung.noetig && config?.issueTracker !== "toolbox") {
     return { ergebnis: "andereTafel", grund: t("andereTafel", { tafel: config?.issueTracker ?? "?" }) };
+  }
+  if (mergeProduction && umgebung?.SANDBOX_RUNTIME === "1" && !bestaetigung.noetig) {
+    return { ergebnis: "abgeschirmt", grund: t("abgeschirmtMerge") };
   }
   await netzBereit();
   const { befund: netzBefund, env } = netzSperre(repoRoot);
@@ -910,7 +919,8 @@ export function kontoAnsagen({ repoRoot, config, melden = zeileAus }) {
 /**
  * Beendet den Lauf zu `auftrag`: loescht den Auftragszweig mit `--force-with-lease` auf `auftrag.kopf`
  * und traegt die ID als beendet ein, mit `phase` und `grund`, wenn genannt. Ein inzwischen bewegter
- * Zweig bleibt stehen; die ID gilt trotzdem als beendet, der naechste Start raeumt den Rest.
+ * Zweig bleibt stehen; die ID gilt trotzdem als beendet, der naechste Start raeumt den Rest. Ohne
+ * Veroeffentlichung haelt er die Korrekturen des Laufs fest (`korrekturenFesthalten`, Issue #3564).
  * Rueckgabe `{ geloescht }`.
  */
 export function laufBeenden({ repoRoot, config, auftrag, melden = zeileAus, phase = null, grund = null }) {
@@ -920,8 +930,10 @@ export function laufBeenden({ repoRoot, config, auftrag, melden = zeileAus, phas
   if (geloescht) git(repoRoot, "update-ref", "-d", verfolgungsRef(zweig));
   melden(geloescht ? t("zweigGeloescht", { zweig }) : t("zweigBewegt", { zweig, kopf: String(auftrag.kopf).slice(0, 12) }));
   const zustand = zustandLesen(repoRoot);
-  const beendet = zustand.beendet.includes(auftrag.id) ? zustand.beendet : [...zustand.beendet, auftrag.id];
-  zustandSchreiben(repoRoot, { ...zustand, beendet, ...(phase ? { phase } : {}), ...(grund ? { grund } : {}) });
+  const schonBeendet = zustand.beendet.includes(auftrag.id);
+  const beendet = schonBeendet ? zustand.beendet : [...zustand.beendet, auftrag.id];
+  const korrekturen = schonBeendet ? {} : korrekturenFesthalten(repoRoot, zustand, auftrag, melden);
+  zustandSchreiben(repoRoot, { ...zustand, ...korrekturen, beendet, ...(phase ? { phase } : {}), ...(grund ? { grund } : {}) });
   return { geloescht };
 }
 
@@ -1266,13 +1278,160 @@ function ursachenVon(p) {
   return ursachen;
 }
 
+// --- Der Stand und die eigenen Korrekturen (Issue #3564, Regel `R-publish-run-state`) ---
+//
+// Korrekturen sind die Commits der Reparaturen und Fundkarten (`reparaturCommits`). Sie entstehen auf
+// dem geprueften Stand, also auf dessen Release-Commit, und aendern oft dieselben Zeilen wie er (im
+// Kit die eingebetteten Dateien in install.mjs). Ohne ihn passen sie nicht: Der Lauf baut darum auf dem
+// Kopf der letzten Korrektur weiter oder uebernimmt beim Neubau den Release-Commit vor ihnen.
+
+/** Der Anfang der lokalen Referenz auf die Korrekturen eines Laufs, der nicht veroeffentlicht hat. */
+const KORREKTUR_REF_PRAEFIX = "refs/kit/publish-run/";
+
+/** git-Optionen ohne die Hooks des Projekts, die der Worktree sonst erbt. */
+const OHNE_HOOKS = ["-c", "core.hooksPath=/dev/null"];
+
+/** Die Release-Commits von `basis..ref`, der aelteste zuerst. */
+function releaseCommitsBis(kp, dir, basis, ref) {
+  return gitOk(dir, "log", "--reverse", "--topo-order", "--no-merges", "--format=%H%x1f%B%x1e", `${basis}..${ref}`)
+    .split("\x1e").map((e) => e.trim().split("\x1f")).filter(([commit, nachricht]) => commit && kp.istReleaseCommit(nachricht)).map(([commit]) => commit);
+}
+
 /**
- * Baut den Stand des Laufs (E8): ein Worktree auf `origin/<mainBranch>` nach dem Abruf, darauf per
- * Cherry-Pick die Commits aus dem Elternteil des Auftrags-Commits, die `origin/<mainBranch>` noch nicht
- * traegt (schon veroeffentlichte fallen ueber die Patch-Gleichheit weg), dann die Reparatur-Commits
- * des Laufs, zuletzt der Release-Commit wie bei der Pruefung je Karte. Rueckgabe `{ stand, quelle,
- * entfernen }`, `{ konflikt }` (mit Commit und Dateien) oder `{ fehler }`. `quelle` ist der
- * Fingerabdruck dessen, was gebaut wurde: gleich bei gleichem Stand, auch wenn der Commit neu ist.
+ * Wendet einen Release-Commit im Index von `pfad` an (`cherry-pick`) oder nimmt ihn zurueck (`revert`),
+ * ohne festzuschreiben. Wo er dem Stand widerspricht, gilt der Stand: Ein Release-Commit traegt nur
+ * Erzeugtes, das die Release-Befehle danach neu schreiben, und ist darum nie selbst ein Konflikt.
+ */
+function releaseAnwenden(pfad, art, commit) {
+  const res = git(pfad, ...OHNE_HOOKS, art, "--no-commit", "-X", "ours", commit);
+  if (res.status !== 0) {
+    const offen = gitOk(pfad, "diff", "--name-only", "--diff-filter=U", "-z").split("\0").filter(Boolean);
+    if (offen.length === 0) throw new Error(`git ${art} ${commit} (Exit ${res.status}): ${ersteZeile(res.stderr || res.stdout)}`);
+    for (const datei of offen) {
+      if (git(pfad, "cat-file", "-e", `HEAD:${datei}`).status === 0) gitOk(pfad, "--literal-pathspecs", "checkout", "-q", "HEAD", "--", datei);
+      else gitOk(pfad, "--literal-pathspecs", "rm", "-q", "-f", "--", datei);
+    }
+  }
+  git(pfad, art, "--quit");
+}
+
+/** Uebernimmt einen frueheren Release-Commit des Laufs in `pfad`; aendert er dort nichts mehr, entsteht keiner. */
+function releaseAufnehmen(pfad, commit) {
+  releaseAnwenden(pfad, "cherry-pick", commit);
+  if (git(pfad, "diff", "--cached", "--quiet").status !== 0) gitOk(pfad, ...OHNE_HOOKS, "commit", "-q", "-C", commit);
+}
+
+/**
+ * Setzt `commits` im Worktree `pfad` auf `basis` zusammen: die des Auftrags, dann die Korrekturen
+ * (`korrekturen`), vor jeder die Release-Commits, auf denen sie entstand und die noch fehlen.
+ * Rueckgabe `null`, sonst der Konflikt aus `zusammenfuehren` (`{ commit, dateien }` oder `{ fehler }`).
+ */
+function zusammensetzen(kp, pfad, { repoRoot, basis, commits, korrekturen, melden }) {
+  const aufgenommen = new Set();
+  let folge = [];
+  const uebernehmen = () => {
+    const { eigenerKonflikt } = kp.zusammenfuehren(pfad, { repoRoot, basis, fremde: [], eigene: folge, reparaturen: [], melden });
+    folge = [];
+    return eigenerKonflikt;
+  };
+  for (const commit of commits) {
+    const releases = korrekturen.includes(commit) ? releaseCommitsBis(kp, repoRoot, basis, commit).filter((c) => !aufgenommen.has(c)) : [];
+    if (releases.length > 0) {
+      const konflikt = uebernehmen();
+      if (konflikt) return konflikt;
+      for (const release of releases) {
+        releaseAufnehmen(pfad, release);
+        aufgenommen.add(release);
+      }
+    }
+    folge.push(commit);
+  }
+  return uebernehmen();
+}
+
+/**
+ * Der Commit, auf dem der Lauf weiterbaut: der Kopf seiner letzten Korrektur, solange `basis` die des
+ * gebauten Stands ist (`zustand.gebauterStand`), seit dessen Bau keine Karte herausgenommen wurde und
+ * der Kopf diesen Stand und jede Korrektur traegt. Sonst `null`: Der Stand wird neu zusammengesetzt.
+ */
+function weiterbauKopf(repoRoot, zustand, basis, korrekturen) {
+  const gebaut = zustand.gebauterStand;
+  const kopf = korrekturen.at(-1);
+  if (!gebaut || !kopf || gebaut.basis !== basis || gebaut.herausgenommen !== liste(zustand.herausgenommen).length) return null;
+  const traegt = (commit) => git(repoRoot, "merge-base", "--is-ancestor", commit, kopf).status === 0;
+  return traegt(gebaut.commit) && korrekturen.every((c) => liste(gebaut.korrekturen).includes(c) || traegt(c)) ? kopf : null;
+}
+
+/**
+ * Legt den Release-Commit obenauf (`releaseCommit` der Pruefung je Karte). Traegt der Stand schon
+ * Release-Commits des Laufs, stiege die Version sonst ein zweites Mal: Die Befehle laufen dann auf
+ * demselben Stand ohne sie, voruebergehend festgeschrieben, weil ein Versionsbefehl ab dem
+ * festgeschriebenen Stand zaehlen darf (im Kit tools/version.mjs). Das Ergebnis liegt als ein Commit auf
+ * dem unveraenderten Kopf. Rueckgabe wie `releaseCommit`: `{ release }` oder `{ fehler }`.
+ */
+function releaseObenauf(kp, pfad, { basis, befehle, melden }) {
+  const fruehere = liste(befehle).length > 0 ? releaseCommitsBis(kp, pfad, basis, "HEAD") : [];
+  if (fruehere.length === 0) return kp.releaseCommit(pfad, befehle, { melden });
+  const kopf = gitOk(pfad, "rev-parse", "HEAD");
+  for (const commit of fruehere.toReversed()) releaseAnwenden(pfad, "revert", commit);
+  // Geaendert statt angehaengt: Ein Befehl, der die Historie liest (Changelog), sieht keinen Commit mehr.
+  gitOk(pfad, ...OHNE_HOOKS, "commit", "-q", "--amend", "--no-edit", "--allow-empty");
+  const meldungen = [];
+  const { release, fehler } = kp.releaseCommit(pfad, befehle, { melden: (z) => meldungen.push(z) });
+  if (fehler) return { fehler };
+  gitOk(pfad, "reset", "-q", "--soft", kopf);
+  if (git(pfad, "diff", "--cached", "--quiet").status === 0) return { release: null };
+  gitOk(pfad, ...OHNE_HOOKS, "commit", "-q", "-m", `${kp.RELEASE_BETREFF}\n\n${kp.RELEASE_ZEILE}`);
+  const commit = gitOk(pfad, "rev-parse", "HEAD");
+  for (const zeile of meldungen) melden(release ? zeile.replaceAll(release.commit.slice(0, 12), commit.slice(0, 12)) : zeile);
+  return { release: { commit, version: release?.version ?? null } };
+}
+
+/**
+ * Haelt die Korrekturen eines Laufs fest, der ohne Veroeffentlichung endet: Sie haengen an keinem
+ * Zweig, und git raeumte sie sonst auf. Die lokale Referenz `refs/kit/publish-run/<Lauf-ID>` zeigt auf
+ * die letzte. Rueckgabe `{ korrekturRef: { ref, commit } }` fuer den Zustand, sonst `{}`.
+ */
+function korrekturenFesthalten(repoRoot, zustand, auftrag, melden) {
+  const commit = zustand.auftrag?.id === auftrag.id && !zustand.veroeffentlicht ? liste(zustand.reparaturCommits).at(-1) : null;
+  if (!commit) return {};
+  const ref = `${KORREKTUR_REF_PRAEFIX}${auftrag.id}`;
+  const res = git(repoRoot, "update-ref", ref, commit);
+  if (res.status !== 0) {
+    melden(t("korrekturenNichtFestgehalten", { ref, commit, fehler: ersteZeile(res.stderr) || `Exit ${res.status}` }));
+    return {};
+  }
+  melden(t("korrekturenFestgehalten", { ref, commit: commit.slice(0, 12) }));
+  return { korrekturRef: { ref, commit } };
+}
+
+/**
+ * Hat `origin/<mainBranch>` (`basis`) sich seit dem letzten gebauten Stand bewegt (Issue #3565)? Daran
+ * unterscheidet der Lauf den Konflikt mit neuen Aenderungen vom Scheitern an seinem eigenen Stand. Vor dem
+ * ersten eigenen Bau gilt der Stand des Auftrags; was der Lauf selbst veroeffentlicht hat, zaehlt nicht.
+ */
+function hauptzweigHatSichBewegt(repoRoot, zustand, basis) {
+  if (basis === zustand.veroeffentlicht) return false;
+  if (zustand.gebauterStand?.basis) return zustand.gebauterStand.basis !== basis;
+  return git(repoRoot, "merge-base", "--is-ancestor", basis, zustand.auftrag.basis).status !== 0;
+}
+
+/** Das Ergebnis zu einem Stand, der sich nicht zusammensetzen laesst: `{ konflikt, hauptzweigBewegt }` mit dem Grund als Text. */
+function standKonfliktVon(repoRoot, { zustand, basis, mainBranch, konflikt }) {
+  const hauptzweigBewegt = hauptzweigHatSichBewegt(repoRoot, zustand, basis);
+  const grund = konflikt.fehler ?? t("konfliktDateien", { commit: String(konflikt.commit).slice(0, 12), dateien: konflikt.dateien.join(", ") });
+  const text = hauptzweigBewegt ? t("standKonflikt", { haupt: mainBranch, grund }) : t("standKonfliktEigen", { haupt: mainBranch, basis: basis.slice(0, 12), grund });
+  return { konflikt: text, hauptzweigBewegt };
+}
+
+/**
+ * Baut den Stand des Laufs (E8) in einem Worktree nach dem Abruf: auf dem Kopf der letzten Korrektur,
+ * solange der Lauf darauf weiterbauen kann (`weiterbauKopf`), sonst auf `origin/<mainBranch>` mit den
+ * Commits aus dem Elternteil des Auftrags-Commits, die `origin/<mainBranch>` noch nicht traegt (schon
+ * veroeffentlichte fallen ueber die Patch-Gleichheit weg), und den Korrekturen des Laufs
+ * (`zusammensetzen`); zuletzt der Release-Commit. Rueckgabe `{ stand, gebauterStand, entfernen }`,
+ * `{ konflikt, hauptzweigBewegt }` (mit Commit und Dateien) oder `{ fehler }`. `gebauterStand` gehoert in den Zustand:
+ * der zuletzt neu zusammengesetzte Stand mit Basis, Korrekturen und Zahl der herausgenommenen Karten.
  */
 async function laufStandBauen({ repoRoot, config, zustand, rechner, melden }) {
   // Abgefangen wie in `standBauen`: In Community fehlt der Teil.
@@ -1290,32 +1449,30 @@ async function laufStandBauen({ repoRoot, config, zustand, rechner, melden }) {
     gitNetz(repoRoot, netz.env, "fetch", "-q", "origin", `+refs/heads/${auftrag.zweig}:${verfolgungsRef(auftrag.zweig)}`);
     if (!kp.commitDa(repoRoot, auftrag.basis)) return { fehler: t("auftragsstandFehlt", { commit: String(auftrag.basis).slice(0, 12) }) };
   }
-  const kopf = gitOk(repoRoot, "rev-parse", basisRef);
-  const reparaturen = liste(zustand.reparaturCommits).filter((c) => kp.commitDa(repoRoot, c));
+  const basis = gitOk(repoRoot, "rev-parse", basisRef);
+  const korrekturen = liste(zustand.reparaturCommits).filter((c) => kp.commitDa(repoRoot, c));
   // Was die Phase `herausnehmen` aus dem Stand genommen hat, bleibt draussen (Issue #2706, E7).
-  const eigene = await ohneHerausgenommene(repoRoot, [...kp.zuUebernehmen(repoRoot, basisRef, auftrag.basis), ...reparaturen], zustand);
-  const raus = liste(zustand.herausgenommen).map((h) => h.karte);
-  const quelle = [
-    `${basisRef}=${kopf}`, `auftrag=${auftrag.basis}`, ...(reparaturen.length > 0 ? [`reparatur=${reparaturen.join(",")}`] : []), ...(raus.length > 0 ? [`raus=${raus.join(",")}`] : []),
-  ].join(" ");
+  const commits = await ohneHerausgenommene(repoRoot, [...kp.zuUebernehmen(repoRoot, basisRef, auftrag.basis), ...korrekturen], zustand);
+  const weiter = weiterbauKopf(repoRoot, zustand, basis, korrekturen);
   worktreesAufraeumen(repoRoot, PRUEF_WORKTREE_PRAEFIX);
-  const pfad = worktreeAnlegen({ repoRoot, stempel: `${Date.now()}-${process.pid}`, praefix: PRUEF_WORKTREE_PRAEFIX, ref: basisRef, spiegeln: false });
+  const pfad = worktreeAnlegen({ repoRoot, stempel: `${Date.now()}-${process.pid}`, praefix: PRUEF_WORKTREE_PRAEFIX, ref: weiter ?? basis, spiegeln: false });
   const entfernen = () => worktreeEntfernen(pfad, repoRoot);
   try {
-    const { eigenerKonflikt } = kp.zusammenfuehren(pfad, { repoRoot, basis: kopf, fremde: [], eigene, reparaturen: [], melden });
-    if (eigenerKonflikt) {
+    const konflikt = weiter ? null : zusammensetzen(kp, pfad, { repoRoot, basis, commits, korrekturen, melden });
+    if (konflikt) {
       entfernen();
-      const grund = eigenerKonflikt.fehler ?? t("konfliktDateien", { commit: String(eigenerKonflikt.commit).slice(0, 12), dateien: eigenerKonflikt.dateien.join(", ") });
-      return { konflikt: t("standKonflikt", { haupt: mainBranch, grund }) };
+      return standKonfliktVon(repoRoot, { zustand, basis, mainBranch, konflikt });
     }
-    const { release, fehler } = kp.releaseCommit(pfad, config?.release?.commands, { melden });
+    const { release, fehler } = releaseObenauf(kp, pfad, { basis, befehle: config?.release?.commands, melden });
     if (fehler) {
       entfernen();
       return { fehler };
     }
     const commit = gitOk(pfad, "rev-parse", "HEAD");
-    melden(t("standGebaut", { commit: commit.slice(0, 12), haupt: mainBranch, basis: kopf.slice(0, 12), n: eigene.length }));
-    return { stand: { pfad, commit, basis: kopf, zweig: kp.eigenerPruefzweig(config, { rechner }), konflikt: [], release }, quelle, entfernen };
+    if (weiter) melden(t("standWeitergebaut", { commit: commit.slice(0, 12), korrektur: weiter.slice(0, 12) }));
+    else melden(t("standGebaut", { commit: commit.slice(0, 12), haupt: mainBranch, basis: basis.slice(0, 12), n: commits.length }));
+    const gebauterStand = weiter ? zustand.gebauterStand : { commit, basis, korrekturen, herausgenommen: liste(zustand.herausgenommen).length };
+    return { stand: { pfad, commit, basis, zweig: kp.eigenerPruefzweig(config, { rechner }), konflikt: [], release }, gebauterStand, entfernen };
   } catch (err) {
     entfernen();
     throw err;
@@ -1392,6 +1549,17 @@ function nachlaufStarten(repoRoot, args) {
   kind.unref();
 }
 
+/**
+ * Sammelt die Befunde zu unveraenderten Teilen des Kits aus jeder Pruefung des Laufs in `kitBefunde` des
+ * Zustands, jeden einmal, fuer die Abschlussmeldung; sie halten nichts an (Issue #3658, Plan #3649 E5).
+ */
+function kitBefundeMerken(repoRoot, pruefung) {
+  const neu = liste(pruefung?.sicherheit?.kitBefunde);
+  if (neu.length === 0) return;
+  const zustand = zustandLesen(repoRoot);
+  zustandSchreiben(repoRoot, { ...zustand, kitBefunde: [...new Set([...liste(zustand.kitBefunde), ...neu])] });
+}
+
 /** Die Umgebung der Schleife; fuer Tests ersetzbar. */
 function schleifenUmgebung(umgebung, { repoRoot, config, melden, kp }) {
   const u = {
@@ -1409,6 +1577,12 @@ function schleifenUmgebung(umgebung, { repoRoot, config, melden, kp }) {
   // Beim Pruefen entsteht keine Reparaturkarte: Reparieren ist die Phase `reparieren` des Laufs.
   // Ohne Urteil wiederholt hier der Lauf selbst (Fachplan #2855, Kriterium 8), nicht die Pruefung je Karte (Issue #3067, E9).
   u.pruefen ??= (stand, { again }) => kp.standPruefen({ repoRoot, config, stand, melden, again, wiederholen: false, umgebung: { reparatur: async () => [], ...u.pruefUmgebung } });
+  const { pruefen } = u;
+  u.pruefen = async (...args) => {
+    const pruefung = await pruefen(...args);
+    kitBefundeMerken(repoRoot, pruefung);
+    return pruefung;
+  };
   // Die Phase veroeffentlichen (Issue #2709): `worktree.mjs publish-run` im selben Prozess; `publishUmgebung` ersetzt dort die Folgeaufrufe.
   u.veroeffentlichen ??= async ({ id, teil }) => (await import("../worktree.mjs")).laufVeroeffentlichen({ repoRoot, config, id, teil, umgebung: u.publishUmgebung ?? {} });
   // Das Code-Review am Endstand (Issue #2845): `codeReviewPruefen` aus kit/night/codereview.mjs.
@@ -1472,13 +1646,13 @@ function laufWache({ repoRoot, config, auftrag, melden, u, kp }) {
     melden(t(args[0] === "--card-check" ? "nachlaufStartet" : "nachlaufUebertragungStartet"));
     u.nachlaufStarten(args);
   };
-  const ende = (ausgangRoh, detailRoh) => {
+  const ende = (ausgangRoh, detailRoh, felder = {}) => {
     // Nach dem Veroeffentlichen endet jeder andere Ausgang ohne Pull Request (Issue #2710): veroeffentlicht ist schon.
     const nachher = ausgangRoh !== "veroeffentlicht" && ausgangRoh !== OHNE_PR && Boolean(zustandLesen(repoRoot).veroeffentlicht);
     const ausgang = nachher ? OHNE_PR : ausgangRoh;
-    const detail = nachher ? `${benannt("ausgang", ausgangRoh)}: ${detailRoh ?? ""}`.trim() : detailRoh;
-    schreiben({ phase: "beendet", ausgang, ausgangDetail: detail ?? null, endeAm: iso() });
-    melden(endeZeile(ausgang, detail));
+    const detail = nachher ? `${benannt("ausgang", ausgangArt(ausgangRoh, felder))}: ${detailRoh ?? ""}`.trim() : detailRoh;
+    schreiben({ phase: "beendet", ausgang, ausgangDetail: detail ?? null, endeAm: iso(), ...felder });
+    melden(endeZeile(ausgangArt(ausgang, felder), detail));
     laufBeenden({ repoRoot, config, auftrag: { ...auftrag, kopf: lage.kopf }, melden, phase: "beendet" });
     freigeben(true);
     return { ergebnis: "beendet", ausgang, zustand: zustandLesen(repoRoot) };
@@ -1638,7 +1812,8 @@ export async function pruefSchleife({ repoRoot, config, melden = zeileAus, rechn
     grenzenMelden();
     schreiben({ phase: "pruefen", runde: (Number(zustandLesen(repoRoot).runde) || 0) + 1 });
     const gebaut = await laufStandBauen({ repoRoot, config, zustand: zustandLesen(repoRoot), rechner, melden });
-    if (gebaut.konflikt) return ende("konflikt", gebaut.konflikt);
+    if (gebaut.konflikt) return ende("konflikt", gebaut.konflikt, { hauptzweigBewegt: gebaut.hauptzweigBewegt });
+    if (gebaut.gebauterStand) schreiben({ gebauterStand: gebaut.gebauterStand });
     let ergebnis;
     try {
       ergebnis = gebaut.fehler
@@ -1683,12 +1858,22 @@ export async function pruefSchleife({ repoRoot, config, melden = zeileAus, rechn
 // Runde nacheinander im selben Worktree, je mit Einzelnachweis, und prueft danach einmal voll. Die
 // Steuerung liegt hier, ohne `NACHPRUEFUNGEN_MAX`: Zaehler und Versuche stehen nur im Zustand des
 // Laufs (`ursachen`), und die Statusdatei der Pruefung je Karte behaelt Reparaturen, Zeit und Kosten
-// des Tages. Je Ursache zaehlen Schluessel und Fingerabdruck (E6): Gleich nach einer Reparatur heisst
-// unbewegt, und genau ein weiterer Versuch laeuft mit dem Modell der Stufe `schwer`; ist auch er
-// unbewegt, ist die Ursache nicht reparierbar und geht an die Phase `herausnehmen`.
+// des Tages. Je Ursache zaehlen Schluessel und Fingerabdruck (E6): Gleich einem Fund, auf den in diesem
+// Lauf schon ein Versuch lief, heisst unbewegt (Issue #3534), und genau ein weiterer Versuch laeuft mit
+// dem Modell der Stufe `schwer`; ist auch er unbewegt, ist die Ursache nicht reparierbar und geht an die
+// Phase `herausnehmen`. Ebenso nach `REPARATUR_VERSUCHE_MAX` Versuchen im ganzen Lauf.
 
 /** Die Restzeit eines Reparaturlaufs in Minuten; jeder Versuch beginnt mit vollem Rahmen. */
 export const REPARATUR_FRIST_MIN = 60;
+
+/**
+ * Die Versuche je Ursache im ganzen Lauf (Issue #3534), auch ueber ein zwischenzeitliches Behoben und
+ * die Phase `auslieferung` hinweg; der letzte laeuft mit dem staerksten Modell.
+ */
+export const REPARATUR_VERSUCHE_MAX = 5;
+
+/** Die Abbruchbedingungen einer nicht reparierbaren Ursache: derselbe Fehler kehrt wieder, oder die Hoechstzahl ist erreicht. */
+const NICHT_REPARIERBAR = new Set(["unbewegt", "hoechstzahl"]);
 
 // Was ein Fund bei jedem Lauf anders traegt: Zeitstempel, Commits, Zeilennummern und Messwerte.
 const ZEITSTEMPEL = /\d{4}-\d\d-\d\d[T ][\d:.,]+[Z\d:+-]*/g;
@@ -1763,34 +1948,53 @@ function bewerten(eintraege, offene) {
       eintrag = { ursache: offen.ursache, versuche: 0, abbruch: null, nachVersuch: null, stark: false, staerkerFaellig: false };
       neu.push(eintrag);
     }
-    const meldung = eintragBewerten(eintrag, offen);
-    if (meldung) meldungen.push(meldung);
-    (eintrag.abbruch === "unbewegt" ? nichtReparierbar : zuReparieren).push({ offen, eintrag });
+    meldungen.push(...eintragBewerten(eintrag, offen));
+    (NICHT_REPARIERBAR.has(eintrag.abbruch) ? nichtReparierbar : zuReparieren).push({ offen, eintrag });
   }
   return { eintraege: neu, zuReparieren, nichtReparierbar, meldungen };
 }
 
 /**
- * Bewertet den Eintrag `eintrag` gegen den Fund `offen` (E6) und aendert ihn: Fingerabdruck, und
- * nach einem Versuch bewegt, unbewegt oder nicht reparierbar (`abbruch: "unbewegt"`). Rueckgabe die
- * Protokollzeile, ohne Versuch davor `null`.
+ * Die Fingerabdruecke, auf die in diesem Lauf schon ein Versuch an der Ursache lief (Issue #3534):
+ * `fruehere`, und aus einem Zustand vor dem Update `nachVersuch`.
+ */
+const fruehereVon = (eintrag) => [...new Set([...liste(eintrag.fruehere), ...(eintrag.nachVersuch ? [eintrag.nachVersuch] : [])])];
+
+/**
+ * Bewertet den Eintrag `eintrag` gegen den Fund `offen` (E6, Issue #3534) und aendert ihn:
+ * Fingerabdruck, und nach einem Versuch bewegt, unbewegt oder nicht reparierbar. Unbewegt ist ein
+ * Fund, auf den in diesem Lauf schon ein Versuch lief, nicht nur der letzte; nach dem Versuch mit
+ * dem staerksten Modell ist er nicht reparierbar (`abbruch: "unbewegt"`). Nach
+ * `REPARATUR_VERSUCHE_MAX` Versuchen ist die Ursache nicht reparierbar (`abbruch: "hoechstzahl"`),
+ * der letzte erlaubte laeuft mit dem staerksten Modell. Rueckgabe die Protokollzeilen.
  */
 function eintragBewerten(eintrag, offen) {
   const vorher = eintrag.nachVersuch ?? null;
-  eintrag.fingerabdruck = fingerabdruck(offen);
-  if (eintrag.abbruch === "unbewegt") return null;
+  const fruehere = fruehereVon(eintrag);
+  const fp = fingerabdruck(offen);
+  eintrag.fingerabdruck = fp;
+  if (NICHT_REPARIERBAR.has(eintrag.abbruch)) return [];
   eintrag.abbruch = null;
-  if (vorher === null) return null;
-  if (vorher !== eintrag.fingerabdruck) {
-    Object.assign(eintrag, { stark: false, staerkerFaellig: false });
-    return t("repBewegt", { ursache: offen.ursache, vorher, nachher: eintrag.fingerabdruck });
+  const versuche = Number(eintrag.versuche) || 0;
+  const wieder = fruehere.includes(fp);
+  if (wieder && eintrag.stark) {
+    Object.assign(eintrag, { abbruch: "unbewegt", staerkerFaellig: false });
+    return [t("repNichtReparierbar", { ursache: offen.ursache, versuche: versucheText(versuche) })];
   }
-  if (!eintrag.stark) {
+  if (versuche >= REPARATUR_VERSUCHE_MAX) {
+    Object.assign(eintrag, { abbruch: "hoechstzahl", staerkerFaellig: false });
+    return [t("repHoechstzahl", { ursache: offen.ursache, n: versuche })];
+  }
+  if (wieder) {
     eintrag.staerkerFaellig = true;
-    return t("repUnbewegt", { ursache: offen.ursache, fingerabdruck: eintrag.fingerabdruck });
+    return [t(vorher === fp ? "repUnbewegt" : "repWiederkehr", { ursache: offen.ursache, fingerabdruck: fp })];
   }
-  Object.assign(eintrag, { abbruch: "unbewegt", staerkerFaellig: false });
-  return t("repNichtReparierbar", { ursache: offen.ursache, versuche: versucheText(eintrag.versuche) });
+  const letzter = versuche === REPARATUR_VERSUCHE_MAX - 1;
+  Object.assign(eintrag, { stark: false, staerkerFaellig: letzter });
+  return [
+    ...(vorher === null ? [] : [t("repBewegt", { ursache: offen.ursache, vorher, nachher: fp })]),
+    ...(letzter ? [t("repLetzterVersuch", { ursache: offen.ursache, versuch: versuche + 1, max: REPARATUR_VERSUCHE_MAX })] : []),
+  ];
 }
 
 /** Eine offene Ursache als Ursache der Pruefung je Karte: `{ cmd, text, codeReview?, codeanalyse? }`. */
@@ -1888,6 +2092,7 @@ function versucheEintragen({ zustand, plan, runde, melden }) {
     if (!p || !e) continue;
     Object.assign(e, {
       versuche: v.versuch, stark: Boolean(e.staerkerFaellig), staerkerFaellig: false, nachVersuch: e.fingerabdruck,
+      fruehere: [...new Set([...fruehereVon(e), ...(e.fingerabdruck ? [e.fingerabdruck] : [])])],
       modell: p.modell, ausgang: v.ausgang, reparaturkarte: p.karte, anlass: e.anlass ?? p.anlass ?? null,
     });
     const ausgang = t(`repAusgang_${v.ausgang}`, { commit: String(v.commit ?? "").slice(0, 12) });
@@ -1901,14 +2106,15 @@ function versucheEintragen({ zustand, plan, runde, melden }) {
 /** Der Eintrag einer nicht reparierbaren Ursache fuer die Phase `herausnehmen`. */
 const herauszunehmen = ({ offen, eintrag }) => ({
   ursache: eintrag.ursache, karte: offen.karte ?? eintrag.anlass ?? null, text: offen.text ?? null, reparaturkarte: eintrag.reparaturkarte ?? null,
-  versuche: eintrag.versuche, fingerabdruck: eintrag.fingerabdruck, abbruch: "unbewegt", ...(offen.codeanalyse ? { codeanalyse: offen.codeanalyse } : {}),
+  versuche: eintrag.versuche, fingerabdruck: eintrag.fingerabdruck, abbruch: eintrag.abbruch, ...(offen.codeanalyse ? { codeanalyse: offen.codeanalyse } : {}),
 });
 
 /**
  * Die Phase `reparieren` (Issue #2705, Plan #2642, A2, E6, E11): Runde um Runde die offenen Ursachen
  * aus dem Zustand bewerten, ihre Reparaturkarten anlegen und mit `einVersuch` reparieren, bis die
  * volle Pruefung gruen ist, eine Ursache nicht reparierbar ist oder die Pruefung etwas anderes als
- * einen echten Fehler zeigt. Eine bewegte Ursache wird ohne feste Hoechstzahl weiter repariert.
+ * einen echten Fehler zeigt. Eine bewegte Ursache wird weiter repariert, hoechstens bis
+ * `REPARATUR_VERSUCHE_MAX` Versuche je Ursache im ganzen Lauf (Issue #3534).
  * Rueckgabe `{ ergebnis }` mit `gruen` (Phase `gruen`), `herausnehmen` (Phase `herausnehmen`,
  * `nichtReparierbar` im Zustand), `pruefen` (Phase `pruefen`: die Pruefschleife prueft den Stand mit
  * den Reparaturen neu), `beendet` (samt `ausgang`) oder `kein-auftrag`. Ausser nach `beendet` haelt
@@ -1958,7 +2164,7 @@ async function reparaturRunde({ kp, u, repoRoot, config, rechner, melden, wache,
   const b = bewerten(zustand.ursachen, offene);
   for (const zeile of b.meldungen) melden(zeile);
   zustandSchreiben(repoRoot, { ...zustand, ursachen: b.eintraege });
-  if (b.nichtReparierbar.length > 0 && nachher) return ende(OHNE_PR, t("grundAuslieferungUnbewegt", { funde: fundeText(b.nichtReparierbar.map(({ offen }) => offen)) }));
+  if (b.nichtReparierbar.length > 0 && nachher) return ende(OHNE_PR, auslieferungNichtReparierbar(b.nichtReparierbar));
   if (b.nichtReparierbar.length > 0) return zumHerausnehmen(repoRoot, b.nichtReparierbar, melden);
   const karten = await reparaturkartenFuer({ kp, u, config, repoRoot, zustand, zuReparieren: b.zuReparieren, melden });
   if (karten.length === 0) return ende("umgebung", t("grundOhneReparaturkarte"));
@@ -1971,6 +2177,19 @@ async function reparaturRunde({ kp, u, repoRoot, config, rechner, melden, wache,
   const commits = rundeFesthalten({ repoRoot, plan, runde, kosten, melden });
   if (abbruchDa()) return ende("abbruch", t("grundAbbruch", { zeit: lage.abbruch }));
   return rundeAuswerten({ repoRoot, runde, commits, melden, ende, zurPruefung });
+}
+
+/**
+ * Der Grund, mit dem der Lauf nach dem Veroeffentlichen ohne Pull Request endet: je Abbruchbedingung
+ * (derselbe Fehler kehrt wieder, nach `REPARATUR_VERSUCHE_MAX` Versuchen nicht behoben) die Funde.
+ */
+function auslieferungNichtReparierbar(nichtReparierbar) {
+  const schluessel = { unbewegt: "grundAuslieferungUnbewegt", hoechstzahl: "grundAuslieferungHoechstzahl" };
+  return Object.entries(schluessel)
+    .map(([abbruch, text]) => ({ text, offene: nichtReparierbar.filter(({ eintrag }) => eintrag.abbruch === abbruch).map(({ offen }) => offen) }))
+    .filter(({ offene }) => offene.length > 0)
+    .map(({ text, offene }) => t(text, { funde: fundeText(offene), max: REPARATUR_VERSUCHE_MAX }))
+    .join(" ");
 }
 
 /** Uebergibt die nicht reparierbaren Ursachen an die Phase `herausnehmen`. */
@@ -2025,6 +2244,7 @@ function rundeAuswerten({ repoRoot, runde, commits, melden, ende, zurPruefung })
     melden(t("repUnveraendert"));
     return null;
   }
+  kitBefundeMerken(repoRoot, runde.nach);
   const art = artVon(runde.nach);
   melden(t("repNachpruefung", { art: benannt("art", art) }));
   const zustand = zustandLesen(repoRoot);
@@ -2074,7 +2294,8 @@ function kartenAusText(text) {
 }
 
 /**
- * Die Karten der Befunde KRITISCH der Sicherheitspruefung (`KRITISCH: <Klasse> in <Datei>`): je
+ * Die Karten der Befunde KRITISCH der Sicherheitspruefung zum Projekt (`KRITISCH: <Klasse> in <Datei>`;
+ * die zum unveraenderten Kit stehen nie darunter, Issue #3658): je
  * Datei die Karten der Commits des geprueften Stands, die sie aendern. Bleibt eine Datei ohne
  * Karte, ist die Ursache ungeklaert (`null`).
  */
@@ -2113,17 +2334,17 @@ function verursacherVon(repoRoot, zustand, e) {
 /** Der Grund fuer `Herausgenommen:` an einer Verursacher-Karte. */
 function verursacherGrund(e) {
   if (e.abbruch === "kritisch") return t("rausKritisch", { pruefung: t("pruefungSicherheit"), ursache: e.text ?? e.ursache });
-  return t("rausUnbewegt", { ursache: e.ursache, versuche: versucheText(e.versuche) });
+  return t(e.abbruch === "hoechstzahl" ? "rausHoechstzahl" : "rausUnbewegt", { ursache: e.ursache, versuche: versucheText(e.versuche), n: Number(e.versuche) || 0 });
 }
 
 /**
- * Probiert in `pfad`, ob `commits` auf `basis` passen: `null`, sonst die Rueckgabe des Konflikts aus
- * `zusammenfuehren` (`{ commit, dateien }` oder `{ fehler }`). Der Worktree steht danach wieder auf `basis`.
+ * Probiert in `pfad`, ob `commits` auf `basis` passen, zusammengesetzt wie der Stand des Laufs:
+ * Rueckgabe wie `zusammensetzen`. Der Worktree steht danach wieder auf `basis`.
  */
-function probe(kp, pfad, { repoRoot, basis, commits, melden }) {
-  const { eigenerKonflikt } = kp.zusammenfuehren(pfad, { repoRoot, basis, fremde: [], eigene: commits, reparaturen: [], melden });
+function probe(kp, pfad, { repoRoot, basis, commits, korrekturen, melden }) {
+  const konflikt = zusammensetzen(kp, pfad, { repoRoot, basis, commits, korrekturen, melden });
   gitOk(pfad, "reset", "-q", "--hard", basis);
-  return eigenerKonflikt;
+  return konflikt;
 }
 
 /** Body und Labels der Karten `ids` vom Board, je Karte ein Abruf; ein Fehler des Boards wirft. */
@@ -2177,7 +2398,7 @@ function huelle(integ, raus, karten, hinzu) {
  * Bestimmt, was herausgeht (E7): ausgehend von `raus` (Karte -> Grund) die Huelle ueber
  * Abhaengigkeiten und Reparaturkarten, dann die Probe ohne ihre Commits; scheitert ein Cherry-Pick,
  * gilt dessen Karte als aufbauend, und es geht von vorn. Rueckgabe `{ raus, weg, kartenJe }` oder
- * `{ konflikt }`, wenn ein Commit ohne Karte nicht passt.
+ * `{ konflikt, hauptzweigBewegt }`, wenn ein Commit ohne Karte nicht passt.
  */
 async function rausBestimmen({ kp, integ, repoRoot, config, zustand, raus, tracker, melden }) {
   const mainBranch = config?.mainBranch ?? "main";
@@ -2200,13 +2421,10 @@ async function rausBestimmen({ kp, integ, repoRoot, config, zustand, raus, track
     for (;;) {
       huelle(integ, raus, karten, hinzu);
       const weg = kandidaten.filter((c) => (kartenJe.get(c) ?? []).some((k) => raus.has(k)));
-      const konflikt = probe(kp, pfad, { repoRoot, basis, commits: kandidaten.filter((c) => !weg.includes(c)), melden });
+      const konflikt = probe(kp, pfad, { repoRoot, basis, commits: kandidaten.filter((c) => !weg.includes(c)), korrekturen: reparaturen, melden });
       if (!konflikt) return { raus, weg, kartenJe };
       const betroffen = konflikt.commit ? (kartenJe.get(konflikt.commit) ?? []) : [];
-      if (betroffen.length === 0) {
-        const grund = konflikt.fehler ?? t("konfliktDateien", { commit: String(konflikt.commit).slice(0, 12), dateien: konflikt.dateien.join(", ") });
-        return { konflikt: t("standKonflikt", { haupt: mainBranch, grund }) };
-      }
+      if (betroffen.length === 0) return standKonfliktVon(repoRoot, { zustand, basis, mainBranch, konflikt });
       const grund = t("rausKonflikt", { karten: kartenListe(verursacher), commit: String(konflikt.commit).slice(0, 12), dateien: konflikt.dateien.join(", ") });
       for (const k of betroffen) hinzu(k, grund);
     }
@@ -2375,7 +2593,7 @@ export async function herausnehmen({ repoRoot, config, melden = zeileAus, umgebu
   const integ = await import("./integration.mjs");
   const tracker = await u.tracker(config);
   const bestimmt = await rausBestimmen({ kp, integ, repoRoot, config, zustand, raus, tracker, melden });
-  if (bestimmt.konflikt) return ende("konflikt", bestimmt.konflikt);
+  if (bestimmt.konflikt) return ende("konflikt", bestimmt.konflikt, { hauptzweigBewegt: bestimmt.hauptzweigBewegt });
 
   const kennungen = integ.patchKennungen(repoRoot, bestimmt.weg);
   const neu = sortiert([...bestimmt.raus.keys()]).map((karte) => ({
@@ -3084,6 +3302,24 @@ function auslieferungStoerung({ sitzung, ergebnis, u, wache }) {
 
 // --- Der Einstieg ---
 
+/**
+ * Die Vorpruefung der Aufgabentafel (Issue #3453, Plan #3442 E11), lokal und ohne Netz: Ist sie auf
+ * diesem Rechner nicht bestaetigt, traegt `.claude/publish-run.json` `tafel: { grund, zeile }`, die
+ * Meldung geht hinaus, und der Lauf endet vor jedem Zugriff auf die Tafel; der Auftrag bleibt, wie er
+ * ist. Ist sie bestaetigt, faellt ein frueherer Eintrag weg. Rueckgabe `true`, wenn der Lauf endet.
+ */
+function tafelVorab(repoRoot, config, melden, env) {
+  const sperre = tafelVorpruefung({ cfg: config, env });
+  const { tafel: frueher, ...zustand } = zustandLesen(repoRoot);
+  if (!sperre) {
+    if (frueher !== undefined) zustandSchreiben(repoRoot, zustand);
+    return false;
+  }
+  zustandSchreiben(repoRoot, { ...zustand, tafel: { grund: sperre.grund, zeile: sperre.zeile } });
+  melden(t("tafelGesperrt", { kennung: sperre.grund, zeile: sperre.zeile }));
+  return true;
+}
+
 /** Meldet das Ergebnis von `auftragAnlegen`. */
 function anlegenMelden(r, melden) {
   if (r.ergebnis === "angelegt") {
@@ -3180,17 +3416,19 @@ const SCHLEIFEN_PHASEN = Object.freeze(["pruefen", "reparieren", "herausnehmen",
 export async function veroeffentlichungslauf(args, {
   repoRoot, config, melden = zeileAus, jetzt = () => new Date(), rechner = RECHNER, schleife = pruefSchleife, reparierenPhase = reparieren,
   herausnehmenPhase = herausnehmen, veroeffentlichenPhase = veroeffentlichen, auslieferungPhase = ausliefern, wachhalten = wachhaltenStarten, umgebung = {},
-  zeitplan = null, tafel = null,
+  zeitplan = null, tafel = null, env = process.env,
 }) {
   try {
     // Abbruch, Uebernehmen, Abbruchpruefung und Ende lesen und uebertragen synchron (Issue #2910).
     await netzBereit();
     if (args.abbrechen) return abbruchSetzen({ repoRoot, config, jetzt, melden }).ergebnis === "fehler" ? 1 : 0;
+    // Vor dem Eintrag des Auftrags, beim Anlegen wie beim Uebernehmen (Issue #3453, Plan #3442 E11).
+    if (tafelVorab(repoRoot, config, melden, env)) return 1;
     if (args.fortsetzen) {
       const phasen = { schleife, reparieren: reparierenPhase, herausnehmen: herausnehmenPhase, gruen: veroeffentlichenPhase, auslieferung: auslieferungPhase };
       return await fortsetzen({ repoRoot, config, melden, jetzt, rechner, umgebung, phasen, wachhalten, zeitplan, tafel });
     }
-    const r = await auftragAnlegen({ repoRoot, config, mergeProduction: Boolean(args.mergeProduction), rechner, jetzt, melden });
+    const r = await auftragAnlegen({ repoRoot, config, mergeProduction: Boolean(args.mergeProduction), rechner, jetzt, melden, umgebung: env });
     anlegenMelden(r, melden);
     return r.ergebnis === "angelegt" ? 0 : 1;
   } catch (err) {
@@ -3204,7 +3442,7 @@ export async function veroeffentlichungslauf(args, {
 // Der Zustand traegt dafuer neben den Feldern aus `leererZustand`: `ausgang` (`veroeffentlicht`,
 // `endzeit`, `kostendeckel`, `abbruch`, `umgebung`, `konflikt`, `ohneKarte`, `voraussetzung`, `urteil`,
 // `codeReview` (rot oder dauerhaft ausgefallen am Endstand, Issue #2845), nach dem Veroeffentlichen ohne Pull Request `ohnePullRequest`) samt
-// `ausgangDetail`, `veroeffentlicht` (der Commit), `enthalten` und `spaeterFertig` (Karten),
+// `ausgangDetail`, bei `konflikt` dazu `hauptzweigBewegt` (Issue #3565), `veroeffentlicht` (der Commit), `enthalten` und `spaeterFertig` (Karten),
 // `reparaturen` (Karten), `uebernommenAm` und `endeAm`, `neustarts` (Zeiten), `pullRequest` (Adresse),
 // je Eintrag von `herausgenommen` `{ karte, grund, patches }`, je Ursache `{ ursache, versuche,
 // abbruch }` und je Wiederholung `{ art, pruefung, wartezeitS }`. Die Schleife und das Veroeffentlichen
@@ -3227,6 +3465,44 @@ export function ausgangVon(zustand) {
   if (zustand?.phase === "abgebrochen") return "abbruch";
   if (zustand?.phase === "nicht-begonnen") return "voraussetzung";
   return zustand?.veroeffentlicht ? "veroeffentlicht" : null;
+}
+
+/**
+ * Der Ausgang, nach dem sich Satz, Schritt und Name richten (Issue #3565): `konflikt` nur, wenn der
+ * Hauptzweig sich bewegt hat (`hauptzweigBewegt`), sonst `konfliktEigen` — der Lauf scheiterte an
+ * seinem eigenen Stand, und von verschiedenen Rechnern ist keine Rede.
+ */
+const ausgangArt = (ausgang, { hauptzweigBewegt } = {}) => (ausgang === "konflikt" && hauptzweigBewegt !== true ? "konfliktEigen" : ausgang);
+
+/** Die behobenen Fundkarten des Laufs als `[{ karte, commit }]`, je Karte einmal, nach Nummer (Issue #3565). */
+function behobeneFunde(zustand) {
+  const commits = new Map(liste(zustand.funde?.karten).filter((k) => k?.stand === "behoben" && k.karte != null).map((k) => [karteNr(k.karte), k.commit ?? null]));
+  return sortiert([...commits.keys()]).map((karte) => ({ karte, commit: commits.get(karte) }));
+}
+
+/**
+ * Der Hinweis der Pruefanzeige, wenn der letzte Lauf dieses Rechners ohne Veroeffentlichung endete
+ * (Issue #3565): `{ ausgang, fehlend }` mit dem Ausgang aus `ausgangArt` und den behobenen Maengeln
+ * `[{ karte, commit }]`, die der gepruefte Stand `commit` nicht enthaelt. Enthalten ist eine Korrektur
+ * als Vorfahr oder, neu aufgesetzt, ueber ihre Karte im Betreff eines Commits nach dem Stand des Auftrags.
+ * `null` ohne lesbaren Zustand, nach einer Veroeffentlichung, waehrend eines Laufs und sobald der Stand
+ * jede Korrektur enthaelt. Hatte der Lauf keine, gilt der Hinweis bis zur naechsten Pruefung nach
+ * seinem Ende (`zeitpunkt`).
+ */
+export function laufOhneVeroeffentlichung(repoRoot, { commit, zeitpunkt = null }) {
+  const zustand = zustandLesen(repoRoot);
+  const ausgang = ausgangVon(zustand);
+  if (!zustand.auftrag?.id || !AUSGAENGE_OHNE.includes(ausgang)) return null;
+  const behoben = behobeneFunde(zustand);
+  const art = ausgangArt(ausgang, zustand);
+  if (behoben.length === 0) {
+    const neuerGeprueft = Date.parse(zeitpunkt) > Date.parse(zustand.endeAm ?? zustand.auftrag.zeit);
+    return neuerGeprueft ? null : { ausgang: art, fehlend: [] };
+  }
+  const karten = new Set(kartenImBereich(repoRoot, zustand.auftrag.basis, commit));
+  const enthalten = (k) => karten.has(k.karte) || (Boolean(k.commit) && git(repoRoot, "merge-base", "--is-ancestor", k.commit, commit).status === 0);
+  const fehlend = behoben.filter((k) => !enthalten(k));
+  return fehlend.length > 0 ? { ausgang: art, fehlend } : null;
 }
 
 /** Die Dauer zwischen zwei Zeiten als `2 h 25 min` oder `45 min`; ohne beide `null`. */
@@ -3269,11 +3545,19 @@ function poTeilMeldung(karte, zustand, ausgang, eigene) {
       handlungen.push(t("poProduktionBestaetigen"));
     }
   } else {
-    was.push(t(`poNicht_${ausgang}`));
-    handlungen.push(t(`poSchritt_${ausgang}`));
-    fundeImPoTeil(zustand, was, handlungen);
+    nichtVeroeffentlichtImPoTeil(zustand, ausgangArt(ausgang, zustand), was, handlungen);
   }
   return { was: was.join(" "), handlungen };
+}
+
+/** Ein Lauf ohne Veroeffentlichung im Teil fuer den PO: Grund, Schritt, Funde und was darum noch nicht hinausging (Issue #3565). */
+function nichtVeroeffentlichtImPoTeil(zustand, art, was, handlungen) {
+  was.push(t(`poNicht_${art}`));
+  handlungen.push(t(`poSchritt_${art}`));
+  fundeImPoTeil(zustand, was, handlungen);
+  const { length: n } = behobeneFunde(zustand);
+  if (n > 0) was.push(n === 1 ? t("poKorrekturNicht") : t("poKorrekturenNicht", { n }));
+  if (art === "konfliktEigen" && zustand.korrekturRef) was.push(t("poKorrekturenErhalten"));
 }
 
 /**
@@ -3417,18 +3701,27 @@ function fundeZeilen(zustand) {
   return z;
 }
 
-/** Die Zeile `Ergebnis:` der Einzelheiten. */
+/** Die Zeile `Ergebnis:` der Einzelheiten; `ausgang` wie aus `ausgangArt`. */
 function ergebnisZeile(ausgang) {
   if (ausgang === "veroeffentlicht") return t("kErgebnisVeroeffentlicht");
   if (ausgang === OHNE_PR) return t("kErgebnisOhnePullRequest");
   return t("kErgebnisNicht", { ausgang: benannt("ausgang", ausgang) });
 }
 
+/** Je behobener Fundkarte eines Laufs ohne Veroeffentlichung ihr Commit (Issue #3565). */
+const unveroeffentlichtZeilen = (zustand, veroeffentlicht) => (veroeffentlicht ? [] : behobeneFunde(zustand)).map(({ karte, commit }) => t("kFundNichtVeroeffentlicht", { karte, commit: commit ?? "?" }));
+
+/** Die Befunde der Sicherheitspruefung zu unveraenderten Teilen des Kits in einer Zeile, ohne sie keine (Issue #3658). */
+function kitBefundeZeilen(zustand) {
+  const befunde = liste(zustand.kitBefunde);
+  return befunde.length > 0 ? [t("kSicherheitKit", { befunde: befunde.join("; ") })] : [];
+}
+
 /** Die Einzelheiten fuer den Support an `karte`. */
 function meldungEinzelheiten(karte, zustand, ausgang, { haupt }) {
   const auftrag = zustand.auftrag ?? {};
   const veroeffentlicht = ausgang === "veroeffentlicht" || ausgang === OHNE_PR;
-  const z = [ergebnisZeile(ausgang)];
+  const z = [ergebnisZeile(ausgangArt(ausgang, zustand))];
   const grund = zustand.ausgangDetail ?? (veroeffentlicht ? null : zustand.grund);
   if (grund) z.push(t("kGrund", { grund }));
   if (veroeffentlicht && zustand.veroeffentlicht) z.push(t("kStand", { commit: zustand.veroeffentlicht }));
@@ -3443,7 +3736,8 @@ function meldungEinzelheiten(karte, zustand, ausgang, { haupt }) {
   z.push(t("kRunden", { runden: Number(zustand.runde) || 0 }), t("kReparaturen", { karten: kartenListe(sortiert(liste(zustand.reparaturen))) }));
   const dauer = dauerText(zustand.uebernommenAm, zustand.endeAm);
   if (dauer) z.push(t("kDauer", { dauer }));
-  z.push(t("kKosten", { usd: (Number(zustand.kosten?.usd) || 0).toFixed(2) }), ...codeReviewZeilen(zustand), ...fundeZeilen(zustand), ...verlaufZeilen(zustand));
+  z.push(t("kKosten", { usd: (Number(zustand.kosten?.usd) || 0).toFixed(2) }), ...kitBefundeZeilen(zustand), ...codeReviewZeilen(zustand), ...fundeZeilen(zustand), ...verlaufZeilen(zustand), ...unveroeffentlichtZeilen(zustand, veroeffentlicht));
+  if (zustand.korrekturRef) z.push(t("kKorrekturen", zustand.korrekturRef));
   if (zustand.wachhalten === "ohne") z.push(t("kWachOhne"));
   if (zustand.zeitplan === "fehlt") z.push(t("kZeitplanFehlt", { fehler: zustand.zeitplanFehler ?? "?" }));
   if (zustand.pullRequest) z.push(t("kPullRequest", { adresse: zustand.pullRequest }));
@@ -3484,15 +3778,16 @@ const vergleichbar = (body) => String(body ?? "").replaceAll("\r\n", "\n").trim(
 
 /**
  * Schreibt `body` an `karte` wie `issue run-state` seinen Laufstand: gleicher Inhalt bleibt, ein
- * Kommentar derselben Lauf-ID wird ersetzt, sonst angelegt — nie ein zweiter. Rueckgabe
- * `unveraendert`, `ersetzt` oder `angelegt`.
+ * Kommentar derselben Lauf-ID wird ersetzt, sonst angelegt — nie ein zweiter. Weist das Board
+ * das Ersetzen eines fremden Kommentars mit 403 ab, loest ein neuer ihn ab (Issue #3436).
+ * Rueckgabe `unveraendert`, `ersetzt` oder `angelegt`.
  */
-async function laufKommentarSchreiben(tracker, karte, id, body) {
+export async function laufKommentarSchreiben(tracker, karte, id, body) {
   const vorhanden = (await tracker.kommentareStreng(karte)).filter((c) => istLaufKommentar(c.body, id));
-  if (vorhanden.some((c) => vergleichbar(c.body) === vergleichbar(body))) return { ergebnis: "unveraendert" };
+  // Massgeblich ist allein der juengste: Nach einem 403 steht der alte daneben (Issue #3472).
+  if (vorhanden.length > 0 && vergleichbar(vorhanden.at(-1).body) === vergleichbar(body)) return { ergebnis: "unveraendert" };
   if (vorhanden.length > 0 && vorhanden.at(-1).id != null) {
-    await tracker.ersetzeKommentar(karte, vorhanden.at(-1).id, body);
-    return { ergebnis: "ersetzt" };
+    return kommentarErsetzenOderAnlegen(tracker, karte, vorhanden.at(-1).id, body);
   }
   const kennung = await tracker.commentIssue(karte, body);
   return { ergebnis: "angelegt", kennung: kennung ?? null };

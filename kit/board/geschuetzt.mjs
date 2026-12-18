@@ -711,6 +711,19 @@ export function pruefeIssue(abschnitte, config, title, wurzel, { umfang = false 
 }
 
 
+/**
+ * Die Karte eines Stapels aus `/intake` (Stufe `stapel`, Issue #3629, Plan #3395 E17): Ihren Text
+ * schreibt allein der Befehl, verlangt sind darum nur die Zeilen `Fundliste:` (S1) und
+ * `Autor-Modell:` (S2) mit Wert, gleich in welchem Abschnitt. Die Gates der Stufe `issue` gelten
+ * nicht: Die Karte ist kein Arbeitspaket.
+ */
+export function pruefeStapel(alleZeilen) {
+  const verstoesse = [];
+  if (!hatKennzeichnung(alleZeilen, "fundliste")) verstoesse.push({ gate: "S1", meldung: t("s1Fundliste") });
+  if (!hatKennzeichnung(alleZeilen, "autorModell")) verstoesse.push({ gate: "S2", meldung: t("s2AutorModell") });
+  return verstoesse;
+}
+
 /** Ein Text woertlich als Teil eines regulaeren Ausdrucks. */
 export function escapeRegex(text) {
   return String(text).replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);

@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: MIT
 /**
  * board/sicherheit.mjs — Auswertung der Sicherheitspruefung vor dem Push (Issue #1992, Plan
- * #1988 E6, E7): `issue-review security-result --file <antwort> --base <anker> [--cards]`.
+ * #1988 E6, E7): `issue-review security-result --file <antwort> --base <anker> [--commit <sha>] [--cards]`.
  *
  * Ob ein Push anhaelt, haengt nicht vom Lesen eines Modells ab (E6): Das Kit liest die
  * Fundbloecke der Antwort selbst, in der Form der Rolle `sicherheit` (kit/rollen/sicherheit.md,
  * Issue #1990). Ein Fund KRITISCH oder WICHTIG ohne Angreifer, Grenze oder Folge wird hier
  * HINWEIS mit der Gegenprobe „nicht geprueft" — Kriterium 2 von #1978 haengt so nicht davon
  * ab, dass der Pruefer seine eigene Regel einhaelt.
+ *
+ * Ein Befund KRITISCH oder WICHTIG an einem unveraenderten Teil des Kits haelt nichts an (Issue #3658,
+ * Plan #3649 E5): `herkunft` aus lieferstand.mjs ordnet jede Fundstelle am geprueften Commit dem Kit oder
+ * dem Projekt zu, und nur Befunde zum Projekt bestimmen Urteil und `[Task]`-Karten. Die zum Kit stehen in `kitBefunde`
+ * und werden mit `--cards` je eine `[Human]`-Karte `Sicherheit im Kit: …` mit einem Text an den Anbieter,
+ * einmal je Befund (Issue #3659, E6, E7): Eine Karte gleichen Titels in irgendeiner Spalte oder im Archiv
+ * haelt ihn zurueck, und `kitZeilen` nennt sie.
+ *
+ * Das Kommando haelt das Urteil mit dem geprueften Baum in `.claude/sicherheit-nachweis.json` fest
+ * (Issue #3661, Plan #3649, E10): `push --to main` verlangt es fuer den Baum des Commits.
  *
  * Daneben `issue-review review-result --file <antwort>` (Issue #2055, Plan #2038 E3): das
  * nachgeholte Review nach einem Hotfix, die Antwort der Rolle `code-review`. Die Zerlegung der
@@ -30,7 +40,7 @@
  * Fund eine eigene Karte; traegt sie den Titel einer anderen, steht die Fundstelle dahinter.
  *
  * Das Board erreicht dieses Modul allein ueber die Kommandozeile von board.mjs
- * (`issue list | check-form | create | comment`) — dieselben Gates wie fuer jede Karte, und
+ * (`issue list | search | check-form | create | comment`) — dieselben Gates wie fuer jede Karte, und
  * ein Test setzt die Board-Attrappe ein. Community: `push main` ruft es (E9).
  *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
@@ -39,7 +49,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,12 +57,17 @@ import { fileURLToPath } from "node:url";
 import { BoardError } from "./grundlagen.mjs";
 import { BEFEHL_PRUEFER, meldungBauen, prueferFuerBoard } from "./meldung.mjs";
 import { MARKER, erkenneLabel, erkenneMarker, labelName, markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
-import { kartenGruppen as kartenGruppenAusGit } from "../checks.mjs";
+import { arbeitsbaumHash, kartenGruppen as kartenGruppenAusGit } from "../checks.mjs";
 import { auftragstreueAuswerten } from "./auftragstreue.mjs";
 import { bodyHash, nachweisWurzel, planHerkunft, pruefrundenNachweise } from "./dokumente.mjs";
+import { schwaerzen } from "./geheimnisse.mjs";
+import { KOPIE_PFADE, trifftGeschuetzt } from "./geschuetzt.mjs";
+import { herkunft, inhaltHash, kitStelle, lieferstandLesen } from "./lieferstand.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-sicherheit.mjs.
 import { TEXTE } from "../texte/board-sicherheit.mjs";
+// Die Gruende ohne feststellbaren Lieferstand teilt `security-result` mit `code kit-parts`.
+import { TEXTE as BOARD_TEXTE } from "../texte/board.mjs";
 
 export { TEXTE };
 
@@ -62,6 +77,17 @@ const BOARD = join(dirname(fileURLToPath(import.meta.url)), "..", "board.mjs");
 
 /** Der Name der Rolle `auftragstreue`, zugleich ihr Teil in einer Antwort. */
 const AUFTRAGSTREUE = "auftragstreue";
+
+/**
+ * Die Obergrenze eines Auftrags der Sicherheitspruefung in Zeichen, knapp unter der des Pruefers
+ * (1.048.576), gemessen am fertigen Auftrag (Feld `zeichen`). Darueber prueft die Kartenpruefung den
+ * Stand in Stuecken (Issue #2167), und `review-brief --grenze-pruefen` endet mit `ZU_VIEL_MATERIAL`
+ * (Issue #3656, Plan #3649 E8).
+ */
+export const SICHERHEIT_MAX_ZEICHEN = 1_000_000;
+
+/** Die Ursache eines Ausfalls, wenn ein Auftrag allein ueber `SICHERHEIT_MAX_ZEICHEN` liegt (Issue #3656). */
+export const ZU_VIEL_MATERIAL = "zuVielMaterial";
 
 /** Die Spalten, in denen eine Karte als offen gilt; eine Karte in Done ist erledigt. */
 const OFFEN = new Set(["backlog", "ready", "in_progress", "in_review"]);
@@ -101,12 +127,13 @@ const REVIEW_FELDER = Object.freeze({ Fundstelle: "fundstelleRoh", Gegenprobe: "
 const REVIEW_FELD = feldMuster(REVIEW_FELDER);
 // Ein Abschnitt der Antwort beendet den Block davor.
 const ABSCHNITT = /^\s{0,3}#{1,6}\s/;
-// `<datei>[:<zeile>]` am Anfang der Fundstelle, auch in Backticks.
-const FUNDSTELLE = /^`?([^`,\s]+?)(:\d+(?:-\d+)?)?`?(?=[,\s]|$)/;
+// `<datei>[:<zeile>]` am Anfang der Fundstelle, auch in Backticks. Komma, Semikolon oder Leerraum
+// beenden sie; ein Semikolon gehoert nicht zum Dateinamen (Issue #3622).
+const FUNDSTELLE = /^`?([^`,;\s]+?)(:\d+(?:-\d+)?)?`?(?=[,;\s]|$)/;
 // Dieselbe Fundstelle als Markdown-Link `[<datei>[:<zeile>]](<ziel>)`, wie Codex sie schreibt;
-// ein Satzpunkt danach entfaellt. Den Pfad liefert das Ziel, sofern es in einer Wurzel liegt —
+// ein Satzpunkt oder Semikolon danach entfaellt. Den Pfad liefert das Ziel, sofern es in einer Wurzel liegt —
 // der Text nennt oft nur den Dateinamen, und den erkennt I7 nicht als Pfad (Issue #2213).
-const FUNDSTELLE_LINK = /^\[`?([^`\]\s]+?)(:\d+(?:-\d+)?)?`?\]\(([^)]*)\)(?=[.,\s]|$)/;
+const FUNDSTELLE_LINK = /^\[`?([^`\]\s]+?)(:\d+(?:-\d+)?)?`?\]\(([^)]*)\)(?=[.,;\s]|$)/;
 // Die Zeilenangabe am Ende eines Linkziels: `:58`, `:58:3`, `:58-60`, `#L58` oder `#L58-L60`.
 const ZIEL_ZEILE = /(?::\d+(?:[:-]\d+)?|#L[\dL-]+)$/;
 // Der Puffer fuer die Antwort von board.mjs: `issue list` eines grossen Boards uebersteigt die
@@ -189,10 +216,30 @@ function ersterSatz(absatz) {
   return absatz;
 }
 
+/** Der erste Satz eines Texts ohne Markdown-Links und Fettdruck, hoechstens 160 Zeichen. */
+function kurzSatz(text) {
+  const satz = ersterSatz(ohneLinks(text).replaceAll("**", "").trim());
+  return satz.length <= TITEL_LAENGE ? satz : `${satz.slice(0, TITEL_LAENGE - 1).trimEnd()}…`;
+}
+
+/**
+ * Die Kurzbeschreibung aus einem Ersatzweg (Issue #3622): der erste Satz ohne Backticks. Ein Pfad in
+ * Backticks gaelte in `## Aufgabe` als Token der Formpruefung, und einer unter `.claude/` (I8, I9)
+ * liesse die Fundkarte gar nicht entstehen.
+ */
+const ersatzSatz = (text) => kurzSatz(text).replaceAll("`", "");
+
+/** Der Text der Zeile `Fundstelle:` hinter ihrer Ortsangabe, ohne Trennzeichen davor; ohne lesbare Ortsangabe leer (Issue #3622). */
+function hinterFundstelle(roh) {
+  const stelle = FUNDSTELLE_LINK.exec(roh) ?? FUNDSTELLE.exec(roh);
+  return stelle ? roh.slice(stelle[0].length).replace(/^[\s.,;:—–-]+/, "") : "";
+}
+
 /**
  * Der Titel eines Blocks ohne Titel in der Kopfzeile (Issue #2797): der erste Satz des ersten
  * Absatzes nach der Zeile `Fundstelle:` — ohne sie nach der Kopfzeile —, der keine Feldzeile ist,
- * ohne Markdown-Links und Fettdruck, hoechstens 160 Zeichen. Ohne solchen Absatz leer.
+ * ohne Markdown-Links und Fettdruck, hoechstens 160 Zeichen. Folgt kein solcher Absatz, der erste
+ * Satz hinter der Ortsangabe in der Zeile `Fundstelle:` selbst, ohne Backticks (Issue #3622); sonst leer.
  */
 function titelAusText(zeilen, felder, feld) {
   const stelle = zeilen.findIndex((zeile) => felder[feld.exec(zeile)?.[1]] === "fundstelleRoh");
@@ -202,8 +249,8 @@ function titelAusText(zeilen, felder, feld) {
     if (leer && absatz.length > 0) break;
     if (!leer) absatz.push(zeile.trim());
   }
-  const satz = ersterSatz(ohneLinks(absatz.join(" ")).replaceAll("**", "").trim());
-  return satz.length <= TITEL_LAENGE ? satz : `${satz.slice(0, TITEL_LAENGE - 1).trimEnd()}…`;
+  const satz = kurzSatz(absatz.join(" "));
+  return satz || (stelle < 0 ? "" : ersatzSatz(hinterFundstelle(feld.exec(zeilen[stelle])[2])));
 }
 
 /** Schweregrad, Titel, Wortlaut und die Felder eines Blocks — beiden Rollen gemeinsam. Zeilen in einem Codeblock sind keine Felder. */
@@ -215,6 +262,8 @@ export function blockBefund(block, felder, feld) {
     const m = imCode[i] ? null : feld.exec(zeile);
     if (m && befund[felder[m[1]]] === undefined) befund[felder[m[1]]] = m[2];
   });
+  // Zuletzt die Folge, die nur die Rolle `sicherheit` als Feld kennt (Issue #3622).
+  if (!befund.titel && befund.folge) befund.titel = ersatzSatz(befund.folge);
   return befund;
 }
 
@@ -346,18 +395,59 @@ function ohneRollenTeil(antwort, name) {
 }
 
 /**
+ * Ein Abschnitt der Antwort geschwaerzt. Beginnt er mit der Zeile `Fundstelle:`, gilt ihr Pfad je Teil
+ * zwischen `/`: Als Ganzes kann ein langer Pfad wie eine Zufallsfolge aussehen, und der Befund verloere
+ * seine Datei. Eine Ortsangabe mit Zuweisung ist kein Pfad.
+ */
+function abschnittSchwaerzen(zeilen) {
+  const ganz = zeilen.join("\n");
+  const feld = FELD.exec(zeilen[0]);
+  const wert = feld && FELDER[feld[1]] === "fundstelleRoh" ? feld[2] : "";
+  const ort = (FUNDSTELLE_LINK.exec(wert) ?? FUNDSTELLE.exec(wert))?.[0] ?? "";
+  if (ort === "" || /=|:(?!\d)/.test(ort)) return schwaerzen(ganz);
+  const ab = zeilen[0].lastIndexOf(wert);
+  return ganz.slice(0, ab) + ort.split("/").map(schwaerzen).join("/") + schwaerzen(ganz.slice(ab + ort.length));
+}
+
+/**
+ * Die Antwort der Sicherheitspruefung ohne Zugangsdaten (Issue #3660, Plan #3649 E12). Geschwaerzt wird
+ * je Abschnitt ab einer Kopf- oder Feldzeile: Ein Schluesselblock ohne Ende naehme sonst Felder oder
+ * ganze Befunde mit, und das Urteil hinge daran.
+ */
+function antwortSchwaerzen(antwort) {
+  const abschnitte = [[]];
+  for (const zeile of antwort.split("\n")) {
+    const beginnt = FELD.test(zeile) || KOPF.test(zeile.replace(EINLEITUNG, ""));
+    if (beginnt && abschnitte.at(-1).length > 0) abschnitte.push([]);
+    abschnitte.at(-1).push(zeile);
+  }
+  return abschnitte.map(abschnittSchwaerzen).join("\n");
+}
+
+/**
  * Urteil und Befunde einer Prueferantwort: `kritisch`, wenn ein Fund KRITISCH bleibt;
  * `ausfall` bei leerer Antwort; sonst `gruen`, auch mit Funden WICHTIG und HINWEIS.
  * Eine Antwort ohne Fundblock ist "nichts gefunden" — die Rolle verlangt, das hinzuschreiben.
  * `wurzeln` sind die Verzeichnisse, gegen die ein absolutes Linkziel relativ wird (Issue #2213).
+ *
+ * `zuordnen(fundstelle)` nennt zu einem Befund KRITISCH oder WICHTIG die Herkunft "kit" oder "projekt"
+ * (Issue #3658, Plan #3649 E5). Befunde zum Kit stehen nur in `kitBefunde` und zaehlen nicht im Urteil;
+ * `befunde` sind die zum Projekt und jeder HINWEIS. Ohne Zuordnung ist alles Projekt.
+ *
+ * Gelesen wird die geschwaerzte Antwort (Issue #3660): So tragen Karte, Kommentar, `[Human]`-Karte, Titel,
+ * Ausgabe und der Stand der Pruefung je Karte keine Zugangsdaten, ohne dass eine Stelle es vergessen kann.
  */
-export function sicherheitAuswerten(antwort, { wurzeln = [] } = {}) {
+export function sicherheitAuswerten(antwort, { wurzeln = [], zuordnen = () => "projekt" } = {}) {
   if (typeof antwort !== "string" || antwort.trim() === "") {
-    return { ergebnis: "ausfall", grund: t("antwortLeer"), befunde: [] };
+    return { ergebnis: "ausfall", grund: t("antwortLeer"), befunde: [], kitBefunde: [] };
   }
-  const befunde = bloeckeLesen(antwort).map((block) => befundAus(block, wurzeln));
+  const alle = bloeckeLesen(antwortSchwaerzen(antwort)).map((block) => {
+    const befund = befundAus(block, wurzeln);
+    return befund.schweregrad === "HINWEIS" ? befund : { ...befund, herkunft: zuordnen(befund.fundstelle) };
+  });
+  const befunde = alle.filter((b) => b.herkunft !== "kit");
   const ergebnis = befunde.some((b) => b.schweregrad === "KRITISCH") ? "kritisch" : "gruen";
-  return { ergebnis, befunde };
+  return { ergebnis, befunde, kitBefunde: alle.filter((b) => b.herkunft === "kit") };
 }
 
 /**
@@ -623,16 +713,26 @@ function autorModell(config, env) {
 }
 
 /**
+ * `Sitzungsumfang:` und bei aktivem `night.tiers` `Aufgabenstufe:` mit `Stufengrund:`, der gemeinsame
+ * Baustein von `steuerZeilen` und der Aufnahme einer Fundliste (kit/board/aufnahme.mjs, Issue #3632,
+ * Plan #3395 E4).
+ */
+export function umfangUndStufe(config, sprache, { sitzungsumfang, stufe, stufengrund }) {
+  const zeilen = [`${markerName("sitzungsumfang", sprache)} ${sitzungsumfang}`];
+  if (stufenAktiv(config)) zeilen.push(`${markerName("aufgabenstufe", sprache)} ${stufe}`, `Stufengrund: ${stufengrund}`);
+  return zeilen;
+}
+
+/**
  * Die Zeilen nach `Autor-Modell:` im Kontext: Sitzungsumfang, dazu bei aktivem `night.tiers`
  * die Aufgabenstufe `schwer` mit Grund, sonst `Empfohlenes Modell:` nach der Regel aus
  * `/issues` — der erste Eintrag von `night.models` fuer Sicherheitslogik, ohne Liste keine Zeile.
  */
 function steuerZeilen(config, sprache, rolle) {
-  const zeilen = [`${markerName("sitzungsumfang", sprache)} ${rolle.text("sitzungsumfang")}`];
-  if (stufenAktiv(config)) {
-    zeilen.push(`${markerName("aufgabenstufe", sprache)} schwer`, `Stufengrund: ${rolle.text("stufengrund")}`);
-    return zeilen;
-  }
+  const zeilen = umfangUndStufe(config, sprache, {
+    sitzungsumfang: rolle.text("sitzungsumfang"), stufe: "schwer", stufengrund: rolle.text("stufengrund"),
+  });
+  if (stufenAktiv(config)) return zeilen;
   const modelle = config?.night?.modelle;
   const erstes = Array.isArray(modelle) ? modelle.find((m) => typeof m === "string" && m.trim() !== "") : undefined;
   if (erstes) zeilen.push(`${markerName("empfohlenesModell", sprache)} ${erstes.trim()}`);
@@ -658,17 +758,29 @@ function verursacherZeile(datei, basis, ermittelt) {
 }
 
 /**
+ * Die Zeile einer Stelle fuer `## Aufgabe`. Eine Stelle in der installierten Kopie des Kits steht ohne
+ * Backticks, dahinter ihre Quelle im Kit und der Weg ueber das Kit-Update: Die Kopie wird nie von Hand
+ * geaendert, und die Formpruefung (I9) liesse die Karte sonst nicht entstehen (Issue #3658).
+ */
+function stelleZeile(stelle, titel) {
+  const datei = stelle.replace(/:\d+(?:-\d+)?$/, "");
+  if (!KOPIE_PFADE.some((eintrag) => trifftGeschuetzt(datei, eintrag))) return `- \`${stelle}\` — ${titel}`;
+  const quelle = datei.replace(/^(?:\.\/)?\.claude\//, "").replace(/^(?=workflow\/|CLAUDE-)/, "templates/");
+  return `- ${t("stelleKopie", { stelle, titel, quelle })}`;
+}
+
+/**
  * Die Stellen eines Funds fuer `## Aufgabe`: seine Fundstelle; ohne sie die Dateien, die seine
  * Karten seit dem Anker geaendert haben (`karten`, etwa die Karte eines Funds `fehlt` der
  * Auftragstreue, Issue #2841), sonst `?`.
  */
 function stellenZeilen(befund, karten, ermittelt) {
   const stelle = befund.fundstelle ?? (befund.datei === "?" ? null : befund.datei) ?? null;
-  if (stelle !== null) return [`- \`${stelle}\` — ${befund.titel}`];
+  if (stelle !== null) return [stelleZeile(stelle, befund.titel)];
   const dateien = karten.length === 0 || ermittelt.fehler !== undefined
     ? []
     : [...new Set(ermittelt.gruppen.filter((g) => karten.includes(String(g.karte))).flatMap((g) => [...g.dateien]))];
-  return dateien.length > 0 ? dateien.map((d) => `- \`${d}\` — ${befund.titel}`) : [`- \`?\` — ${befund.titel}`];
+  return dateien.length > 0 ? dateien.map((d) => stelleZeile(d, befund.titel)) : [`- \`?\` — ${befund.titel}`];
 }
 
 /** Der Beleg eines Funds in einer Zeile: Urteil, Stelle mit Wortlaut oder Test (Issue #3257). */
@@ -754,7 +866,8 @@ const traegtLabel = (karte, sache) => (karte?.labels ?? []).some((l) => erkenneL
 /**
  * Die Rollen, aus deren Funden Karten entstehen. Je Rolle die Stufen, die eine Karte werden,
  * der Titel, die Texte, das Kriterium, die Zeile `Reparatur:`, das Label und ob der Mensch einen
- * Fund abweisen kann. Die Sicherheitspruefung bleibt, wie sie war (Issue #2539).
+ * Fund abweisen kann. Die Karten der Sicherheitspruefung tragen `kit:security-finding` und sind
+ * nicht abweisbar (Issue #3616).
  */
 const ROLLEN = Object.freeze({
   sicherheit: Object.freeze({
@@ -763,7 +876,8 @@ const ROLLEN = Object.freeze({
     text: t,
     kriterium: (b) => t("akzeptanz", { angreifer: b.angreifer, grenze: b.grenze, folge: b.folge }),
     reparatur: "sicherheit",
-    label: () => null,
+    // Das Label kennzeichnet die Herkunft aus der Sicherheitspruefung (Issue #3616).
+    label: () => labelName("securityFinding"),
     abweisbar: false,
   }),
   // KRITISCH und WICHTIG werden Karten mit kit:review-finding; nichts geht in den Reparatur-Kreislauf (Issue #2841, Plan #2837 E5).
@@ -1277,14 +1391,7 @@ function gruppeBuchen(gruppe, { basis, board, ermittelt, alle, offen, config, en
     return { aktion: "kommentiert", id: String(vorhanden.id), titel: gruppe.titel };
   }
   writeFileSync(datei, kartenBody(gruppe, { verursacher, verursacherIds, ermittelt, config, env, sprache, rolle, pruefer }));
-  const form = board("issue", "check-form", "--body-file", datei, "--title", gruppe.titel, "--art", "task");
-  if (!form?.ok) {
-    const verstoesse = (form?.verstoesse ?? []).map((v) => (typeof v === "string" ? v : `${v.gate ?? ""} ${v.meldung ?? v.text ?? ""}`.trim())).join("; ");
-    throw new BoardError(t("formVerstoss", { titel: gruppe.titel, verstoesse: verstoesse || form?.fehler || "?" }));
-  }
-  const neu = board("issue", "create", "--title", gruppe.titel, "--art", "task", "--body-file", datei);
-  const id = String(neu.id);
-  if (!rolle.abweisbar) return { aktion: "angelegt", id, titel: gruppe.titel };
+  const id = geprueftAnlegen(board, { titel: gruppe.titel, art: "task", datei });
   const label = rolle.label(verursacherIds, alle);
   if (label === null) return { aktion: "angelegt", id, titel: gruppe.titel, label };
   try {
@@ -1294,6 +1401,143 @@ function gruppeBuchen(gruppe, { basis, board, ermittelt, alle, offen, config, en
     if (!(err instanceof BoardError)) throw err;
     return { aktion: "angelegt", id, titel: gruppe.titel, label: null, labelFehler: err.message };
   }
+}
+
+/** Legt die Karte mit dem Body in `datei` an, wenn sie `issue check-form` besteht; Rueckgabe ihre Nummer, sonst ein BoardError. */
+function geprueftAnlegen(board, { titel, art, datei }) {
+  const form = board("issue", "check-form", "--body-file", datei, "--title", titel, "--art", art);
+  if (!form?.ok) {
+    const verstoesse = (form?.verstoesse ?? []).map((v) => (typeof v === "string" ? v : `${v.gate ?? ""} ${v.meldung ?? v.text ?? ""}`.trim())).join("; ");
+    throw new BoardError(t("formVerstoss", { titel, verstoesse: verstoesse || form?.fehler || "?" }));
+  }
+  return String(board("issue", "create", "--title", titel, "--art", art, "--body-file", datei).id);
+}
+
+// Die Angriffsklassen mit festem Satz `poKitKlasse_<klasse>`. SYNC: kit/rollen/sicherheit.md
+const KIT_KLASSEN = ["fremder-text-steuert", "befehl-aus-text", "oberflaeche-rechte", "zugangsschluessel", "auslieferung"];
+
+/** Die Angriffsklasse eines Befunds zum Kit; eine andere als die der Rolle ist Freitext des Pruefers und heisst `sonstige`. */
+const kitKlasse = (befund) => KIT_KLASSEN.find((k) => k === befund.angriffsklasse?.toLowerCase().split(/[\s,;(]/)[0]) ?? "sonstige";
+
+/**
+ * Die Befunde zum Kit je Titel (Issue #3659, Plan #3649 E6). Die Kennung aus Pfad, Angriffsklasse und
+ * Inhalt der Stelle wechselt, wenn eine Fassung die Stelle aendert, und nicht mit der Fassungsnummer.
+ */
+function kitGruppen(kitBefunde, commit, ort) {
+  const gruppen = new Map();
+  for (const befund of kitBefunde) {
+    const stelle = kitStelle(commit, befund.fundstelle, ort);
+    const klasse = kitKlasse(befund);
+    const kennung = stelle ? inhaltHash(JSON.stringify([stelle.datei, klasse, stelle.inhalt])).slice(0, 8) : "?";
+    const titel = `Sicherheit im Kit: ${klasse} in ${befund.datei} (${kennung})`;
+    if (!gruppen.has(titel)) gruppen.set(titel, { titel, kennung, klasse, eintraege: [] });
+    gruppen.get(titel).eintraege.push({ befund, stelle });
+  }
+  return [...gruppen.values()];
+}
+
+/** Die Zeilen einer Stelle im Text an den Anbieter: Datei und Zeile, sonst je Eintrag sein Wert aus dem Lieferstand. */
+function anbieterStelle({ datei, zeilen, eintraege }) {
+  if (eintraege) {
+    return eintraege.flatMap(({ pfad, wert }) => [t("kitTextEintrag", { datei, eintrag: pfad.join(".") }), t("kitTextWert", { wert: JSON.stringify(wert) })]);
+  }
+  if (!zeilen) return [t("kitTextDatei", { datei })];
+  return [t("kitTextZeile", { datei, zeile: zeilen.von === zeilen.bis ? zeilen.von : `${zeilen.von}-${zeilen.bis}` })];
+}
+
+/**
+ * Der Text an den Anbieter, nur aus Angaben des Kits: Er verlaesst das Projekt, und der Wortlaut des
+ * Pruefers kann Code oder Werte des Projekts zitieren.
+ */
+function anbieterText({ klasse, eintraege }) {
+  const { fassung, ausgabe } = eintraege[0].stelle;
+  const schweregrad = eintraege.some(({ befund }) => befund.schweregrad === "KRITISCH") ? "KRITISCH" : "WICHTIG";
+  return [
+    t("kitTextTitel"),
+    t("kitTextFassung", { fassung, ausgabe: ausgabe === "community" ? "Community" : "Pro" }),
+    ...new Set(eintraege.flatMap(({ stelle }) => anbieterStelle(stelle))),
+    t("kitTextSchweregrad", { schweregrad }),
+    t("kitTextKlasse", { klasse }),
+    t("kitTextBefund", { satz: t(`poKitKlasse_${klasse}`) }),
+  ].join("\n");
+}
+
+/** Der Body der `[Human]`-Karte zu einer Gruppe aus `kitGruppen`. */
+function kitKartenBody(gruppe, { config, env, sprache }) {
+  const h = (sache) => `## ${ueberschriftName(sache, sprache)}`;
+  const anbieter = anbieterText(gruppe);
+  const zaun = zaunFuer(anbieter);
+  const angaben = gruppe.eintraege.flatMap(({ befund }) => [
+    `- ${t("kitAngreifer")}: ${befund.angreifer}`, `- ${t("kitGrenze")}: ${befund.grenze}`, `- ${t("kitFolge")}: ${befund.folge}`,
+  ]);
+  return [
+    h("kontext"), t("poKitWas"), "", t(`poKitKlasse_${gruppe.klasse}`), "", ...new Set(angaben), "",
+    `${markerName("autorModell", sprache)} ${autorModell(config, env)}`, "",
+    h("aufgabe"), t("poKitAufgabe"), "", `${t("kitTextKopf")}:`, "", `${zaun}text`, anbieter, zaun, "",
+    h("akzeptanzkriterium"), `- ${t("poKitAkzeptanz")}`, "",
+    h("abhaengigkeiten"), "Keine.", "",
+  ].join("\n");
+}
+
+/**
+ * Die Nummer der Karte mit dem Titel der Gruppe, gleich in welcher Spalte, oder aus dem Archiv; ohne sie
+ * `null`. Gesucht wird im Archiv die Kennung, verglichen der ganze Titel. Antwortet es nicht, ein BoardError.
+ */
+function kitKarteFinden({ titel, kennung }, alle, board) {
+  const offen = alle.find((k) => ohnePraefix(k.title) === titel);
+  if (offen) return String(offen.id);
+  const suche = board("issue", "search", "--terms", kennung);
+  if (!suche?.ok || !Array.isArray(suche.treffer)) throw new BoardError(t("kitArchivAus", { grund: suche?.meldung ?? suche?.grund ?? "?" }));
+  const treffer = suche.treffer.find((k) => ohnePraefix(k.titel) === titel);
+  return treffer ? String(treffer.nummer) : null;
+}
+
+/** Eine Gruppe als `[Human]`-Karte, `schon gemeldet` mit der frueheren Karte oder ein BoardError. */
+function kitGruppeBuchen(gruppe, { alle, board, datei, ...werte }) {
+  const { titel, eintraege } = gruppe;
+  const unlesbar = eintraege.find(({ stelle }) => !stelle);
+  if (unlesbar) throw new BoardError(t("kitStelleUnlesbar", { fundstelle: unlesbar.befund.fundstelle }));
+  const vorhanden = kitKarteFinden(gruppe, alle, board);
+  if (vorhanden !== null) return { aktion: "schon gemeldet", id: vorhanden, titel };
+  writeFileSync(datei, kitKartenBody(gruppe, werte));
+  return { aktion: "angelegt", id: geprueftAnlegen(board, { titel, art: "human", datei }), titel };
+}
+
+/** Die Ausgabezeile zu einem Eintrag: die fruehere Karte oder der Grund; zu einer neuen Karte keine. */
+function kitZeile({ aktion, titel, id, grund }) {
+  if (aktion === "schon gemeldet") return [t("kitSchonGemeldet", { titel, karte: id })];
+  return aktion === "nicht angelegt" ? [t("kitNichtAngelegt", { titel, grund })] : [];
+}
+
+/**
+ * Je Befund zum Kit eine `[Human]`-Karte zum Weitergeben an den Anbieter (Issue #3659, Plan #3649 E6, E7),
+ * ohne Label, ohne `Reparatur:` und ohne Kommentar an einer vorhandenen. Liefert `kitBefunde` mit `karte`
+ * (`{ aktion: "angelegt" | "schon gemeldet" | "nicht angelegt", id | grund, titel }`) und `kitZeilen`. Nichts
+ * davon aendert das Urteil: Ohne Antwort von Board oder Archiv entsteht keine Karte, und eine Zeile nennt den Grund.
+ */
+function kitKarten(kitBefunde, { commit, ort, board = boardAufruf, config = {}, env = process.env }) {
+  if (kitBefunde.length === 0) return { kitBefunde, kitZeilen: [] };
+  const karten = new Map();
+  const kitZeilen = [];
+  const dir = mkdtempSync(join(tmpdir(), "sicherheit-kit-"));
+  let alle = null;
+  try {
+    for (const gruppe of kitGruppen(kitBefunde, commit, ort)) {
+      let karte;
+      try {
+        alle ??= board("issue", "list");
+        karte = kitGruppeBuchen(gruppe, { alle, board, datei: join(dir, "karte.md"), config, env, sprache: projektSprache(config) });
+      } catch (err) {
+        if (!(err instanceof BoardError)) throw err;
+        karte = { aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message };
+      }
+      kitZeilen.push(...kitZeile(karte));
+      for (const { befund } of gruppe.eintraege) karten.set(befund, karte);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return { kitBefunde: kitBefunde.map((b) => ({ ...b, karte: karten.get(b) })), kitZeilen };
 }
 
 /**
@@ -1331,24 +1575,41 @@ function boardAufruf(...args) {
 }
 
 /**
- * `issue-review security-result --file <antwort> --base <anker> [--cards]`: Ergebnis und
+ * `issue-review security-result --file <antwort> --base <anker> [--commit <sha>] [--cards]`: Ergebnis und
  * Befunde als Objekt, mit `--cards` dazu `karten` und `nichtAngelegt` (je Karte Titel und
  * Grund). Ein Aufruffehler wirft; eine leere oder unlesbare Antwort ist das Ergebnis
  * `ausfall` und legt keine Karte an. Eine gescheiterte Kartenanlage aendert das Urteil nicht
  * (Issue #2213).
+ *
+ * `--commit` ist der gepruefte Stand, an dem jede Fundstelle dem Kit oder dem Projekt zugeordnet wird,
+ * ohne die Option `HEAD` des Aufrufverzeichnisses (Issue #3658, Plan #3649 E5). `[Task]`-Karten
+ * entstehen nur zu Befunden zum Projekt, zu Befunden am Kit `[Human]`-Karten: `karte` je Eintrag in
+ * `kitBefunde`, `kitZeilen` je zurueckgehaltenem Befund (Issue #3659). Ist der Lieferstand nicht feststellbar, ist alles Projekt, und
+ * `lieferstandGrund` nennt den Grund mit dem Weg (E2). Die Antwortdatei traegt danach ihren geschwaerzten
+ * Inhalt; eine Wiederholung mit ihr ergibt dasselbe Urteil (Issue #3660).
  */
 export function securityResult(args, abhaengigkeiten = {}) {
   if (typeof args.file !== "string" || args.file === "") throw new BoardError(t("fileFehlt"));
   const mitKarten = args.cards === true;
   if (mitKarten && (typeof args.base !== "string" || args.base === "")) throw new BoardError(t("baseFehlt"));
+  const commit = args.commit ?? "HEAD";
+  if (typeof commit !== "string" || commit === "") throw new BoardError(t("commitOhneWert"));
   let antwort;
   try {
     antwort = readFileSync(args.file, "utf-8");
   } catch (e) {
-    return { ergebnis: "ausfall", grund: t("antwortUnlesbar", { datei: args.file, grund: e.code || e.message }), befunde: [] };
+    return { ergebnis: "ausfall", grund: t("antwortUnlesbar", { datei: args.file, grund: e.code || e.message }), befunde: [], kitBefunde: [] };
   }
   const wurzeln = abhaengigkeiten.wurzeln ?? repoWurzeln(abhaengigkeiten.cwd ?? process.cwd());
-  const auswertung = sicherheitAuswerten(antwort, { wurzeln });
+  const ort = { wurzel: abhaengigkeiten.cwd ?? process.cwd(), env: abhaengigkeiten.env ?? process.env };
+  const stand = lieferstandLesen(ort.wurzel, ort);
+  const auswertung = {
+    ...sicherheitAuswerten(antwort, { wurzeln, zuordnen: (fundstelle) => herkunft(commit, fundstelle, ort) }),
+    ...(stand.ok ? {} : { lieferstandGrund: text(BOARD_TEXTE, `lieferstand_${stand.grund}`) }),
+  };
+  // Vor dem Buchen: Scheitert das Schreiben, scheitert der Aufruf, und das gilt als Ausfall der Pruefung.
+  const sauber = antwortSchwaerzen(antwort);
+  if (sauber !== antwort) writeFileSync(args.file, sauber);
   if (!mitKarten || auswertung.ergebnis === "ausfall") return auswertung;
   let gebucht;
   try {
@@ -1358,7 +1619,34 @@ export function securityResult(args, abhaengigkeiten = {}) {
     gebucht = befundGruppen(auswertung.befunde).map(({ titel }) => ({ aktion: "nicht angelegt", titel, grund: err.message }));
   }
   const nichtAngelegt = gebucht.filter((k) => k.aktion === "nicht angelegt").map(({ titel, grund }) => ({ titel, grund }));
-  return { ...auswertung, karten: gebucht.filter((k) => k.aktion !== "nicht angelegt"), nichtAngelegt };
+  const kit = kitKarten(auswertung.kitBefunde, { commit, ort, ...abhaengigkeiten });
+  return { ...auswertung, ...kit, karten: gebucht.filter((k) => k.aktion !== "nicht angelegt"), nichtAngelegt };
+}
+
+/** Der Nachweis der Sicherheitspruefung; SYNC: SICHERHEIT_NACHWEIS in kit/worktree.mjs. */
+const SICHERHEIT_NACHWEIS = "sicherheit-nachweis.json";
+
+/**
+ * Haelt das Urteil aus `securityResult` mit dem geprueften Baum fest (Issue #3661, Plan #3649, E10) und
+ * gibt es unveraendert zurueck. Ohne `--commit` und mit `HEAD` zaehlt der Baum des Arbeitsverzeichnisses,
+ * aus dem der Release-Commit erst noch entsteht, mit einem anderen Commit dessen Baum. Auch `kritisch`
+ * und `ausfall` werden geschrieben, damit kein frueheres `gruen` stehen bleibt; ohne feststellbaren Baum
+ * ist `baum` `null` und gilt fuer keinen Commit. Ausserhalb eines Repositories entsteht keine Datei.
+ * Nur das Kommando ruft dies, nicht `securityResult` selbst: Wer das Urteil im selben Prozess bildet,
+ * legt keinen Nachweis in fremde Arbeitskopien.
+ */
+export function sicherheitNachweisSchreiben(args, urteil, cwd = process.cwd()) {
+  const git = (...a) => {
+    const res = spawnSync("git", a, { cwd, encoding: "utf-8" });
+    return res.status === 0 ? res.stdout.trim() : null;
+  };
+  const oben = git("rev-parse", "--show-toplevel");
+  if (!oben) return urteil;
+  const commit = args.commit ?? "HEAD";
+  const baum = commit === "HEAD" ? arbeitsbaumHash(oben) : git("rev-parse", "--verify", "-q", "--end-of-options", `${commit}^{tree}`);
+  mkdirSync(join(oben, ".claude"), { recursive: true });
+  writeFileSync(join(oben, ".claude", SICHERHEIT_NACHWEIS), `${JSON.stringify({ baum, ergebnis: urteil.ergebnis, zeitpunkt: new Date().toISOString() }, null, 2)}\n`, "utf-8");
+  return urteil;
 }
 
 /**

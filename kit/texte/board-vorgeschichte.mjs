@@ -20,10 +20,12 @@ export const TEXTE = Object.freeze({
     alleNichtGefunden: "keine der {zahl} Karten ließ sich einzeln abrufen (HTTP 404) — dem Board fehlt wohl der Abruf nach Nummer",
     optionOhneWert: "--{option} braucht einen Wert",
     keineNummer: "--{option} erwartet eine Kartennummer, nicht „{wert}“",
+    sucheBegriff: "issue search erwartet genau einen Begriff: --terms <begriff>",
   }),
   en: Object.freeze({
     alleNichtGefunden: "none of the {zahl} cards could be fetched one by one (HTTP 404) — the board probably lacks the fetch by number",
     optionOhneWert: "--{option} needs a value",
     keineNummer: "--{option} expects a card number, not “{wert}”",
+    sucheBegriff: "issue search expects exactly one term: --terms <term>",
   }),
 });

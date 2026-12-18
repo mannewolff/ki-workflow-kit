@@ -30,11 +30,11 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 
 import { VALID_STATUSES, COLUMN_DEFAULTS, columnLabels, BoardError, fail, out, configWurzel,
-  readWorkflowConfig } from "./grundlagen.mjs";
+  readWorkflowConfig, kommentarErsetzenOderAnlegen } from "./grundlagen.mjs";
 import { GitHubIssueTracker, resolveCodeHost, LabelFehltError } from "./adapter.mjs";
 // Zyklus mit Absicht: ursprung.mjs liest Karten und Herkunftszeilen von hier. Beide Seiten
 // rufen sich erst zur Laufzeit, keine liest beim Laden einen Wert der anderen.
-import { ursprungLesen, ursprungNachziehen } from "./ursprung.mjs";
+import { stapelNachziehen, ursprungLesen, ursprungNachziehen } from "./ursprung.mjs";
 import { SPRACHEN, PRAEFIXE, LABELS, EINGABEWERTE, internerWert, prozessSprache, praefix, labelName, erkennePraefix, erkenneLabel, erkenneMarker, leseMarker, markerWerte, markerName, meldungWort,
   kanonischeUeberschrift, ueberschriftName, ueberschriftZeile, text } from "./namen.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
@@ -44,6 +44,7 @@ import { hauptkopieVonWorktree } from "./arbeitskopie.mjs";
 import { TEXTE } from "../texte/board-dokumente.mjs";
 import { TEXTE as REPARATUR_TEXTE } from "../texte/board-reparatur.mjs";
 import { DOKUMENTE as GESAMTBILD } from "./gesamtbild.mjs";
+import { pruefblockLesen, pruefblockPfad, pruefblockSchluessel, PruefblockAbgewiesen } from "./pruefblock.mjs";
 
 export { TEXTE };
 
@@ -416,6 +417,16 @@ export function istMensch(title) {
   return erkennePraefix(title) === "mensch";
 }
 
+/**
+ * Die Karte eines Stapels aus `/intake` (`[Intake]`, Issue #3629, Plan #3395 E1): ein Dokument,
+ * das keine Sitzung umsetzt und das nie nach Ready geht; die Aufgaben des Stapels haengen ueber
+ * die Zeile `Stapel: Issue #N` an ihr. Die Art liegt im Community-Teil (E13), damit auch ein
+ * Projekt ohne Pro die Karte nicht als Aufgabe umsetzt.
+ */
+export function istStapel(title) {
+  return erkennePraefix(title) === "stapel";
+}
+
 // ============================================================
 // Pruefvorgabe am Ticket (Issue #301, fachliche Quelle #285)
 // ============================================================
@@ -563,7 +574,13 @@ export function titelMitArt(title, getippt) {
   return { titel: `${praefix(art)} ${String(title).trimStart()}` };
 }
 
-export async function issueCreate(tracker, args) {
+/**
+ * Legt eine Karte an und liefert `{ angelegt, body }`: die Antwort des Trackers und den Text mit
+ * garantierter Autor-Modell-Zeile. Der eine Weg fuer `issue create` und fuer die Aufnahme einer
+ * Fundliste (kit/board/aufnahme.mjs, Issue #3635), damit beide Titel, Herkunft und Schluessel gleich
+ * behandeln. Er schreibt nichts auf stdout.
+ */
+export async function karteAnlegen(tracker, args) {
   if (!args.title) fail(t("titelErforderlich"));
   // Vor jedem Netzaufruf: Ein Widerspruch zwischen --art und Titel legt keine Karte an.
   const { titel, fehler } = titelMitArt(args.title, args.art);
@@ -600,8 +617,12 @@ export async function issueCreate(tracker, args) {
   if (derivedFrom !== undefined) felder.derivedFrom = derivedFrom;
   // Nur toolbox wertet den Schluessel aus; die uebrigen Tracker ignorieren das Feld.
   if (idempotencyKey !== undefined) felder.idempotencyKey = idempotencyKey;
-  const angelegt = await tracker.createIssue(felder);
-  out(await mitAbhaengigkeitsHinweisen(angelegt, felder.body, tracker));
+  return { angelegt: await tracker.createIssue(felder), body: felder.body };
+}
+
+export async function issueCreate(tracker, args) {
+  const { angelegt, body } = await karteAnlegen(tracker, args);
+  out(await mitAbhaengigkeitsHinweisen(angelegt, body, tracker));
 }
 
 export async function issueGet(tracker, args) {
@@ -726,6 +747,17 @@ function bewegungSchreiben(id, status, jetzt = new Date()) {
   }
 }
 
+/** Bricht ab, wenn Karte `id` nicht mehr die Fassung mit dem Abdruck `erwartet` traegt (Issue #3675). */
+async function fassungPruefen(tracker, id, erwartet) {
+  if (!/^[0-9a-f]{64}$/.test(String(erwartet))) fail(t("abdruckUngueltig"));
+  const karte = await tracker.getIssue(String(id));
+  if (kartenAbdruck(karte?.title, karte?.body) !== erwartet) fail(t("fassungGeaendert", { id }));
+}
+
+/**
+ * `issue move <id> <status> [--if-content <abdruck>]`: zieht die Karte. Mit `--if-content` nur, wenn
+ * Titel und Body unmittelbar davor noch den Abdruck aus `kartenAbdruck` tragen (Issue #3675).
+ */
 export async function issueMove(tracker, args) {
   const [id, toStatus] = args._;
   if (!id) fail(t("idErforderlich", { aufruf: "issue move <id> <status>" }));
@@ -733,6 +765,7 @@ export async function issueMove(tracker, args) {
   if (!VALID_STATUSES.includes(toStatus)) {
     fail(t("statusUngueltig", { status: toStatus, gueltig: VALID_STATUSES.join(", ") }));
   }
+  if (args["if-content"] !== undefined) await fassungPruefen(tracker, id, args["if-content"]);
   await tracker.moveIssue(id, toStatus);
   // Erst nach dem Zug: Eine Wegmarke auf eine gescheiterte Bewegung waere eine Buchung
   // ohne Vorgang und wuerde dem Melder einen Abschnitt erfinden. Fuer das
@@ -952,6 +985,17 @@ const PRUEFRUNDEN = new Set(["fachplanReviewRunde", "planReviewRunde", "issueRev
  */
 export function bodyHash(body) {
   return createHash("sha256").update(normalisiereZeilenenden(body).trim()).digest("hex").slice(0, 12);
+}
+
+/**
+ * Der Abdruck der Fassung einer Karte (Issue #3675): SHA-256 ueber Titel und Body, mit LF-Zeilenenden
+ * und ohne Leerraum an den Raendern. Eine Freigabe bindet sich daran: `app inbox` nennt ihn je
+ * freizugebender Aufgabe, `issue move --if-content` und `night.mjs --tasks` nehmen nur diese Fassung.
+ * Gebildet wird er immer aus `getIssue`: Der lokale Tracker fuehrt in der Liste die Kommentare im Body.
+ */
+export function kartenAbdruck(titel, body) {
+  const glatt = (text) => normalisiereZeilenenden(text ?? "").trim();
+  return createHash("sha256").update(JSON.stringify([glatt(titel), glatt(body)])).digest("hex");
 }
 
 /**
@@ -1318,24 +1362,47 @@ const PRUEFBLOCK_ZEILE = /^[ \t]*\[\[checks\]\][ \t]*$/;
 /**
  * Setzt den Block `Fuer den Abschlussbericht:` des letzten Abschlusslaufs ein (Issue #3401): Jede
  * Zeile des Berichts, die nur aus `[[checks]]` besteht, wird durch den Inhalt von
- * `.claude/berichte/<id>.checks.md` ersetzt, die `checks.mjs run --finish <id>` schreibt. Liefert
- * `{ text, datei }`, `datei` der Pfad zum Raeumen oder null ohne die Zeile — dann bleibt der Text,
- * wie er ist. Fehlt die Datei, endet der Aufruf mit Exit 1, bevor etwas geschrieben ist.
+ * `.claude/berichte/<id>.checks.md` ersetzt, die `checks.mjs run --finish <id>` schreibt. Ohne die
+ * Zeile bleibt der Text, wie er ist.
+ *
+ * Issue #3408: Gelesen wird ohne Folgen eines Links und nur eine gewoehnliche Datei in einer
+ * gewoehnlichen Ablage (`board/pruefblock.mjs`); ein Link weist ab, ohne dass etwas von seinem Ziel
+ * in eine Meldung geraet. Eingesetzt wird nur ein Block, dessen Kennung die Zusammenfassung unter
+ * `pruefbloecke.<id>` nennt: Ein Block, den der letzte Abschlusslauf nicht ersetzen konnte, gilt
+ * nicht mehr. Die Datei bleibt nach der Ablage liegen — ein identischer zweiter Aufruf findet sie
+ * und erkennt seinen Bericht als unveraendert. Jede Abweisung endet mit Exit 1, bevor etwas
+ * geschrieben ist.
  */
 function pruefblockEinsetzen(id, text) {
   const zeilen = String(text).split("\n");
-  if (!zeilen.some((z) => PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")))) return { text, datei: null };
+  if (!zeilen.some((z) => PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")))) return text;
   const nummer = kartenSchluessel(id);
-  const datei = resolve(".claude", BERICHTE_ORDNER, `${nummer}.checks.md`);
-  let block;
+  const wurzel = resolve(".");
+  let gelesen;
   try {
-    block = readFileSync(datei, "utf-8").replaceAll("\r\n", "\n");
-  } catch {
+    gelesen = pruefblockLesen(wurzel, nummer);
+  } catch (e) {
+    if (e instanceof PruefblockAbgewiesen) fail(t("meldenPruefblockAbgewiesen", { id, nummer, pfad: e.pfad }));
     fail(t("meldenPruefblockFehlt", { id, nummer, ordner: BERICHTE_ORDNER }));
   }
+  if (gelesen === null) fail(t("meldenPruefblockFehlt", { id, nummer, ordner: BERICHTE_ORDNER }));
+  if (gelesen.kennung === null || gelesen.kennung !== pruefblockKennungDerZusammenfassung(nummer)) {
+    fail(t("meldenPruefblockVeraltet", { id, nummer, pfad: pruefblockPfad(wurzel, nummer) }));
+  }
+  let block = gelesen.block;
   while (block.endsWith("\n")) block = block.slice(0, -1);
-  const eingesetzt = zeilen.map((z) => (PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")) ? block : z)).join("\n");
-  return { text: eingesetzt, datei };
+  return zeilen.map((z) => (PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")) ? block : z)).join("\n");
+}
+
+/** Die Kennung, die `.claude/checks-summary.json` fuer den Pruefblock der Karte nennt, oder null. */
+function pruefblockKennungDerZusammenfassung(nummer) {
+  try {
+    const daten = JSON.parse(readFileSync(resolve(".claude", "checks-summary.json"), "utf-8"));
+    const kennung = daten?.pruefbloecke?.[pruefblockSchluessel(nummer)];
+    return typeof kennung === "string" ? kennung : null;
+  } catch {
+    return null;
+  }
 }
 
 // `issue report <id> --part <n> --text '…'`: nur das Stueck ablegen, kein Board-Zugriff.
@@ -1377,8 +1444,9 @@ async function berichtAblegen(tracker, id, text, laufZeile, belege = []) {
       const ziel = dieserLauf.at(-1);
       if (ziel.id == null) throw new BoardError(t("berichtOhneKommentarId"));
       const { abschnitt } = ursprungAbtrennen(ziel.body);
-      await tracker.ersetzeKommentar(id, ziel.id, abschnitt ? ursprungEinhaengen(neu, abschnitt) : neu);
-      return "ersetzt";
+      // Ein fremder Bericht (Zugang gewechselt, Issue #3436) wird durch einen neuen abgeloest;
+      // eine Wiederholung findet danach den juengsten.
+      return (await kommentarErsetzenOderAnlegen(tracker, id, ziel.id, abschnitt ? ursprungEinhaengen(neu, abschnitt) : neu)).ergebnis;
     }
     await tracker.commentIssue(id, neu);
     return "angelegt";
@@ -1436,8 +1504,7 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
     fail(t("meldenKeinBericht", { id, ordner: BERICHTE_ORDNER }));
   }
   const roh = hatText ? await leseTextQuelle(args.text, args["text-file"], "text") : stueckeZusammensetzen(stuecke);
-  const { text, datei: pruefblock } = pruefblockEinsetzen(id, roh);
-  const zuRaeumen = pruefblock ? [...stuecke, { pfad: pruefblock }] : stuecke;
+  const text = pruefblockEinsetzen(id, roh);
 
   const ohneZug = args["no-move"] !== undefined;
   const stempel = meldenBezug(id, ohneZug);
@@ -1450,7 +1517,7 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   const bericht = await berichtAblegen(tracker, id, zuMelden, `${BERICHT_LAUF} ${stempel}`, belege);
 
   if (ohneZug) {
-    stueckeRaeumen(zuRaeumen);
+    stueckeRaeumen(stuecke);
     const offen = await reparaturenOffen(tracker, id, karte);
     out({ ok: true, id, bericht, bewegt: false, commit, ...offen });
     return;
@@ -1461,7 +1528,7 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   wegmarkeSchreiben(id, "in_review");
   bewegungSchreiben(id, "in_review");
 
-  stueckeRaeumen(zuRaeumen);
+  stueckeRaeumen(stuecke);
   const ursprung = await ursprungMelden(tracker, id, `${BERICHT_LAUF} ${stempel}`);
   const offen = await reparaturenOffen(tracker, id, karte);
   out({ ok: true, id, bericht, status: "in_review", commit, ...offen, ...(ursprung ? { ursprung } : {}) });
@@ -1702,9 +1769,11 @@ const einzeilig = (text) => String(text ?? "").replaceAll(/\s+/g, " ").trim();
 // Die `aktion` ist Vertrag (E14): `wandert`, `bleibt` oder `lag bereits in <Spalte>`.
 const LAG_BEREITS = /^lag bereits in (.+)$/;
 
+const URSPRUNG_NAMEN = { plan: "ursprungPlan", fachlich: "ursprungFachlich", stapel: "ursprungStapel" };
+
 function ursprungZeile(d, fehler) {
-  const name = t(d.art === "plan" ? "ursprungPlan" : "ursprungFachlich", { id: d.id });
-  if (fehler) return t("ursprungFehler", { name, art: fehler.art, grund: einzeilig(fehler.grund), kommando: fehler.kommando });
+  const name = t(URSPRUNG_NAMEN[d.art], { id: d.id });
+  if (fehler) return t(fehler.kommando ? "ursprungFehler" : "ursprungFehlerOhneKommando", { name, art: fehler.art, grund: einzeilig(fehler.grund), kommando: fehler.kommando });
   if (d.aktion === "wandert") return t("ursprungGewandert", { name });
   if (d.aktion === "bleibt") return t("ursprungBleibt", { name, grund: einzeilig(d.grund) });
   const lag = LAG_BEREITS.exec(d.aktion);
@@ -1723,9 +1792,11 @@ function ursprungAbschnittText(ergebnis) {
 
 /**
  * Zieht nach dem Zug eines Pakets dessen Ursprungsdokumente nach (Issue #1286, #1287, Plan
- * #1283 A2, A3, A8). Liefert die Auswertung samt `fehler`, oder null, wenn die Karte keine
- * `Plan:`-Zeile traegt oder selbst ein Dokument ist: Der Zug eines `[Plan]`- oder
- * `[Fachlich]`-Dokuments loest nichts aus. Wirft nie.
+ * #1283 A2, A3, A8), dazu aus der Zeile `Stapel:` die Karte des Stapels (Issue #3634, Plan
+ * #3395 E11) als weiteres Dokument der Art `stapel`. Liefert die Auswertung samt `fehler`, oder
+ * null, wenn die Karte keine der beiden Zeilen traegt oder selbst ein Dokument ist: Der Zug eines
+ * `[Plan]`- oder `[Fachlich]`-Dokuments loest nichts aus, der einer Idee nichts fuer ihren
+ * Stapel. Wirft nie.
  */
 async function ursprungDesPakets(tracker, id) {
   let karte;
@@ -1737,7 +1808,17 @@ async function ursprungDesPakets(tracker, id) {
   }
   if (istPlan(karte.title) || istFachlich(karte.title)) return null;
   const planNr = herkunftNummern(karte.body ?? "", "Plan")[0];
-  if (planNr === undefined) return null;
+  const stapelNr = istIdee(karte.title) ? undefined : herkunftNummern(karte.body ?? "", "Stapel")[0];
+  if (stapelNr === undefined) return planNr === undefined ? null : planDesPakets(tracker, planNr);
+  const ergebnis = planNr === undefined
+    ? { plan: null, durch: false, grund: null, fehlend: [], dokumente: [], fehler: [] }
+    : await planDesPakets(tracker, planNr);
+  const stapel = await stapelNachziehen(tracker, stapelNr);
+  return { ...ergebnis, dokumente: [...ergebnis.dokumente, stapel.dokument], fehler: [...ergebnis.fehler, ...stapel.fehler] };
+}
+
+/** Plan und Anforderung des Pakets. Wirft nie. */
+async function planDesPakets(tracker, planNr) {
   try {
     return await ursprungNachziehen(tracker, planNr);
   } catch (e) {
@@ -1749,25 +1830,27 @@ async function ursprungDesPakets(tracker, id) {
 /**
  * Zieht nach dem Zug des Pakets dessen Ursprungsdokumente nach und nennt sie im Bericht
  * dieses Laufs (Issue #1286, Plan #1283 A1, A3, A8, A9, E6, E7). Liefert die Auswertung samt
- * `fehler` fuer die Ausgabe, oder null, wenn das Paket keine `Plan:`-Zeile traegt.
+ * `fehler` fuer die Ausgabe, oder null, wenn das Paket weder `Plan:`- noch `Stapel:`-Zeile traegt.
  *
- * Der Abschnitt entsteht nur, wenn der Plan durch ist oder das Nachziehen scheiterte, und
- * nur, wenn der Bericht noch keinen traegt: Eine Wiederholung saehe die Dokumente schon in
- * In review und meldete „lag bereits“ statt „gewandert“. Kein Fehler hier aendert den
- * Exit-Code (A8) — das Paket liegt schon in In review. Plan und Anforderung bekommen keinen
- * Kommentar (E7); ihre Zuege buchen weder Wegmarke noch Bewegung (E9).
+ * Der Abschnitt entsteht nur, wenn der Plan durch ist, die Karte des Stapels wandert oder das
+ * Nachziehen scheiterte, und nur, wenn der Bericht noch keinen traegt: Eine Wiederholung saehe
+ * die Dokumente schon in In review und meldete „lag bereits“ statt „gewandert“. Kein Fehler hier
+ * aendert den Exit-Code (A8) — das Paket liegt schon in In review. Plan und Anforderung bekommen
+ * keinen Kommentar (E7); ihre Zuege buchen weder Wegmarke noch Bewegung (E9).
  */
 async function ursprungMelden(tracker, id, laufZeile) {
   const ergebnis = await ursprungDesPakets(tracker, id);
-  if (ergebnis === null || ergebnis.plan === null) return ergebnis;
-  if (!ergebnis.durch && ergebnis.fehler.length === 0) return ergebnis;
+  // Ohne Plan und ohne Dokument war schon das Paket selbst nicht lesbar.
+  if (ergebnis === null || (ergebnis.plan === null && ergebnis.dokumente.length === 0)) return ergebnis;
+  const stapelWandert = ergebnis.dokumente.some((d) => d.art === "stapel" && d.aktion === "wandert");
+  if (!ergebnis.durch && !stapelWandert && ergebnis.fehler.length === 0) return ergebnis;
 
   try {
     const kommentare = await tracker.kommentareStreng(id);
     const ziel = kommentare.findLast((c) => traegtLaufZeile(c.body, laufZeile));
     if (ziel?.id == null) throw new BoardError(t("berichtNichtGefunden"));
     if (ursprungAbtrennen(ziel.body).abschnitt === null) {
-      await tracker.ersetzeKommentar(id, ziel.id, ursprungEinhaengen(ziel.body, ursprungAbschnittText(ergebnis)));
+      await kommentarErsetzenOderAnlegen(tracker, id, ziel.id, ursprungEinhaengen(ziel.body, ursprungAbschnittText(ergebnis)));
     }
   } catch (e) {
     ergebnis.fehler.push({ id: kartenSchluessel(id), art: t("ursprungAbschnittNichtGeschrieben"), grund: e.message });
@@ -1842,7 +1925,8 @@ export function standAbzuraeumen(labels, getragen, ziel) {
  * getragene Name derselben Sache in der anderen Sprache (`standAbzuraeumen`).
  *
  * Wiederholbar wie `berichtAblegen`: gleicher Inhalt -> nichts geschrieben, anderer ->
- * ersetzt, nie ein zweiter. Darum wird STRENG gelesen, und zwar vor jedem Schreiben — ein
+ * ersetzt, nie ein zweiter — ausser das Board weist das Ersetzen eines fremden Kommentars mit
+ * 403 ab, dann loest ein neuer ihn ab (Issue #3436). Darum wird STRENG gelesen, und zwar vor jedem Schreiben — ein
  * leer gelesener Stand legte einen zweiten Laufstand an. Die Labelnamen kommen allein aus
  * der Config; ein am Board fehlendes Label meldet der Adapter.
  */
@@ -1871,26 +1955,29 @@ export async function issueStand(tracker, config, args) {
   }
   const getragen = (await tracker.getIssue(id))?.labels ?? [];
 
+  // Erst der Laufstand, dann die Labels (Issue #3436): Scheitert das Schreiben des Kommentars,
+  // steht kein Label ohne seinen Laufstand. Ein fremder Laufstand, dessen Ersetzen das Board mit
+  // 403 abweist, wird durch einen neuen abgeloest; beim naechsten Schreiben gilt der juengste.
+  const staende = kommentare.filter((c) => istLaufstand(c.body));
+  let kommentar;
+  // Verglichen wird nur mit dem juengsten Laufstand, dem massgeblichen (Issue #3472).
+  if (staende.length > 0 && vergleichbar(staende.at(-1).body) === vergleichbar(neu)) {
+    kommentar = "unveraendert";
+  } else if (staende.length > 0) {
+    const alt = staende.at(-1);
+    if (alt.id == null) fail(t("standOhneKommentarId", { id }));
+    kommentar = (await kommentarErsetzenOderAnlegen(tracker, id, alt.id, neu)).ergebnis;
+  } else {
+    await tracker.commentIssue(id, neu);
+    kommentar = "angelegt";
+  }
+
   // Erst abnehmen, dann setzen: So haengen nie zwei Laufstand-Labels zugleich.
   const ziel = labels[zustand];
   for (const name of standAbzuraeumen(labels, getragen, ziel)) {
     await tracker.labelIssue(id, name, "remove");  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: erst abnehmen, dann setzen; Labels einer Karte nacheinander
   }
   if (ziel) await tracker.labelIssue(id, ziel, "add");
-
-  const staende = kommentare.filter((c) => istLaufstand(c.body));
-  let kommentar;
-  if (staende.some((c) => vergleichbar(c.body) === vergleichbar(neu))) {
-    kommentar = "unveraendert";
-  } else if (staende.length > 0) {
-    const alt = staende.at(-1);
-    if (alt.id == null) fail(t("standOhneKommentarId", { id }));
-    await tracker.ersetzeKommentar(id, alt.id, neu);
-    kommentar = "ersetzt";
-  } else {
-    await tracker.commentIssue(id, neu);
-    kommentar = "angelegt";
-  }
   out({ ok: true, id, zustand, kommentar });
 }
 
@@ -1911,6 +1998,7 @@ export const AUFTRAG_BACKLOG_TEXTE = {
   idee: (id) => t("backlogIdee", { id }),
   plan: (id) => t("backlogPlan", { id }),
   mensch: () => t("backlogMensch"),
+  stapel: () => t("backlogStapel"),
   klaeren: () => t("backlogKlaeren", { label: labelName("klaeren") }),
   // SYNC: `GESCHUETZT_LABEL_GATE_TEXT` in kit/night.mjs (Issue #1046, #1052).
   geschuetzt: () => t("backlogGeschuetzt", { label: labelName("geschuetzt") }),
@@ -1923,6 +2011,7 @@ const AUFTRAG_PRAEFIXE = [
   [istIdee, "idee"],
   [istPlan, "plan"],
   [istMensch, "mensch"],
+  [istStapel, "stapel"],
 ];
 const AUFTRAG_SPALTEN = new Set(["ready", "in_progress"]);
 // Die Spalten, in denen eine Voraussetzung unerfuellt ist (Issue #1149); jede andere Lage
@@ -2613,13 +2702,16 @@ export async function issueAuftrag(tracker, args, geschuetzt) {
 //
 // Ein leerer Body ist ein harter Fehler statt eines stillen No-ops — ein
 // versehentlich geleerter Issue-Body ist nicht wiederherstellbar.
-export async function issueUpdate(tracker, args) {
+//
+// `schreiben(id, body)` ersetzt das Schreiben am Tracker: Im Board-Dialog prueft der Einstieg davor,
+// ob ein Mensch den Text inzwischen geaendert hat (Issue #3593).
+export async function issueUpdate(tracker, args, schreiben = (id, body) => tracker.updateIssue(id, { body })) {
   const id = args._[0];
   if (!id) fail(t("idErforderlich", { aufruf: 'issue update <id> --body "..."' }));
   const neu = await leseTextQuelle(args.body, args["body-file"], "body");
   // Seit Plan #638 (A15) ohne Pruefvorgabe-Leitplanke: Der Body wird geschrieben, wie
   // er kommt.
-  await tracker.updateIssue(id, { body: neu });
+  await schreiben(id, neu);
   out(await mitAbhaengigkeitsHinweisen({ ok: true, id }, neu, tracker));
 }
 

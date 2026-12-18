@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { normalisiereConfig } from "./config-namen.mjs";
 import { text } from "./namen.mjs";
+import { hauptkopieDesWorktrees } from "./fester-ort.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -302,6 +303,21 @@ function mischeBlattfelder(bisher, wert, blaetter, feld, ignored) {
 }
 
 /**
+ * `toolbox.tokenFile` waehlt den Schluessel und damit das Projekt an der Tafel, darum gilt es nur aus
+ * der persoenlichen Datei (Issue #3582): In der versionierten koennte jeder mit Schreibrecht die Karten
+ * in sein eigenes Projekt an derselben Tafel lenken. Ein Pfad allein aus der gemeinsamen Datei wandert
+ * nach `toolbox.tokenFileGeteilt`; daran bricht `resolveToolboxToken` ab, statt still mit dem naechsten
+ * Zugang des Rechners an ein anderes Projekt zu schreiben. `config` ist die gemischte Config, `local`
+ * die persoenliche oder null. Der Runner importiert die Funktion von hier.
+ * SYNC: kit/settings.mjs laesst den gemeinsamen Pfad in seiner Kopie von mergeWorkflowConfig ebenso weg.
+ */
+export function zugangNurPersoenlich(config, local) {
+  if (!config.toolbox?.tokenFile || local?.toolbox?.tokenFile !== undefined) return config;
+  const { tokenFile, ...toolbox } = config.toolbox;
+  return { ...config, toolbox: { ...toolbox, tokenFileGeteilt: tokenFile } };
+}
+
+/**
  * Beide Dateien werden vor dem Mischen auf die deutschen Namen gebracht (Issue #1435, Plan
  * #1420 E10): Erst dann ueberschreibt ein englischer Name der persoenlichen Datei den
  * deutschen der geteilten. `hinweise` nennt jede Doppelung beider Namen in einer Datei.
@@ -310,7 +326,7 @@ export function mergeWorkflowConfig(sharedRoh, localRoh) {
   const { config: shared, hinweise } = normalisiereConfig(sharedRoh);
   const config = { ...shared };
   const ignored = [];
-  if (!localRoh) return { config, ignored, hinweise };
+  if (!localRoh) return { config: zugangNurPersoenlich(config, null), ignored, hinweise };
   const { config: local, hinweise: lokaleHinweise } = normalisiereConfig(localRoh, { sprache: shared.language ?? shared.sprache });
   hinweise.push(...lokaleHinweise);
 
@@ -325,7 +341,7 @@ export function mergeWorkflowConfig(sharedRoh, localRoh) {
       ignored.push(feld);
     }
   }
-  return { config, ignored, hinweise };
+  return { config: zugangNurPersoenlich(config, local), ignored, hinweise };
 }
 
 // Die persoenliche Config neben der geteilten. Fehlt sie, aendert sich nichts; ist sie
@@ -369,30 +385,6 @@ function echterPfad(pfad) {
   } catch {
     return resolve(pfad);
   }
-}
-
-/**
- * Die Hauptkopie des verknuepften Worktrees `wurzel`, oder null. Wie `hauptkopieVonWorktree` in
- * kit/board/arbeitskopie.mjs, aber mit zwei Proben gegen einen umgebogenen `.git`-Verweis (Issue
- * #2790): Das git-Verzeichnis des Worktrees muss unter `<common>/worktrees/` liegen, wohin die
- * Sitzung nicht schreibt, und seine Datei `gitdir` muss auf genau diesen Worktree zurueckzeigen.
- */
-function hauptkopieDesWorktrees(wurzel) {
-  const res = spawnSync("git", ["rev-parse", "--git-dir", "--git-common-dir"], { cwd: wurzel, encoding: "utf-8" });
-  if (res.status !== 0 || typeof res.stdout !== "string") return null;
-  const [gitDir, commonDir] = res.stdout.split("\n").map((zeile) => zeile.trim());
-  if (!gitDir || !commonDir) return null;
-  const git = echterPfad(resolve(wurzel, gitDir));
-  const common = echterPfad(resolve(wurzel, commonDir));
-  if (git === common || dirname(git) !== join(common, "worktrees")) return null;
-  let rueck;
-  try {
-    rueck = readFileSync(join(git, "gitdir"), "utf-8").trim();
-  } catch {
-    return null;
-  }
-  if (echterPfad(resolve(git, rueck)) !== echterPfad(join(wurzel, ".git"))) return null;
-  return dirname(common);
 }
 
 /** Das Board der Hauptkopie `haupt` nach ihrer eigenen Config, oder null ohne lokalen Tracker. */
@@ -605,6 +597,10 @@ export function normalizeComments(rawComments) {
       body: String(c.body ?? ""),
       createdAt: String(c.createdAt ?? c.created_at ?? ""),
       id: kommentarIdAus(c),
+      // Das Feld, an dem die Toolbox einen Beitrag der KI kennzeichnet (Issue #3513, Plan #3510
+      // A9, V2). Nur ein echter Wahrheitswert gilt; sonst fehlt es, und die Leser bleiben beim
+      // Vergleich mit dem Konto.
+      ...(typeof c.vonKi === "boolean" ? { vonKi: c.vonKi } : {}),
     }))
     .filter((c) => c.body !== "");
 }
@@ -617,6 +613,31 @@ export function normalizeComments(rawComments) {
 function kommentarIdAus(c) {
   if (typeof c.url === "string") return c.url.match(/#issuecomment-(\d+)/)?.[1] ?? null;
   return c.id === undefined || c.id === null ? null : String(c.id);
+}
+
+/**
+ * Ersetzt einen Kommentar; weist das Board das Ersetzen mit HTTP 403 ab, legt es stattdessen
+ * einen neuen mit demselben Text an (Issue #3436).
+ *
+ * Das Toolbox-Board laesst einen Kommentar nur von seinem Autor aendern. Nach einem Wechsel des
+ * Zugangs, mit dem das Kit schreibt, ist es nicht mehr der Autor seiner aelteren Kommentare, und
+ * jedes Ersetzen scheiterte. Der neue Kommentar traegt denselben Marker; die Verwender lesen den
+ * juengsten mit dem Marker, beim naechsten Schreiben ist das der eigene. Jeder andere Fehler
+ * bleibt ein Fehler. Nicht fuer Stellen, an denen ein zweiter Kommentar etwas anderes hiesse als
+ * ein neuerer Stand derselben Sache.
+ *
+ * Rueckgabe `{ ergebnis: "ersetzt" }` oder `{ ergebnis: "angelegt", kennung }` mit der Kennung,
+ * die `commentIssue` liefert (nur der Toolbox-Tracker, sonst `null`).
+ */
+export async function kommentarErsetzenOderAnlegen(tracker, id, kommentarId, text) {
+  try {
+    await tracker.ersetzeKommentar(id, kommentarId, text);
+    return { ergebnis: "ersetzt" };
+  } catch (e) {
+    if (e?.status !== 403) throw e;
+  }
+  const kennung = await tracker.commentIssue(id, text);
+  return { ergebnis: "angelegt", kennung: kennung ?? null };
 }
 
 // Normalisiert das Anlagedatum eines Issues auf den Kalendertag `JJJJ-MM-TT`

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A new project sets 8 settings; it can set 87 more.
+// A new project sets 8 settings; it can set 92 more.
 // Example file for .claude/workflow.config.json: every setting a project can set, with the sentence from the settings page.
 // The kit never reads this file, and every update renews it — changes made here are lost.
 // The settings needed at setup are active with example values; all others are commented out with their default.
@@ -367,9 +367,19 @@
     // "enabled": false,
     // The consent to stage 2: from a reviewed and clarified requirement the pacer starts plan, review of the plan and work packages. Default: `false`. Lets the pacer also start plan and packages from a clarified requirement; set it when that should go on without a start too.
     // "stage2": false,
+    // The consent to stage 3: when tasks a human has approved for implementation are ready, the pacer starts implementing them on its own. Default: `false`. Lets the pacer also implement approved tasks on its own; set it when approved work should no longer wait for you to start it.
+    // "stage3": false,
+    // The consent to the pacer's preparation: with it the pacer clarifies new ideas, prepares open questions with a recommendation for the app, works in answers and goes the chosen way, even without remote operation; without it the human discusses ideas and open questions with the AI on their own computer. Default: `false`. Lets the pacer clarify new ideas and prepare open questions for the app; set it when the business side should answer without an AI of its own.
+    // "preparation": false,
+    // Time of the consent to the preparation in UTC, such as 2026-12-16T08:00:00.000Z; the settings page sets it when pacer.preparation is switched on and removes it when it is switched off. Default: none — without it the first pass with the consent applies. Separates new ideas from older ones, which the pacer clarifies only on request; do not set it by hand, switching the consent on in the app does that.
+    // "preparationSince": "",
+    // The model with which the pacer prepares ideas and questions, works in answers and replies in conversations. Default: none — without it the model of the other runs applies. Decides the model of the preparation; set it when it should run on a model other than reviewing, planning and implementing.
+    // "preparationModel": "",
+    // How many tasks an implementation started by the pacer works on at most. Values: from 1. Default: none — without it the limit of the start by hand applies. Limits how many tasks an implementation started by the pacer works on; set it when it should implement fewer per pass than a start by hand.
+    // "maxTasks": 0,
     // Fixed interval in minutes at which the pacer takes its turn in addition to the end of every run. Values: from 1. Default: `60`. Changes how often the pacer gets its turn besides the end of a run; set it when it should look more or less often.
     // "intervalMinutes": 60,
-    // Interval in minutes at which the pacer looks for new ideas, answers and conversation turns in remote operation. Values: from 1. Default: `2`. Changes how quickly the pacer reacts to new ideas and answers in remote operation; set it when it should look more or less often.
+    // Interval in minutes at which the pacer checks whether preparation is due: new ideas, answers, conversation turns and open questions. Values: from 1. Default: `2`. Changes how quickly the pacer reacts to new ideas and answers; set it when it should look more or less often.
     // "dialogMinutes": 2,
     // The computer the pacer runs on, the same for all computers of the project. Default: none — without it no computer paces. Without it no machine runs the pacer; enter the machine the pacer should run on.
     // "machine": ""

@@ -53,6 +53,8 @@
   "pacer": {
     "enabled": false,
     "stage2": false,
+    "stage3": false,
+    "preparation": false,
     "dailyCostUsd": 20,
     "intervalMinutes": 60
   },

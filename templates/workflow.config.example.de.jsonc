@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Ein neues Projekt setzt 8 Einstellungen; 87 weitere kann es setzen.
+// Ein neues Projekt setzt 8 Einstellungen; 92 weitere kann es setzen.
 // Beispieldatei zu .claude/workflow.config.json: jede Einstellung, die ein Projekt setzen kann, mit dem Satz der Einstellungsseite.
 // Das Kit liest diese Datei nie, und jedes Update erneuert sie — Änderungen hier gehen verloren.
 // Aktiv stehen die Einstellungen, die beim Einrichten nötig sind, mit Beispielwerten; alle übrigen stehen auskommentiert mit ihrer Vorgabe.
@@ -367,9 +367,19 @@
     // "enabled": false,
     // Die Zustimmung zu Ausbaustufe 2: Aus einer geprüften und geklärten Anforderung stößt der Taktgeber Plan, Prüfung des Plans und Arbeitspakete an. Vorgabe: `false`. Lässt den Taktgeber aus einer geklärten Anforderung auch Plan und Pakete anstoßen; setzen, wenn auch das ohne Anstoß weitergehen soll.
     // "stage2": false,
+    // Die Zustimmung zu Ausbaustufe 3: Liegen Aufgaben bereit, die ein Mensch zum Umsetzen freigegeben hat, startet der Taktgeber ihre Umsetzung von selbst. Vorgabe: `false`. Lässt den Taktgeber freigegebene Aufgaben auch von selbst umsetzen; setzen, wenn Freigegebenes nicht mehr auf deinen Start warten soll.
+    // "stage3": false,
+    // Die Zustimmung zur Vorarbeit des Taktgebers: Mit ihr klärt der Taktgeber neue Ideen, bereitet offene Fragen mit Empfehlung für die App vor, arbeitet Antworten ein und geht den gewählten Weg, auch ohne Fernbetrieb; ohne sie bespricht der Mensch Ideen und offene Fragen selbst mit der KI auf seinem Rechner. Vorgabe: `false`. Lässt den Taktgeber neue Ideen klären und offene Fragen für die App vorbereiten; setzen, wenn der Fachbereich ohne eigene KI antworten soll.
+    // "preparation": false,
+    // Zeitpunkt der Zustimmung zur Vorarbeit in UTC, etwa 2026-12-16T08:00:00.000Z; die Einstellungsseite setzt ihn beim Einschalten von pacer.preparation und entfernt ihn beim Ausschalten. Vorgabe: keiner — ohne ihn gilt der erste Durchgang mit Zustimmung. Trennt neue Ideen von älteren, die der Taktgeber nur auf Anstoß klärt; nicht von Hand setzen, das übernimmt das Einschalten in der App.
+    // "preparationSince": "",
+    // Das Modell, mit dem der Taktgeber Ideen und Fragen aufbereitet, Antworten einarbeitet und im Gespräch antwortet. Vorgabe: keines — ohne Angabe gilt das Modell der übrigen Läufe. Bestimmt das Modell der Vorarbeit; setzen, wenn sie mit einem anderen Modell laufen soll als Prüfen, Planen und Umsetzen.
+    // "preparationModel": "",
+    // Wie viele Aufgaben eine vom Taktgeber gestartete Umsetzung höchstens bearbeitet. Werte: ab 1. Vorgabe: keine — ohne sie gilt die Grenze des Starts von Hand. Begrenzt, wie viele Aufgaben eine vom Taktgeber gestartete Umsetzung bearbeitet; setzen, wenn er je Durchgang weniger umsetzen soll als ein Start von Hand.
+    // "maxTasks": 0,
     // Fester Abstand in Minuten, in dem der Taktgeber zusätzlich zum Ende jedes Laufs an der Reihe ist. Werte: ab 1. Vorgabe: `60`. Ändert, wie oft der Taktgeber außer am Ende eines Laufs an die Reihe kommt; setzen, wenn er öfter oder seltener nachsehen soll.
     // "intervalMinutes": 60,
-    // Abstand in Minuten, in dem der Taktgeber im Fernbetrieb nach neuen Ideen, Antworten und Gesprächszügen sieht. Werte: ab 1. Vorgabe: `2`. Ändert, wie schnell der Taktgeber im Fernbetrieb auf neue Ideen und Antworten reagiert; setzen, wenn er öfter oder seltener nachsehen soll.
+    // Abstand in Minuten, in dem der Taktgeber nachsieht, ob Vorarbeit ansteht: neue Ideen, Antworten, Gesprächszüge und offene Fragen. Werte: ab 1. Vorgabe: `2`. Ändert, wie schnell der Taktgeber auf neue Ideen und Antworten reagiert; setzen, wenn er öfter oder seltener nachsehen soll.
     // "dialogMinutes": 2,
     // Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe. Vorgabe: keiner — ohne ihn taktet kein Rechner. Ohne ihn taktet kein Rechner; den Rechner eintragen, auf dem der Taktgeber laufen soll.
     // "machine": ""

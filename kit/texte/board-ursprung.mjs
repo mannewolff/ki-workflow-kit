@@ -13,7 +13,8 @@
 /**
  * Die Gruende der Auswertung je Sprache. Vertragswerte bleiben ausserhalb (E14): die Werte
  * von `aktion` (`wandert`, `bleibt`, `lag bereits in <Spalte>`, kit/board/dokumente.mjs liest
- * sie zurueck), von `art` der Dokumente und die Spaltennamen.
+ * sie zurueck), von `art` der Dokumente und die Spaltennamen. Die Texte mit `po` am Anfang
+ * bilden den Kommentar an der Karte eines Stapels (Issue #3634).
  */
 export const TEXTE = Object.freeze({
   de: Object.freeze({
@@ -33,6 +34,14 @@ export const TEXTE = Object.freeze({
     allePlaeneDurch: "alle Pläne der Anforderung sind durch",
     allePaketeDurch: "alle Pakete liegen in In review oder Done",
     nichtBewegt: "Dokument nicht bewegt",
+    stapelOhneAufgaben: "Stapel #{id} hat keine Aufgaben",
+    stapelNichtDurch: "Stapel #{id} nicht umgesetzt: {liste}",
+    alleAufgabenUmgesetzt: "alle Aufgaben des Stapels liegen in In review oder Done",
+    stapelKommentarFehlt: "nach In review gewandert, aber Kommentar zu den offenen Ideen nicht geschrieben",
+    poStapelUmgesetzt: "Alle Aufgaben aus dieser Fundliste sind umgesetzt. Die Karte liegt darum jetzt in In review.",
+    poStapelIdeenOffen: "Diese Ideen aus der Fundliste sind noch offen und gehen ihren eigenen Weg:",
+    poStapelKeineIdeeOffen: "Aus der Fundliste ist keine Idee mehr offen.",
+    poStapelSchritt: "Prüfe die umgesetzten Aufgaben. Sind alle abgenommen, zieh auch diese Karte nach Done.",
   }),
   en: Object.freeze({
     nichtFeststellbar: "not determinable: {grund}",
@@ -51,5 +60,13 @@ export const TEXTE = Object.freeze({
     allePlaeneDurch: "all plans of the requirement are done",
     allePaketeDurch: "all packages are in In review or Done",
     nichtBewegt: "document not moved",
+    stapelOhneAufgaben: "intake #{id} has no tasks",
+    stapelNichtDurch: "intake #{id} not implemented: {liste}",
+    alleAufgabenUmgesetzt: "all tasks of the intake are in In review or Done",
+    stapelKommentarFehlt: "moved to In review, but comment on the open ideas not written",
+    poStapelUmgesetzt: "All tasks from this findings list are implemented. That is why the card is now in In review.",
+    poStapelIdeenOffen: "These ideas from the findings list are still open and go their own way:",
+    poStapelKeineIdeeOffen: "No idea from the findings list is open any more.",
+    poStapelSchritt: "Check the implemented tasks. Once all are accepted, move this card to Done as well.",
   }),
 });

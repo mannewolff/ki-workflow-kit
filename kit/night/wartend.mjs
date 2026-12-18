@@ -39,7 +39,7 @@ import { pathToFileURL } from "node:url";
 
 import { ZUSTAND, NACHBAR_DIR, log, board, boardHerkunft, boardRoh, einheitAnlegen, einheitErgaenzen, ersteZeile, gitClean,
   gitReste, gitResteAusnahmen, gitRestePathspec, gleichzeitigFelder, hefteStoppGrund, hoechstePrueflaeufe, hefteStoppGrundAnLauf, lastCommitHash,
-  merkeHartenStopp, resteText, schrittBeginnen, schrittEnden, schrittOeffnen, schreibeErgebnisstand, vermerkeOhneArbeit, vorgangAbschliessen, KIT_MODELLE } from "./grundlagen.mjs";
+  merkeHartenStopp, resteText, schrittBeginnen, schrittEnden, schrittOeffnen, schreibeErgebnisstand, vermerkeOhneArbeit, vorgangAbschliessen, auswahlFilter, KIT_MODELLE } from "./grundlagen.mjs";
 import { LAUF_KONTEXT, RECHNER, REGEL_ANMELDUNG, anhaltenLaeuft, anhaltenVermerken, ausfallEndzeitSetzen, ausfallMelden,
   exitText, hatSitzungsereignis, laufVermerken, standSetzen } from "./laufstand.mjs";
 import { abschlussDesLaufs, kartenpruefungAktiv, kartenpruefungStarten, uebertragungNachPaket, uebertragungStarten, umsetzungLockNehmen, kitStandAbgeben, kitStandInBaum, prozessLaeuft, worktreeEntfernen,
@@ -114,8 +114,18 @@ function kitLabel(sache, rueckfall) {
 // geht weiter: Fehlen ist erlaubt, kaputt sein nicht.
 const proTeil = await import("../board/pro.mjs").catch(() => null);
 const PARALLEL = proTeil ? await proTeil.proLaden("parallel") : null;
-const { kandidatenWaehlen, paketAnlegen, paketAuswerten, protokolleZurueck, restzeit, uebernehmen,
+const { kandidatenWaehlen, paketAnlegen, paketAuswerten, protokolleZurueck, restzeit, rueckstellungTeilFuerPo, uebernehmen,
   wartenderVermerk, wartendFesthalten, wartendeLesen, wartendLoesen, wartendVerwerfen } = PARALLEL ?? {};
+// Die Bremse und die Eintraege der dritten Ausbaustufe (Issue #3495, Plan #3487, E5, E11): der Pro-Teil
+// `pacer`, geladen erst beim Start des Umsetzungslaufs (`taktgeberLaden`) und nur, wenn der Taktgeber
+// ihm eine Kartenliste mitgibt — beim Laden dieses Moduls stuende er in einem Importkreis. Ohne ihn bremst nichts.
+let TAKTGEBER = null;
+
+/** Laedt den Pro-Teil `pacer` fuer einen Lauf mit Kartenliste (Issue #3495), einmal je Prozess. */
+async function taktgeberLaden(args) {
+  if (TAKTGEBER || !proTeil || !Array.isArray(args?.taktAufgaben)) return;
+  TAKTGEBER = await proTeil.proLaden("pacer");
+}
 
 /**
  * Ohne den Pro-Teil `parallel` gilt die Zahl gleichzeitiger Pakete wie 1 (Issue #2015, #1995
@@ -152,11 +162,13 @@ const {
   istPlan: isPlan,
   istIdee: isIdee,
   istMensch: isMensch,
+  istStapel: isStapel,
 } = await import(pathToFileURL(join(NACHBAR_DIR, "board", "dokumente.mjs")).href).catch(() => ({
   istFachlich: boardTeilFehlt("dokumente.mjs", "teilPraefix", { praefix: "[Requirement]" }),
   istPlan: boardTeilFehlt("dokumente.mjs", "teilPraefix", { praefix: "[Plan]" }),
   istIdee: boardTeilFehlt("dokumente.mjs", "teilPraefix", { praefix: "[Idea]" }),
   istMensch: boardTeilFehlt("dokumente.mjs", "teilPraefix", { praefix: "[Human]" }),
+  istStapel: boardTeilFehlt("dokumente.mjs", "teilPraefix", { praefix: "[Intake]" }),
 }));
 // Die Labels mit Freigaberecht samt ihrer Erkennung unter beiden Namen ebenso (Issue #1424,
 // Plan #1420 E8). Fehlt der Teil, bleiben die beiden Namen leer: Jede Pruefung, nach der sie
@@ -183,7 +195,10 @@ const VORGABEN = Object.freeze({ board, boardRoh, leseKarte, gitClean, gitReste,
   // selben Prozess nie den Baum des Aufrufers in den Stash legt.
   resteInStash: (top, cwd) => resteInStash(top, cwd),
   // Der Abbau einer Arbeitskopie (Issue #2936): einsetzbar, damit ein Test die Frist ohne Wartezeit zeigt.
-  worktreeEntfernen: (pfad, repoRoot) => worktreeEntfernen(pfad, repoRoot) });
+  worktreeEntfernen: (pfad, repoRoot) => worktreeEntfernen(pfad, repoRoot),
+  // Die Bremse und der Eintrag an der Karte aus dem Pro-Teil `pacer` (Issue #3495, E5, E11).
+  bremse: (repoRoot) => (TAKTGEBER ? TAKTGEBER.umsetzungBremse({ repoRoot, jetzt: abh.jetzt() }) : null),
+  taktgeberEintrag: taktgeberEintragSchreiben });
 const abh = { ...VORGABEN };
 
 /**
@@ -465,6 +480,21 @@ export function warnWennLabelNirgendsVorkommt(ctx, ready) {
   log(t("labelTippfehler"));
 }
 
+// Die Titel-Gates der Karten, die keine Sitzung umsetzt, in ihrer Pruefreihenfolge: Erkennung,
+// Schluessel der Texte (`gate<Art>`, `gate<Art>Log`, `poGate<Art>Was|Handlung`) und ob der
+// Kommentar die Kartennummer nennt. Der Menschenschritt (Issue #984): Die Aufgabe liegt
+// ausserhalb des Repositories, kein Zug einer Sitzung erledigt sie; der Kommentar sagt
+// ausdruecklich, dass die Karte wartet und nicht gescheitert ist — sonst sieht sie im Backlog
+// aus wie ein gescheitertes Paket. Die Karte eines Stapels aus /intake (Issue #3629, Plan #3395
+// E1) ist ein Dokument, keine Aufgabe; SYNC: AUFTRAG_BACKLOG_TEXTE.stapel in kit/board/dokumente.mjs.
+const PRAEFIX_GATES = [
+  [(titel) => isFachlich(titel), "Fachlich", true],
+  [(titel) => isIdee(titel), "Idee", true],
+  [(titel) => isPlan(titel), "Plan", true],
+  [(titel) => isMensch(titel), "Mensch", false],
+  [(titel) => isStapel(titel), "Stapel", false],
+];
+
 /**
  * Die sieben Gruende, aus denen ein Ready-Issue nicht implementiert wird (Issue #404, #984).
  *
@@ -474,10 +504,10 @@ export function warnWennLabelNirgendsVorkommt(ctx, ready) {
  * ganzen Kommentar baut `gateVermerk`. Der Aufrufer verschiebt das Issue danach ins Backlog;
  * welcher Grund gilt, entscheidet allein diese Funktion.
  *
- * Der volle Body wird erst geholt, wenn die fuenf Titel- und Label-Gates durch sind.
+ * Der volle Body wird erst geholt, wenn die Titel- und Label-Gates durch sind.
  * Ihn vorher zu laden waere ein Board-Aufruf je Issue, das ohnehin ausscheidet.
  *
- * SYNC: Die fuenf Backlog-Kommentare der Titel- und Label-Gates stehen ohne das Praefix
+ * SYNC: Die Backlog-Kommentare der Titel- und Label-Gates stehen ohne das Praefix
  * `Nachtlauf: ` als `AUFTRAG_BACKLOG_TEXTE` in kit/board.mjs (`issue auftrag`, Issue
  * #1023). Wer einen hier aendert, aendert ihn dort mit — der Gleichlauf-Test in
  * test/ablauf-board-dokumente-auftrag.test.mjs vergleicht beide Seiten.
@@ -487,25 +517,12 @@ export function pruefeIssueGates(top, { gleichzeitig = false, unterwegs = null }
   // ihm — kein Kommentar, kein Zug, nur die Logzeile; der Aufrufer laesst sie aus.
   const fremd = fremderHalter(top);
   if (fremd) return { art: "fremdLaeuft", auslassen: true, log: t("fremdLaeuftLog", { id: top.id, laufId: fremd.laufId }) };
-  if (isFachlich(top.title)) {
-    return { log: t("gateFachlichLog", { id: top.id }), kommentar: nachtlauf("gateFachlich", { id: top.id }),
-      po: poTeil("poGateFachlichWas", "poGateFachlichHandlung", { id: top.id }) };
-  }
-  if (isIdee(top.title)) {
-    return { log: t("gateIdeeLog", { id: top.id }), kommentar: nachtlauf("gateIdee", { id: top.id }),
-      po: poTeil("poGateIdeeWas", "poGateIdeeHandlung", { id: top.id }) };
-  }
-  if (isPlan(top.title)) {
-    return { log: t("gatePlanLog", { id: top.id }), kommentar: nachtlauf("gatePlan", { id: top.id }),
-      po: poTeil("poGatePlanWas", "poGatePlanHandlung", { id: top.id }) };
-  }
-  // Der Menschenschritt (Issue #984): Die Aufgabe liegt ausserhalb des Repositories, kein Zug
-  // einer Sitzung erledigt sie. Der Kommentar sagt ausdruecklich, dass die Karte wartet und
-  // nicht gescheitert ist — sonst sieht sie im Backlog aus wie ein gescheitertes Paket, und
-  // wer die Spalten beim naechsten Blick aufs Board liest, findet sie nicht mehr da, wo er sie hingelegt hat.
-  if (isMensch(top.title)) {
-    return { log: t("gateMenschLog", { id: top.id }), kommentar: nachtlauf("gateMensch"),
-      po: poTeil("poGateMenschWas", "poGateMenschHandlung") };
+  const praefixGate = PRAEFIX_GATES.find(([passt]) => passt(top.title));
+  if (praefixGate) {
+    const [, art, mitId] = praefixGate;
+    const werte = mitId ? { id: top.id } : undefined;
+    return { log: t(`gate${art}Log`, { id: top.id }), kommentar: nachtlauf(`gate${art}`, werte),
+      po: poTeil(`poGate${art}Was`, `poGate${art}Handlung`, werte) };
   }
   // Das Label bleibt dabei stehen: Es abzunehmen ist Sache des Menschen (A4).
   if (hatKlaerenLabel(top)) {
@@ -2108,11 +2125,11 @@ function rundenStandGrund(ausgang, { einheit, pruefung, res, commit }) {
  * review mit Nachweis, `wartet` beim Halt, sonst `abgebrochen` mit Grund. Nach dem Anhalten
  * steht der Stand schon (E15). Ein abgebrochenes Paket merkt sich der Lauf fuer das Gate.
  */
-function paketStandAbschliessen(top, ausgang, grund) {
+function paketStandAbschliessen(top, ausgang, grund, po = null) {
   if (anhaltenLaeuft()) return;
   const zustand = RUNDEN_STAND[ausgang] ?? "abgebrochen";
   if (zustand === "abgebrochen") ABGEBROCHENE_PAKETE.add(Number(top.id));
-  standSetzen(top.id, zustand, t("rundeBeendet", { ausgang, zeit: new Date().toISOString(), grund }));
+  standSetzen(top.id, zustand, t("rundeBeendet", { ausgang, zeit: new Date().toISOString(), grund }), po ? { po } : {});
 }
 
 /**
@@ -2194,7 +2211,8 @@ async function implementierungsSchleife(args, ctx, lauf) {
   // Schleife nimmt in diesem Lauf die naechste.
   const ausgelassen = new Set();
   Object.assign(LAUF_KONTEXT, { karte: null, kandidaten: () => umsetzungsKandidaten(ctx) });
-  while (sitzungsGrenzeFrei(args, lauf) && iterations < MAX_ITERATIONS) {
+  // An der Bremse des Taktgebers (Issue #3495) beginnt keine weitere Aufgabe.
+  while (sitzungsGrenzeFrei(args, lauf) && !lauf.bremse && iterations < MAX_ITERATIONS) {
     iterations++;
     LAUF_KONTEXT.karte = null;
     const top = naechsteKarte(ctx, lauf, ausgelassen);
@@ -2202,8 +2220,7 @@ async function implementierungsSchleife(args, ctx, lauf) {
     // Jenseits der gewaehlten Zahl bleibt die Karte unberuehrt in Ready (Plan #2393, A2): vor den
     // Gates, damit sie weder Kommentar noch Zug bekommt.
     if (!aufgabeDarfBeginnen(args, lauf, top.id)) {
-      zahlErreichtMelden(lauf);
-      ausgelassen.add(String(top.id));
+      zurueckhalten(lauf, top.id, ausgelassen);
       continue;
     }
     // Ab hier ist es die Karte des Laufs: Ein Umgebungsfehler wird an ihr vermerkt (E13).
@@ -2229,7 +2246,7 @@ async function implementierungsSchleife(args, ctx, lauf) {
     if (await gesperrtNachNachholen(lauf, top, ausgelassen)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein offener Integrationslauf geht dem Paket voraus; Pakete laufen einzeln
 
     lauf.sessions++;
-    aufgabeBegonnen(args, lauf, top.id);
+    await taktgeberBegonnen(args, top.id, aufgabeBegonnen(args, lauf, top.id));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der Eintrag gehoert zum Beginn der Karte
     log(t("session", { nummer: sessionNummer(args, lauf, top.id), max: args.max, id: top.id, titel: top.title }));
     const ausgang = await abh.runde(top, args, lauf.salvageAttempted, lauf.pruefungen);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Pakete laufen einzeln in der Hauptkopie
     // Die Eintraege der Karte fuer die Sammelmeldung (Issue #2887, E4): aus Zusammenfassung und Bericht.
@@ -2241,12 +2258,64 @@ async function implementierungsSchleife(args, ctx, lauf) {
 // --- Die Zahl der Aufgaben eines Starts (Issue #2397, Plan #2393, A2, E4 bis E7) ---
 
 /**
- * Darf die Karte noch beginnen? Ohne `--max-tasks` immer; sonst, wenn sie in diesem Lauf schon
+ * Darf die Karte noch beginnen? Mit der Kartenliste des Taktgebers nur, wenn die Bremse keinen Grund
+ * nennt (Issue #3495); dann ohne `--max-tasks` immer; sonst, wenn sie in diesem Lauf schon
  * begonnen hat — ein weiterer Anlauf zaehlt nicht neu —, oder noch Platz unter der Zahl ist.
  */
 export function aufgabeDarfBeginnen(args, lauf, id) {
+  if (!bremseFrei(args, lauf)) return false;
   if (args.maxTasks == null) return true;
   return lauf.begonnen.has(String(id)) || lauf.begonnen.size < args.maxTasks;
+}
+
+/**
+ * Die Bremse der dritten Ausbaustufe (Issue #3495, Plan #3487, E5; Fachplan #3367, Kriterien 7 und
+ * 10): Mit gesetzter Kartenliste (`args.taktAufgaben`) fragt der Lauf vor jeder weiteren Sitzung den
+ * Pro-Teil `pacer`. Nennt er einen Grund, steht er auf `lauf.bremse`, und keine Sitzung beginnt mehr;
+ * Begonnenes laeuft zu Ende. Die Zeile im Protokoll steht einmal, bei der Tagesgrenze dazu der
+ * Eintrag `kosten-taktgeber` in der Sammelmeldung und Grenze und Kosten an `aufgabenGrenze`.
+ * Ohne Liste gilt keine Bremse.
+ */
+function bremseFrei(args, lauf) {
+  if (!Array.isArray(args.taktAufgaben)) return true;
+  if (lauf.bremse) return false;
+  const bremse = abh.bremse(process.cwd());
+  if (!bremse) return true;
+  lauf.bremse = bremse;
+  if (bremse.grund !== "tagesgrenze") {
+    log(t(bremse.grund === "abgeschaltet" ? "bremseAbgeschaltetLog" : "bremseZustimmungLog"));
+    return false;
+  }
+  const werte = { kosten: bremse.kostenUsd.toFixed(2), grenze: bremse.grenzeUsd.toFixed(2) };
+  log(t("bremseTagesgrenzeLog", werte));
+  if (ZUSTAND.LAUF?.aufgabenGrenze) ZUSTAND.LAUF.aufgabenGrenze.tagesgrenze = { grenzeUsd: bremse.grenzeUsd, kostenUsd: bremse.kostenUsd };
+  laufMeldung({
+    regel: "kosten-taktgeber", gegenstand: t("bremseTagesgrenzeGegenstand"), text: t("bremseTagesgrenzeMeldung"),
+    grenze: `${werte.grenze} USD`, wert: `${werte.kosten} USD`,
+  });
+  return false;
+}
+
+/**
+ * Schreibt der Karte beim Beginn ihrer Aufgabe in den Kommentar `## Taktgeber`, dass der Taktgeber
+ * sie angestossen hat (Issue #3495, Plan #3487, E11), ueber `eintragSchreiben` aus dem Pro-Teil.
+ * Nur mit Kartenliste und geladenem Teil; ein Fehler steht im Protokoll und haelt nichts an.
+ */
+async function taktgeberEintragSchreiben(id, eintrag) {
+  if (!TAKTGEBER) return;
+  const { resolveTracker } = await import("../board/adapter.mjs");
+  await TAKTGEBER.eintragSchreiben(resolveTracker(ZUSTAND.config), String(id), eintrag);
+}
+
+/** Der Eintrag `begonnen` an der Karte (E11), nur beim ersten Beginn der Karte in diesem Lauf. */
+async function taktgeberBegonnen(args, id, neu) {
+  if (!neu || !Array.isArray(args.taktAufgaben)) return;
+  const zeit = abh.jetzt().toISOString().replace(/\.\d{3}Z$/, "Z");
+  try {
+    await abh.taktgeberEintrag(id, { art: "begonnen", zeit, id: args.anstoss ?? args.pacer ?? "?" });
+  } catch (err) {
+    log(t("taktgeberEintragFehlt", { id, fehler: ersteZeile(err.message) }));
+  }
 }
 
 /**
@@ -2259,18 +2328,37 @@ export function sitzungsGrenzeFrei(args, lauf) {
 
 /**
  * Traegt die Karte beim Start ihrer Sitzung als begonnen ein und schreibt den Stand (E5): Eine
- * ohne Sitzung gescheiterte zaehlt mit, sie scheitert erst hinter diesem Punkt.
+ * ohne Sitzung gescheiterte zaehlt mit, sie scheitert erst hinter diesem Punkt. Rueckgabe, ob die
+ * Karte in diesem Lauf zum ersten Mal beginnt.
  */
 function aufgabeBegonnen(args, lauf, id) {
+  const neu = !lauf.begonnen.has(String(id));
   lauf.begonnen.add(String(id));
-  if (args.maxTasks == null || !ZUSTAND.LAUF?.aufgabenGrenze) return;
-  ZUSTAND.LAUF.aufgabenGrenze.begonnen = [...lauf.begonnen];
-  schreibeErgebnisstand();
+  // Das Feld steht mit --max-tasks und mit der Kartenliste des Taktgebers (Issue #3491).
+  if (ZUSTAND.LAUF?.aufgabenGrenze) {
+    ZUSTAND.LAUF.aufgabenGrenze.begonnen = [...lauf.begonnen];
+    schreibeErgebnisstand();
+  }
+  return neu;
 }
 
 /** Die Nummer der Zeile `Session <i>/<k>` (E4): mit gesetzter Zahl die Position der Karte in `lauf.begonnen`. */
 function sessionNummer(args, lauf, id) {
   return args.maxTasks == null ? lauf.sessions : [...lauf.begonnen].indexOf(String(id)) + 1;
+}
+
+/**
+ * Die Karte beginnt nicht: An der Zahl bleibt sie unberuehrt in Ready und faellt aus der Auswahl
+ * dieses Laufs. An der Bremse des Taktgebers (Issue #3495) beginnt keine weitere Aufgabe — im
+ * gleichzeitigen Zweig haelt `nacht.neueStoppen` neue Pakete an, die laufenden enden.
+ */
+function zurueckhalten(lauf, id, ausgelassen, nacht = null) {
+  if (lauf.bremse) {
+    if (nacht) nacht.neueStoppen = true;
+    return;
+  }
+  zahlErreichtMelden(lauf);
+  ausgelassen.add(String(id));
 }
 
 /** Die Protokollzeile zur erreichten Zahl, einmal je Lauf. */
@@ -2282,13 +2370,16 @@ function zahlErreichtMelden(lauf) {
 
 /**
  * Das Ende eines Laufs mit gewaehlter Zahl (E6): `angehalten` bei hartem Stopp, Sperre oder
- * Anhalten, sonst `rahmen` bei erreichtem Kostenbudget oder Zeitgrenze, sonst `zahl`, wenn die
+ * Anhalten, sonst der Grund der Bremse des Taktgebers (`abgeschaltet`, `zustimmung`, `tagesgrenze`,
+ * Issue #3495), sonst `rahmen` bei erreichtem Kostenbudget oder Zeitgrenze, sonst `zahl`, wenn die
  * Grenze erreicht ist und Aufgaben uebrig sind, sonst `leer` — mit uebrigen Aufgaben `angehalten`.
  */
-export function aufgabenEnde({ angehalten, rahmen, begonnen, gewaehlt, uebrig }) {
+export function aufgabenEnde({ angehalten, bremse = null, rahmen, begonnen, gewaehlt, uebrig }) {
   if (angehalten) return "angehalten";
+  if (bremse) return bremse;
   if (rahmen) return "rahmen";
-  if (begonnen >= gewaehlt && uebrig !== 0) return "zahl";
+  // Ohne gewaehlte Zahl (Kartenliste des Taktgebers ohne --max-tasks, Issue #3491) gibt es kein Ende an der Zahl.
+  if (gewaehlt != null && begonnen >= gewaehlt && uebrig !== 0) return "zahl";
   return uebrig > 0 ? "angehalten" : "leer";
 }
 
@@ -2306,16 +2397,17 @@ function uebrigeAufgaben(ctx, lauf) {
 
 /**
  * Schreibt `ende` und `uebrig` an `aufgabenGrenze` (E6, E7), nach den Schleifen und vor dem
- * Abschluss des Laufs. Ohne `--max-tasks` bleibt der Stand ohne das Feld.
+ * Abschluss des Laufs. Ohne `--max-tasks` und ohne Kartenliste bleibt der Stand ohne das Feld.
  */
 export function aufgabenGrenzeAbschliessen(args, ctx, lauf) {
   const grenze = ZUSTAND.LAUF?.aufgabenGrenze;
-  if (args.maxTasks == null || !grenze) return;
+  if (!grenze) return;
   const uebrig = uebrigeAufgaben(ctx, lauf);
   grenze.begonnen = [...lauf.begonnen];
   grenze.uebrig = uebrig;
   grenze.ende = aufgabenEnde({
     angehalten: lauf.hardStop || lauf.lock?.ok === false || anhaltenLaeuft(),
+    bremse: lauf.bremse?.grund ?? null,
     rahmen: Boolean(ZUSTAND.LAUF.kostenbudget?.erreicht || ZUSTAND.LAUF.zeitgrenzeErreicht),
     begonnen: lauf.begonnen.size, gewaehlt: args.maxTasks, uebrig,
   });
@@ -2526,6 +2618,8 @@ export function eintraegeDerKarte(id, pruefung, fertig) {
  * Karte des Laufs. Ein Fehlschlag haelt nichts an, die Eintraege bleiben in der Ablage liegen.
  */
 export function sammelmeldungAmLaufende() {
+  // Ohne bestaetigte Aufgabentafel bleiben die Eintraege in der Ablage (Issue #3453, Plan #3442 E11).
+  if (ZUSTAND.TAFEL_GESPERRT) return null;
   const lauf = meldungsLauf();
   if (!lauf || abh.meldungEintraege(lauf).length === 0) return null;
   const res = abh.boardRoh("notice", "flush", "--run", lauf.id);
@@ -2689,8 +2783,7 @@ async function neuePaketeStarten(args, lauf, nacht) {
       continue;
     }
     if (!aufgabeDarfBeginnen(args, lauf, w.id)) {
-      zahlErreichtMelden(lauf);
-      nacht.ausgelassen.add(w.id);
+      zurueckhalten(lauf, w.id, nacht.ausgelassen, nacht);
       continue;
     }
     if (!darfBeginnen(args, lauf, nacht)) return;
@@ -2739,13 +2832,14 @@ function darfBeginnen(args, lauf, nacht) {
  * anlegen und das Paket in `nacht.fertig` fuehren — dort beginnt es nicht noch einmal —, Karten
  * ausserhalb von Ready mit Kommentar abbauen (E4), dann der feste Kit-Stand in der Hauptkopie (E12)
  * und erst danach das Aufraeumen der Arbeitskopien frueherer Laeufe. Das Routing-Label zaehlt nicht
- * (E11): Das GO liegt vor, die Arbeit ist getan.
+ * (E11): Das GO liegt vor, die Arbeit ist getan. Die Kartenliste des Taktgebers zaehlt (Issue #3507):
+ * Ein Paket ausserhalb der Liste holt der Lauf nicht nach, es bleibt unberuehrt in den Verweisen.
  *
  * Ein Lauf mit leerem Ready und ohne Verweise gibt den Lock sofort wieder frei. Ist der Lock
  * belegt, holt der Lauf nichts nach und beginnt nichts; bei leerem Ready bleibt es beim Fall
  * „Ready ist leer“.
  */
-async function wartendeNachholen(lauf, nacht) {
+async function wartendeNachholen(args, lauf, nacht) {
   const ready = abh.board("issue", "list", "--status", "ready");
   if (!lauf.lock) {
     // Nur den selbst genommenen gibt der Kern bei leerem Ready gleich wieder frei (Issue #2556):
@@ -2766,7 +2860,7 @@ async function wartendeNachholen(lauf, nacht) {
     nacht.neueStoppen = true;
     return;
   }
-  const { eintraege, abgebaut } = wartendeLesen(nacht.repoRoot, ready);
+  const { eintraege, abgebaut } = wartendeLesen(nacht.repoRoot, ready, {}, { nehmen: taktListeNehmen(args) });
   for (const { id, kommentar } of abgebaut) wartendVerworfenMelden(id, kommentar);
   if (ready.length === 0 && eintraege.length === 0 && nacht.eigenerLock) {
     lauf.lock.freigeben();
@@ -2776,6 +2870,16 @@ async function wartendeNachholen(lauf, nacht) {
   for (const eintrag of eintraege) await wartendesAnlegen(eintrag, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die Arbeitskopien entstehen nacheinander, wie zuvor
   kitStandInBaum(nacht.repoRoot);
   worktreesAufraeumen(nacht.repoRoot, "paket");
+}
+
+/**
+ * Die Kartenliste als Filter fuer das Nachholen (Issue #3507): die des Taktgebers oder die eines Starts
+ * aus der App mit `--tasks` (Issue #3640); ohne Liste jede Karte. Tagesgrenze und Eintraege haengen
+ * weiter allein an `args.taktAufgaben`.
+ */
+function taktListeNehmen(args) {
+  const gewaehlt = auswahlFilter(args);
+  return gewaehlt ? (karte) => gewaehlt(karte.id) : () => true;
 }
 
 /**
@@ -2936,7 +3040,7 @@ async function paketStarten({ top, karte }, args, lauf, nacht) {
   const id = String(top.id);
   const started = Date.now();
   lauf.sessions++;
-  aufgabeBegonnen(args, lauf, id);
+  await taktgeberBegonnen(args, id, aufgabeBegonnen(args, lauf, id));
   const schritt = schrittOeffnen(id, "umsetzung");
   log(t("session", { nummer: sessionNummer(args, lauf, id), max: args.max, id, titel: top.title }), schritt);
   standSetzen(id, "laeuft", t("laeuftSeit", { zeit: new Date(started).toISOString() }));
@@ -3180,13 +3284,25 @@ export function paketOhneErgebnis(eintrag, minuten, repoRoot = null) {
   const ort = paketResteSatz(sicherung);
   const { vermerk, ausgang, felder } = paketVermerk(paket, minuten, sicherung);
   const grund = (paket.haengend ? grundHaengend() : null) ?? paket.abbruchGrund ?? nachweisMangel(paket.pruefung)
-    ?? (paket.commit === null ? t("ohneCommit", { id }) : t("ohneBericht"));
+    ?? ohneErgebnisGrund(paket);
   log(t("paketOhneErgebnisLog", { minuten, id, grund }), schritt);
   const ohneVermerk = ort ? `${nachtlauf("paketOhneErgebnisMitResten", { grund })} ${ort}` : nachtlauf("paketOhneErgebnis", { grund });
   const text = vermerk && ort ? `${vermerk}\n${ort}` : vermerk;
   abh.board("issue", "comment", id, "--text", text ?? ohneVermerk);
   abh.board("issue", "move", id, "backlog");
   return { ausgang, grund, felder };
+}
+
+/**
+ * Der Grund eines Pakets ohne Ergebnis, wenn kein Mangel am Nachweis vorliegt: fehlt der Commit,
+ * dieser; fehlt der Bericht, dieser. Liegen beide vor, fehlt der Nachweis der Pruefung fuer den
+ * Commit — ein leeres Paket nach dem Commit (Issue #3428). Der Text zum Bericht stand frueher
+ * auch dann und schickte den Menschen an die falsche Stelle.
+ */
+function ohneErgebnisGrund(paket) {
+  if (paket.commit === null) return t("ohneCommit", { id: paket.id });
+  if (!paket.bericht) return t("ohneBericht");
+  return paket.pruefung?.zustand === "leeresPaket" ? t("leerOhneNachweis", { commit: paket.commit }) : t("nachweisFehlt");
 }
 
 /** Die Felder des Ausgangs an der Einheit, im Vokabular des Ergebnisstands wie `ausgangsFelder`. */
@@ -3237,7 +3353,7 @@ function abbauFristMelden({ schritt, pfad, grenzeMin }) {
  *
  * Exportiert fuer den Test der Dauer (Issue #2936); der Runner ruft sie nur aus diesem Teil.
  */
-export function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {}, zusammenfuehrung = null }, lauf, nacht) {
+export function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {}, zusammenfuehrung = null, rueckstellung = null }, lauf, nacht) {
   const { paket, top, einheit } = eintrag;
   // Vor dem Abbau, danach ist die Arbeitskopie fort (Issue #2392). `basis` statt `start`: Nach
   // einem Rebase laegen zwischen `start` und dem Ergebnis auch die Commits anderer Pakete.
@@ -3274,7 +3390,11 @@ export function paketAbschliessen(eintrag, { ausgang, grund = null, felder = {},
   // Ohne eigenen Commit traegt eine Karte, deren Arbeit schon im Stand lag, ihren Grund (Issue #3161).
   if (ausgang === "erfolg" && !(paket.commit === null && grund)) standGrund = t("standErfolg", { zustand: paket.pruefung?.zustand ?? "ungeprueft", commit: paket.commit });
   if (ausgang === "angehalten") standGrund = t(HALT_STAND_TEXT[paket.halt ?? "klaeren"]);
-  paketStandAbschliessen(top, ausgang, standGrund);
+  // Die zurueckgestellte Zusammenfuehrung sagt im Laufstand dasselbe wie ihr Kommentar (Issue #3650):
+  // Zustand und Einzelheiten bleiben `abgebrochen`, nur der Teil fuer den PO kommt aus derselben Stelle.
+  const po = zusammenfuehrung === "zurueckgestellt" && rueckstellung && rueckstellungTeilFuerPo
+    ? rueckstellungTeilFuerPo(rueckstellung) : null;
+  paketStandAbschliessen(top, ausgang, standGrund, po);
   if (ausgang === "erfolg") lauf.umgesetzt.push(paket.id);
   lauf.zaehler[ausgang === "hardStop" ? "abgebrochen" : ausgang]++;
   // Fuer den Haken `nachPaket` des Kerns (Issue #2553): Die Schleife ruft ihn nach diesem Schritt.
@@ -3401,7 +3521,10 @@ async function paketUebernehmen(eintrag, args, lauf, nacht) {
     return ergebnis.ausgang;
   }
   nacht.zurueckgestellt.add(paket.id);
-  paketAbschliessen(eintrag, { ausgang: "deferred", grund: ergebnis.grund, zusammenfuehrung: "zurueckgestellt" }, lauf, nacht);
+  paketAbschliessen(eintrag, {
+    ausgang: "deferred", grund: ergebnis.grund, zusammenfuehrung: "zurueckgestellt",
+    rueckstellung: ergebnis.rueckstellung ?? paket.zusammenfuehrung?.rueckstellung ?? null,
+  }, lauf, nacht);
   return ergebnis.ausgang;
 }
 
@@ -3476,7 +3599,7 @@ export async function getrenntUmsetzen({ args, kandidaten, plaetze, lauf, grenze
   log(t("gleichzeitigStart", { n: plaetze }));
   try {
     // Vor der ersten Auswahl (Issue #2554, Plan #2546, A4): Eine allein wartende Karte bekommt so keine zweite Session.
-    await wartendeNachholen(lauf, nacht);
+    await wartendeNachholen(args, lauf, nacht);
     for (let durchgang = 0; durchgang < MAX_ITERATIONS; durchgang++) {
       if (!nacht.neueStoppen && !anhaltenLaeuft() && sitzungsGrenzeFrei(args, lauf)) await neuePaketeStarten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
       const erledigt = await uebernahmenAbarbeiten(args, lauf, nacht);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Durchgang der Steuerschleife arbeitet auf dem Stand des vorigen
@@ -3572,6 +3695,7 @@ export function ausfallFristSetzen(args, config = ZUSTAND.config) {
 }
 
 export async function laufeImplementierung(args, ctx) {
+  await taktgeberLaden(args);
   const lauf = {
     sessions: 0,
     // Die Karten, deren Sitzung in diesem Lauf begonnen hat (Issue #2397, Plan #2393, A2) — je
@@ -3630,7 +3754,8 @@ export async function laufeImplementierung(args, ctx) {
   // `noWorkReason` daneben liesse ihn wie einen ruhigen Lauf aussehen. Fehlt der Fall,
   // sagt der Rueckfall ausdruecklich, dass hier eine Lage unbenannt geblieben ist.
   // Ein nachgeholtes Paket ist Arbeit ohne Session (Issue #2554): kein Fall „ohne Arbeit“.
-  if (sessions === 0 && !hardStop && lauf.wartendeNachgeholt === 0) {
+  // An der Bremse des Taktgebers (Issue #3495) nennt deren Zeile im Protokoll den Grund.
+  if (sessions === 0 && !hardStop && lauf.wartendeNachgeholt === 0 && !lauf.bremse) {
     const { fall, daten } = lauf.ohneArbeit ?? { fall: null, daten: {} };
     vermerkeOhneArbeit(fall, daten);
   }

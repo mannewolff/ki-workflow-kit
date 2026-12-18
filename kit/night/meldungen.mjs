@@ -157,22 +157,60 @@ function offeneZeilen(body) {
 }
 
 /**
- * Die Schluessel aller offenen Eintraege am Board (E3): aus jeder Karte, deren Titel mit dem
- * Titelanfang der Sammelmeldung beginnt und die nicht in Done liegt, jede Zeile mit leerem
- * Kaestchen. Die Spalte Done kommt aus der gefilterten Liste, weil nicht jeder Tracker sie in der
- * ungefilterten nennt; einen fehlenden Body holt `getIssue`.
+ * Die Sammelmeldungen am Board, die nicht in Done liegen, als `{ id, title, body }`. Die Spalte Done
+ * kommt aus der gefilterten Liste, weil nicht jeder Tracker sie in der ungefilterten nennt; einen
+ * fehlenden Body holt `getIssue`.
  */
-export async function offeneSchluessel(adapter) {
+async function offeneSammelmeldungen(adapter) {
   const karten = (await adapter.listIssues()).filter((k) => istSammelmeldung(k.title));
-  if (karten.length === 0) return new Set();
+  if (karten.length === 0) return [];
   const erledigt = new Set((await adapter.listIssues("done")).map((k) => String(k.id)));
-  const offen = new Set();
+  const offen = [];
   for (const karte of karten) {
-    if (karte.status === "done" || erledigt.has(String(karte.id))) continue;
-    const body = karte.body ?? (await adapter.getIssue(String(karte.id))).body;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: nur fuer Karten ohne Body in der Liste
-    for (const key of offeneZeilen(body)) offen.add(key);
+    const id = String(karte.id);
+    if (karte.status === "done" || erledigt.has(id)) continue;
+    const body = karte.body ?? (await adapter.getIssue(id)).body;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: nur fuer Karten ohne Body in der Liste
+    offen.push({ id, title: karte.title, body });
   }
   return offen;
+}
+
+/**
+ * Die Schluessel aller offenen Eintraege am Board (E3): aus jeder Sammelmeldung, die nicht in Done
+ * liegt, jede Zeile mit leerem Kaestchen.
+ */
+export async function offeneSchluessel(adapter) {
+  return new Set((await offeneSammelmeldungen(adapter)).flatMap((karte) => offeneZeilen(karte.body)));
+}
+
+/** Gehoert der Schluessel zur Regel? Der Gegenstand zaehlt nicht: Er folgt der Sprache des Projekts. */
+const istRegel = (key, regel) => key.startsWith(`${regel}${SCHLUESSEL_TRENNER}`);
+
+/** Die Regel des Eintrags, der den fehlenden eigenen Zugang des Taktgebers nennt (Issue #3598, Plan #3581 E15). */
+export const ZUGANG_REGEL = "vorarbeit-zugang";
+
+/** Steht an dieser Karte ein offener Eintrag der Regel (Issue #3598)? Fuer Karten, die der Aufrufer schon hat. */
+export const regelOffenAn = (karte, regel) => istSammelmeldung(karte.title) && offeneZeilen(karte.body).some((key) => istRegel(key, regel));
+
+/** Die Sammelmeldungen am Board mit einem offenen Eintrag der Regel, gleich in welcher Spalte ausser Done. */
+export async function kartenMitRegel(adapter, regel) {
+  return (await offeneSammelmeldungen(adapter)).filter((karte) => regelOffenAn(karte, regel));
+}
+
+/**
+ * Hakt jeden offenen Eintrag der Regel ab, sobald sein Anlass behoben ist (Issue #3598, Plan #3581
+ * E15). Alles andere an der Karte bleibt, wie es ist. Rueckgabe die Nummern der geaenderten Karten.
+ */
+export async function eintragAbhaken(adapter, regel) {
+  const karten = await kartenMitRegel(adapter, regel);
+  for (const { id, body } of karten) {
+    const zeilen = body.split("\n").map((z) => {
+      const key = OFFENE_ZEILE.exec(z)?.[1].trim();
+      return key !== undefined && istRegel(key, regel) ? z.replace("[ ]", "[x]") : z;
+    });
+    await adapter.updateIssue(id, { body: zeilen.join("\n") }); // eslint-disable-line no-await-in-loop -- NOSONAR S9382: nacheinander, keine Schreibwelle
+  }
+  return karten.map((karte) => karte.id);
 }
 
 /** Die Zeilen eines Eintrags unter `## Aufgabe`: Kaestchen, Grenze und Wert, die zwei Wege. */

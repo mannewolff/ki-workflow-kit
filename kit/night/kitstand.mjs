@@ -576,8 +576,8 @@ export function kartenpruefungStarten(repoRoot, { lauf = ZUSTAND.LAUF_STEMPEL ??
   const installiert = join(repoRoot, ".claude", "kit", "night.mjs");
   const skript = existsSync(installiert) ? installiert : NIGHT_PFAD;
   const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [nodeBinaer(), [skript, "--card-check", ...(nochmal ? ["--again"] : []), "--detach"]];
-  const { KIT_STAND: _commit, KIT_STAND_PFAD: _pfad, [KARTENPRUEFUNG_LAUF]: _lauf, ...rest } = process.env;
-  const env = lauf ? { ...rest, [KARTENPRUEFUNG_LAUF]: lauf } : rest;
+  const { KIT_STAND: _commit, KIT_STAND_PFAD: _pfad, [KARTENPRUEFUNG_LAUF]: _lauf, ...rest } = ohneTaktListe(process.env);
+  const env = { ...rest, ...(lauf ? { [KARTENPRUEFUNG_LAUF]: lauf } : {}), ...taktUmsetzungKennung() };
   const res = gemeinsam.spawnSync(bin, argv, { cwd: repoRoot, stdio: "ignore", env });
   if (res.status === 0) {
     kartenpruefungLaeuftVermerken(lauf);
@@ -585,6 +585,28 @@ export function kartenpruefungStarten(repoRoot, { lauf = ZUSTAND.LAUF_STEMPEL ??
   }
   log(t("kartenpruefungNichtGestartet", { fehler: res.error?.message ?? t("exit", { status: res.status }) }));
   return false;
+}
+
+/**
+ * Die Umgebung eines Folgestarts ohne die Kartenliste der dritten Ausbaustufe (Issue #3491, Plan
+ * #3487, E3, Fund 2): `KIT_PACER_TASKS` gilt nur dem einen Umsetzungslauf, und
+ * `KIT_PACER_IMPLEMENTATION` nur der Pruefung, der er sie mitgibt. Erbten Pruefung je Karte oder
+ * Durchgang sie, filterte ein spaeterer Lauf mit einer veralteten Liste oder buchte fremde Kosten
+ * auf den Taktgeber.
+ */
+function ohneTaktListe(env) {
+  const { KIT_PACER_TASKS: _liste, KIT_PACER_IMPLEMENTATION: _umsetzung, ...rest } = env;
+  return rest;
+}
+
+/**
+ * Die Kennung des Taktgebers fuer die Pruefung der fertigen Karten (Issue #3491, Plan #3487, E8):
+ * nur, wenn der laufende Lauf die Kartenliste der dritten Ausbaustufe trug (`umsetzung` im
+ * Ergebnisstand) und eine Kennung hat. Mit ihr traegt der Kosteneintrag der Pruefung `pacer`.
+ */
+function taktUmsetzungKennung() {
+  const durchgang = ZUSTAND.LAUF?.umsetzung?.durchgang;
+  return durchgang ? { KIT_PACER_IMPLEMENTATION: String(durchgang) } : {};
 }
 
 /**
@@ -677,7 +699,7 @@ export function taktgeberStarten(repoRoot) {
   const installiert = join(haupt, ".claude", "kit", "night.mjs");
   const skript = existsSync(installiert) ? installiert : NIGHT_PFAD;
   const [bin, argv] = ersatz ? ["sh", ["-c", ersatz]] : [nodeBinaer(), [skript, "--pacer", "--detach"]];
-  const res = gemeinsam.spawnSync(bin, argv, { cwd: haupt, stdio: "ignore" });
+  const res = gemeinsam.spawnSync(bin, argv, { cwd: haupt, stdio: "ignore", env: ohneTaktListe(process.env) });
   if (res.status === 0) return true;
   log(t("taktgeberNichtGestartet", { fehler: res.error?.message ?? t("exit", { status: res.status }) }));
   return false;

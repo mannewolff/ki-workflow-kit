@@ -14,11 +14,15 @@
  */
 
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync, realpathSync } from "node:fs";
-import { readdir, readFile, mkdir, rename, stat } from "node:fs/promises";
+import {
+  readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, realpathSync, lstatSync,
+  openSync, closeSync, fstatSync, writeSync, ftruncateSync, constants,
+} from "node:fs";
+import { readdir, mkdir, rename } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
+import { setImmediate as atemPause } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // Der Normalisierer der Einstellungsnamen aus dem Board-Teil config-namen (Issue #1436, Plan
@@ -77,6 +81,8 @@ export const TEXTE = {
     bodyMitKommentarkopf: "Der Text von Issue {id} enthaelt einen Kommentarkopf ('---' und '**Kommentar** (…)'). Dort beginnt ein Kommentar — Text nicht gespeichert, Kommentare ueber das Kommentarfeld anhaengen.",
     idsKeinArray: "ids muss ein Array sein",
     idUngueltig: "Ungueltige Kartenkennung '{id}'",
+    kartenordnerLink: "Kartenordner {pfad} ist ein symbolischer Link — keine Karte gelesen oder geschrieben",
+    keineKartendatei: "'{pfad}' ist ein Verweis oder keine Datei des Kartenordners",
     goCommit: "GO: #{id} nach ready",
     goCommitFehler: "GO-Commit fehlgeschlagen (nicht kritisch): {fehler}",
     zugangFremd: "Zugriff abgewiesen: fremder Host oder Ursprung",
@@ -133,6 +139,8 @@ export const TEXTE = {
     bodyMitKommentarkopf: "The text of issue {id} contains a comment header ('---' and '**Kommentar** (…)'). A comment starts there — text not saved, add comments through the comment field.",
     idsKeinArray: "ids must be an array",
     idUngueltig: "Invalid card id '{id}'",
+    kartenordnerLink: "Issues folder {pfad} is a symbolic link — no issue read or written",
+    keineKartendatei: "'{pfad}' is a link or not a file of the card folder",
     goCommit: "GO: #{id} to ready",
     goCommitFehler: "GO commit failed (not critical): {fehler}",
     zugangFremd: "Access denied: foreign host or origin",
@@ -248,10 +256,98 @@ function serializeFrontmatter(meta, body) {
   return `---\n${lines.join("\n")}\n---\n${body}`;
 }
 
+// --- Zugriff auf Kartendateien (Issue #3554) ---
+//
+// Kartendateien koennen von aussen zugeliefert sein. Ein symbolischer Link darunter fuehrte
+// Lesen und Schreiben an eine beliebige Datei des Rechners. Jeder Zugriff auf den Inhalt einer
+// Karte laeuft darum ueber `mitKartendatei`, jeder auf den Archivordner ueber `kartenOrdner`.
+// Auch der Kartenordner selbst darf kein Link sein, wie im Adapter von board.mjs (Issue #2948).
+
+const ARCHIV = "archive";
+
+function keineKartendatei(pfad) {
+  return Object.assign(new Error(t("keineKartendatei", { pfad })), { keineKartendatei: true });
+}
+
+function lstatOderNull(pfad) {
+  return lstatSync(pfad, { throwIfNoEntry: false, bigint: true }) ?? null;
+}
+
+// Aufgeloester Pfad des Kartenordners oder seines Archivs, null, wenn es ihn nicht gibt. Ist er
+// ein Link, wirft die Funktion; beim Archiv auch, wenn er kein Ordner ist.
+function kartenOrdner(issuesDir, unterordner = "") {
+  const art = lstatOderNull(issuesDir);
+  if (!art) return null;
+  if (art.isSymbolicLink()) throw new Error(t("kartenordnerLink", { pfad: issuesDir }));
+  const wurzel = realpathSync(issuesDir);
+  if (!unterordner) return wurzel;
+  const pfad = join(wurzel, unterordner);
+  const st = lstatOderNull(pfad);
+  if (!st) return null;
+  if (!st.isDirectory()) throw keineKartendatei(unterordner);
+  return pfad;
+}
+
+// Oeffnet eine Datei in einem Ordner aus `kartenOrdner` und uebergibt `arbeit` den Deskriptor;
+// null, wenn es sie nicht gibt. Geprueft wird vor und nach dem Oeffnen, gelesen und geschrieben
+// nur ueber den Deskriptor: Wer die Datei dazwischen gegen einen Link tauscht, lenkt nichts um.
+// O_NOFOLLOW gibt es unter Windows nicht, dort traegt der Vergleich nach dem Oeffnen allein.
+function mitKartendatei(ordner, name, flags, arbeit) {
+  const pfad = join(ordner, name);
+  const vorher = lstatOderNull(pfad);
+  if (!vorher) return null;
+  if (!vorher.isFile()) throw keineKartendatei(name);
+  const fd = openSync(pfad, flags | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const offen = fstatSync(fd, { bigint: true });
+    const gleich = offen.isFile() && offen.dev === vorher.dev && offen.ino === vorher.ino;
+    if (!gleich || realpathSync(pfad) !== pfad) throw keineKartendatei(name);
+    return arbeit(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function leseKartendatei(ordner, name) {
+  return mitKartendatei(ordner, name, constants.O_RDONLY, (fd) => readFileSync(fd, "utf-8"));
+}
+
+// Dateiname einer Kennung aus einem Request: ohne Pfadanteil, sonst wirft die Funktion
+// (Issue #2572).
+function kartenName(id) {
+  if (typeof id !== "string" || !KENNUNG.test(id)) {
+    throw new Error(t("idUngueltig", { id: String(id) }));
+  }
+  return `${id}.md`;
+}
+
+// Schreibt `aendere(inhalt)` in die Karte zurueck; false, wenn es die Karte nicht gibt.
+export function aendereKarte(issuesDir, id, aendere) {
+  const name = kartenName(id);
+  const ordner = kartenOrdner(issuesDir);
+  if (!ordner) return false;
+  return mitKartendatei(ordner, name, constants.O_RDWR, (fd) => {
+    const neu = Buffer.from(aendere(readFileSync(fd, "utf-8")), "utf-8");
+    let geschrieben = 0;
+    while (geschrieben < neu.length) {
+      geschrieben += writeSync(fd, neu, geschrieben, neu.length - geschrieben, geschrieben);
+    }
+    ftruncateSync(fd, neu.length);
+    return true;
+  }) ?? false;
+}
+
 // --- Issues lesen ---
 
+// Ein Spaltenschluessel ist Status einer Karte, Klassenname und Attributwert der Seite; ein
+// Schluessel aus der Projektkonfiguration in anderer Form faellt weg (Issue #3553).
+const SPALTENSCHLUESSEL = /^[A-Za-z][A-Za-z0-9_]*$/;
+
 function columnMap(config) {
-  return config.columns || {
+  if (config.columns) {
+    return Object.fromEntries(Object.entries(config.columns).filter(([key]) => SPALTENSCHLUESSEL.test(key)));
+  }
+  return {
     backlog: "Backlog", ready: "Ready",
     in_progress: "In Progress", in_review: "In Review", done: "Done",
   };
@@ -263,13 +359,25 @@ function columnMap(config) {
 const KENNUNG = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const FARBE = /^#(?:[0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$/;
 
-function readIssues(issuesDir) {
-  if (!existsSync(issuesDir)) return [];
-  return readdirSync(issuesDir)
-    .filter((f) => f.endsWith(".md") && statSync(join(issuesDir, f)).isFile())
+// Was keine eigene Datei des Kartenordners ist, erscheint nicht; die uebrigen Karten schon.
+function ohneFremde(lies, ersatz) {
+  try {
+    return lies() ?? ersatz;
+  } catch (e) {
+    if (e.keineKartendatei) return ersatz;
+    throw e;
+  }
+}
+
+function readIssues(issuesDir, unterordner) {
+  const ordner = ohneFremde(() => kartenOrdner(issuesDir, unterordner), null);
+  if (!ordner) return [];
+  return readdirSync(ordner)
+    .filter((f) => f.endsWith(".md"))
     .sort()
     .map((f) => {
-      const raw = readFileSync(join(issuesDir, f), "utf-8");
+      const raw = ohneFremde(() => leseKartendatei(ordner, f), null);
+      if (raw === null) return null;
       const { meta, body } = parseFrontmatter(raw);
       // Eine ungueltige Kennung weicht dem Dateinamen; taugt auch der nicht, bleibt die Karte weg.
       const id = [meta.id, basename(f, ".md")].find((k) => KENNUNG.test(k || ""));
@@ -343,7 +451,7 @@ function nextId(issuesDir) {
 }
 
 function createIssue(issuesDir, { title, body, type, parent, color, shortcode }) {
-  mkdirSync(issuesDir, { recursive: true });
+  if (!kartenOrdner(issuesDir)) mkdirSync(issuesDir, { recursive: true });
   const id = padId(nextId(issuesDir));
   const today = new Date().toISOString().slice(0, 10);
   const t = type || "task";
@@ -359,50 +467,36 @@ function createIssue(issuesDir, { title, body, type, parent, color, shortcode })
     meta,
     body || "\n## Kontext\n\n## Aufgabe\n\n## Akzeptanzkriterium\n\n## Abhaengigkeiten\n"
   );
-  writeFileSync(join(issuesDir, `${id}.md`), content, "utf-8");
+  // "wx": nur eine neue Datei, nie das Ziel eines Links, der inzwischen so heisst.
+  writeFileSync(join(issuesDir, `${id}.md`), content, { encoding: "utf-8", flag: "wx" });
   return { id };
 }
 
 // --- Archiv ---
 
-// Asynchron (fs/promises), damit der stuendliche Lauf keine HTTP-Requests blockiert
+// Asynchron, mit einer Pause je Karte, damit der stuendliche Lauf keine HTTP-Requests blockiert
 async function archiveOldIssues(issuesDir) {
-  if (!existsSync(issuesDir)) return;
-  const archiveDir = join(issuesDir, "archive");
+  const ordner = kartenOrdner(issuesDir);
+  if (!ordner) return;
   const now = Date.now();
   const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
-  for (const f of await readdir(issuesDir)) {
+  for (const f of await readdir(ordner)) {
     if (!f.endsWith(".md")) continue;
-    const path = join(issuesDir, f);
-    if (!(await stat(path)).isFile()) continue;
-    const raw = await readFile(path, "utf-8");
+    await atemPause();
+    const raw = ohneFremde(() => leseKartendatei(ordner, f), null);
+    if (raw === null) continue;
     const { meta } = parseFrontmatter(raw);
     const status = (meta.status || "").replace(/-/g, "_");
     if (status !== "done" || !meta.done_at) continue;
     const doneTs = new Date(meta.done_at).getTime();
     if (isNaN(doneTs) || now - doneTs < THREE_DAYS_MS) continue;
-    await mkdir(archiveDir, { recursive: true });
-    await rename(path, join(archiveDir, f));
+    await mkdir(join(ordner, ARCHIV), { recursive: true });
+    await rename(join(ordner, f), join(kartenOrdner(issuesDir, ARCHIV), f));
     process.stdout.write(t("archiviert", { datei: f }) + "\n");
   }
 }
 
 // --- HTTP-Handler ---
-
-// Kartenkennung aus einem Request -> Pfad der Issue-Datei, oder null, wenn es sie nicht gibt.
-// Die Kennung ist ein Dateiname ohne Pfadanteil, und die aufgeloeste Datei liegt — auch durch
-// einen Symlink hindurch — direkt im Issue-Ordner; sonst wirft die Funktion (Issue #2572).
-function issueDateiImOrdner(issuesDir, id) {
-  if (typeof id !== "string" || !KENNUNG.test(id)) {
-    throw new Error(t("idUngueltig", { id: String(id) }));
-  }
-  const file = join(issuesDir, `${id}.md`);
-  if (!existsSync(file)) return null;
-  if (resolve(realpathSync(file), "..") !== realpathSync(issuesDir)) {
-    throw new Error(t("idUngueltig", { id }));
-  }
-  return file;
-}
 
 // Zugangstoken des laufenden Servers, gesetzt in `starten`; die Seite traegt es, jeder
 // API-Aufruf schickt es zurueck (Issue #2571).
@@ -429,6 +523,23 @@ function zugangVerweigert(req, pfad) {
   return null;
 }
 
+// Die Richtlinie der Seite (Issue #3553): Es laeuft nur das eigene Seitenskript, erkannt an
+// seinem Hash — eingeschleuste Skripte und Inline-Handler weist der Browser ab. Inline-Stile
+// bleiben erlaubt, die Seite setzt Farben ueber `style`.
+function inhaltsRichtlinie(html) {
+  const skript = html.slice(html.indexOf("<script>") + "<script>".length, html.lastIndexOf("</script>"));
+  const hash = createHash("sha256").update(skript, "utf-8").digest("base64");
+  return [
+    "default-src 'none'",
+    `script-src 'sha256-${hash}'`,
+    "style-src 'unsafe-inline'",
+    "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
+
 function handleRequest(req, res, issuesDir) {
   const url = new URL(req.url, `http://localhost`);
 
@@ -441,8 +552,12 @@ function handleRequest(req, res, issuesDir) {
 
   // GET /
   if (req.method === "GET" && url.pathname === "/") {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(seite());
+    const html = seite();
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": inhaltsRichtlinie(html),
+    });
+    res.end(html);
     return;
   }
 
@@ -459,11 +574,12 @@ function handleRequest(req, res, issuesDir) {
   if (req.method === "GET" && url.pathname === "/api/state") {
     let count = 0;
     let maxMtime = 0;
-    if (existsSync(issuesDir)) {
-      for (const f of readdirSync(issuesDir)) {
+    const ordner = kartenOrdner(issuesDir);
+    if (ordner) {
+      for (const f of readdirSync(ordner)) {
         if (!f.endsWith(".md")) continue;
-        const st = statSync(join(issuesDir, f));
-        if (!st.isFile()) continue;
+        const st = lstatSync(join(ordner, f), { throwIfNoEntry: false });
+        if (!st?.isFile()) continue;
         count++;
         if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
       }
@@ -476,8 +592,7 @@ function handleRequest(req, res, issuesDir) {
   // GET /api/issues  (optional: ?archive=1 für archivierte Issues)
   if (req.method === "GET" && url.pathname === "/api/issues") {
     if (url.searchParams.get("archive") === "1") {
-      const archiveDir = join(issuesDir, "archive");
-      const archived = readIssues(archiveDir).map((i) => ({ ...i, status: "archived" }));
+      const archived = readIssues(issuesDir, ARCHIV).map((i) => ({ ...i, status: "archived" }));
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(archived));
     } else {
@@ -544,24 +659,25 @@ function handleRequest(req, res, issuesDir) {
           res.end(JSON.stringify({ error: t("statusUngueltig", { status: to, gueltig: valid.join(", ") }) }));
           return;
         }
-        const file = join(issuesDir, `${id}.md`);
-        if (!existsSync(file)) {
+        const gefunden = aendereKarte(issuesDir, id, (raw) => {
+          const { meta, body: issueBody } = parseFrontmatter(raw);
+          meta.status = to;
+          if (to === "done") {
+            meta.done_at = new Date().toISOString().slice(0, 10);
+          } else {
+            delete meta.done_at;
+          }
+          return serializeFrontmatter(meta, issueBody);
+        });
+        if (!gefunden) {
           res.writeHead(404, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: t("issueFehlt", { id }) }));
           return;
         }
-        const raw = readFileSync(file, "utf-8");
-        const { meta, body: issueBody } = parseFrontmatter(raw);
-        meta.status = to;
-        if (to === "done") {
-          meta.done_at = new Date().toISOString().slice(0, 10);
-        } else {
-          delete meta.done_at;
-        }
-        writeFileSync(file, serializeFrontmatter(meta, issueBody), "utf-8");
 
         // GO-Commit: Drag nach ready erzeugt einen eigenen git-Commit
         if (to === "ready") {
+          const file = join(issuesDir, `${id}.md`);
           try {
             execFileSync("git", ["add", "--", file], { stdio: "pipe" });
             // --only: nur die Issue-Datei committen, fremde gestagte Aenderungen bleiben im Index
@@ -595,27 +711,27 @@ function handleRequest(req, res, issuesDir) {
           res.end(JSON.stringify({ error: t("titelLeer") }));
           return;
         }
-        const file = join(issuesDir, `${id}.md`);
-        if (!existsSync(file)) {
+        const gefunden = aendereKarte(issuesDir, id, (raw) => {
+          const { meta, body: issueBody } = parseFrontmatter(raw);
+          const inhalt = bearbeiteterBody(id, issueBody, newBody || "");
+          meta.title = title.trim();
+          // shortcode/color nur anfassen, wenn das Feld mitgeschickt wurde (nur Epics tun das).
+          // Leerer Wert entfernt das Feld → Titel-Initialen- bzw. Palette-Fallback greift wieder.
+          if (shortcode !== undefined) {
+            if (shortcode && shortcode.trim()) meta.shortcode = shortcode.trim();
+            else delete meta.shortcode;
+          }
+          if (color !== undefined) {
+            if (color && color.trim()) meta.color = color.trim();
+            else delete meta.color;
+          }
+          return serializeFrontmatter(meta, inhalt);
+        });
+        if (!gefunden) {
           res.writeHead(404, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: t("issueFehlt", { id }) }));
           return;
         }
-        const raw = readFileSync(file, "utf-8");
-        const { meta, body: issueBody } = parseFrontmatter(raw);
-        const inhalt = bearbeiteterBody(id, issueBody, newBody || "");
-        meta.title = title.trim();
-        // shortcode/color nur anfassen, wenn das Feld mitgeschickt wurde (nur Epics tun das).
-        // Leerer Wert entfernt das Feld → Titel-Initialen- bzw. Palette-Fallback greift wieder.
-        if (shortcode !== undefined) {
-          if (shortcode && shortcode.trim()) meta.shortcode = shortcode.trim();
-          else delete meta.shortcode;
-        }
-        if (color !== undefined) {
-          if (color && color.trim()) meta.color = color.trim();
-          else delete meta.color;
-        }
-        writeFileSync(file, serializeFrontmatter(meta, inhalt), "utf-8");
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
       } catch (e) {
@@ -640,17 +756,14 @@ function handleRequest(req, res, issuesDir) {
           res.end(JSON.stringify({ error: t("kommentarLeer") }));
           return;
         }
-        const file = join(issuesDir, `${id}.md`);
-        if (!existsSync(file)) {
+        const now = new Date();
+        const ts = now.toISOString().slice(0, 16).replace("T", " ");
+        const block = `\n\n---\n**Kommentar** (${ts})\n\n${text.trim()}`;
+        if (!aendereKarte(issuesDir, id, (raw) => raw + block)) {
           res.writeHead(404, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: t("issueFehlt", { id }) }));
           return;
         }
-        const now = new Date();
-        const ts = now.toISOString().slice(0, 16).replace("T", " ");
-        const block = `\n\n---\n**Kommentar** (${ts})\n\n${text.trim()}`;
-        const raw = readFileSync(file, "utf-8");
-        writeFileSync(file, raw + block, "utf-8");
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
       } catch (e) {
@@ -670,14 +783,14 @@ function handleRequest(req, res, issuesDir) {
         const { ids } = JSON.parse(body);
         if (!Array.isArray(ids)) throw new Error(t("idsKeinArray"));
         // Erst alle Kennungen pruefen, dann schreiben: ein abgewiesener Request aendert nichts.
-        const dateien = ids.map((id) => issueDateiImOrdner(issuesDir, id));
-        dateien.forEach((file, idx) => {
-          if (!file) return;
-          const raw = readFileSync(file, "utf-8");
+        const namen = ids.map(kartenName);
+        const ordner = kartenOrdner(issuesDir);
+        if (ordner) namen.forEach((name) => leseKartendatei(ordner, name));
+        ids.forEach((id, idx) => aendereKarte(issuesDir, id, (raw) => {
           const { meta, body: issueBody } = parseFrontmatter(raw);
           meta.priority = String(idx + 1);
-          writeFileSync(file, serializeFrontmatter(meta, issueBody), "utf-8");
-        });
+          return serializeFrontmatter(meta, issueBody);
+        }));
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
       } catch (e) {
@@ -1231,11 +1344,11 @@ export function seite() {
   <span class="version" id="board-version"></span>
   <span class="subtitle" id="board-subtitle">${t("untertitel")}</span>
   <div class="view-toggle">
-    <button class="view-btn active" id="btn-board" onclick="switchView('board')">${t("ansichtBoard")}</button>
-    <button class="view-btn" id="btn-list" onclick="switchView('list')">${t("ansichtListe")}</button>
-    <button class="view-btn" id="btn-epics" onclick="switchView('epics')">${t("ansichtEpics")}</button>
+    <button class="view-btn active" id="btn-board">${t("ansichtBoard")}</button>
+    <button class="view-btn" id="btn-list">${t("ansichtListe")}</button>
+    <button class="view-btn" id="btn-epics">${t("ansichtEpics")}</button>
   </div>
-  <button class="new-issue-btn" onclick="openNewIssueModal()">${t("neu")}</button>
+  <button class="new-issue-btn" id="btn-new">${t("neu")}</button>
 </header>
 
 <div class="board" id="board"></div>
@@ -1314,6 +1427,22 @@ function renderMarkdown(text) {
 }
 
 // --- Board rendern ---
+// Kopf einer Spalte, in Board- und Epic-Ansicht. Der Spaltenname kommt aus der
+// Projektkonfiguration und steht nur als Text da, nie als HTML (Issue #3553).
+function spaltenKopf(klasse, name, klasseAnzahl, anzahl) {
+  const kopf = document.createElement("div");
+  kopf.className = klasse;
+  const punkt = document.createElement("span");
+  punkt.className = "dot";
+  const text = document.createElement("span");
+  text.textContent = name;
+  const zahl = document.createElement("span");
+  zahl.className = klasseAnzahl;
+  zahl.textContent = String(anzahl);
+  kopf.append(punkt, text, zahl);
+  return kopf;
+}
+
 function buildBoard(issues) {
   const board = document.getElementById("board");
   board.innerHTML = "";
@@ -1337,15 +1466,10 @@ function buildBoard(issues) {
     colEl.className = "column col-" + col.key;
     colEl.dataset.status = col.key;
 
-    colEl.innerHTML =
-      \`<div class="column-header">
-        <span class="dot"></span>
-        \${col.label}
-        <span class="count">\${colIssues.length}</span>
-      </div>
-      <div class="column-body" data-status="\${col.key}"></div>\`;
-
-    const body = colEl.querySelector(".column-body");
+    const body = document.createElement("div");
+    body.className = "column-body";
+    body.dataset.status = col.key;
+    colEl.append(spaltenKopf("column-header", col.label, "count", colIssues.length), body);
 
     if (colIssues.length === 0) {
       body.innerHTML = '<div class="empty">' + escHtml(tx("keineIssues")) + '</div>';
@@ -1920,8 +2044,7 @@ async function openEpicDetail(epic) {
     const items = byStatus[col.key] || [];
     const colEl = document.createElement('div');
     colEl.className = 'epic-mini-col col-' + col.key;
-    colEl.innerHTML = '<div class="epic-mini-colhead"><span class="dot"></span>' + col.label +
-      ' <span class="epic-mini-count">' + items.length + '</span></div>';
+    colEl.appendChild(spaltenKopf('epic-mini-colhead', col.label, 'epic-mini-count', items.length));
     const bodyEl = document.createElement('div');
     bodyEl.className = 'epic-mini-body';
     for (const child of items) {
@@ -2211,6 +2334,12 @@ async function init() {
   await pollState(); // Signatur seeden (erster Aufruf laedt nicht neu)
   pollStart();
 }
+
+// Als Listener statt als onclick: Die Richtlinie der Seite weist Inline-Handler ab (Issue #3553).
+document.getElementById("btn-board").addEventListener("click", () => switchView("board"));
+document.getElementById("btn-list").addEventListener("click", () => switchView("list"));
+document.getElementById("btn-epics").addEventListener("click", () => switchView("epics"));
+document.getElementById("btn-new").addEventListener("click", () => openNewIssueModal());
 
 init();
 </script>

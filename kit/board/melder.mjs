@@ -923,6 +923,8 @@ export async function sitzungMelden(args, {
   if (config?.issueTracker !== "toolbox") return sitzungSchweigt("kein-board");
   // E3: Ohne projektgebundenes Token gibt es kein Zielprojekt — und es wird auch
   // keines aus dem Aufruf geraten. Die Bindung des Tokens bestimmt, wohin gemeldet wird.
+  // Gesucht wird nach demselben Rang wie beim Senden, der Zugang fuer dieses Projekt vorn (Issue
+  // #3563); ist dessen Datei kaputt, schweigt der Melder, statt an ein fremdes Board zu melden.
   try {
     resolveToolboxToken({ cfg: config, env, readFile: (p) => readFileSync(p, "utf-8") });
   } catch {

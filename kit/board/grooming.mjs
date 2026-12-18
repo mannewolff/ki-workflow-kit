@@ -240,15 +240,17 @@ export function stoppKommentar(comments) {
 /**
  * Der Vermerk „Keine“ nach E4, den die Session woertlich als erste Zeile des Abschnitts
  * uebernimmt. Deutsch in jedem Projekt: `offeneFragenGrund` in kit/night/kette.mjs erkennt nur
- * „Keine“. `datum` als `JJJJ-MM-TT` oder als Date.
+ * „Keine“. `datum` als `JJJJ-MM-TT` oder als Date. Bei `art` `plan` steht der Listenstrich davor
+ * (Issue #3602): Fuer einen Umsetzungsplan verlangen Gate P6 und `stoppFragenGrund` `- Keine.`.
  */
-export function vermerkZeile(zahl, datum) {
+export function vermerkZeile(zahl, datum, art = "fachlich") {
   if (!Number.isInteger(zahl) || zahl < 1) throw new Error(`vermerkZeile: Zahl der Fragen muss eine ganze Zahl ab 1 sein, nicht ${zahl}`);
   const tag = datum instanceof Date ? datum.toISOString().slice(0, 10) : String(datum ?? "");
   if (!DATUM.test(tag)) throw new Error(`vermerkZeile: Datum muss JJJJ-MM-TT sein, nicht ${datum}`);
+  const strich = art === "plan" ? "- " : "";
   return zahl === 1
-    ? `Keine. Die 1 Frage hat der PO am ${tag} entschieden, die Antwort steht unter der Frage.`
-    : `Keine. Die ${zahl} Fragen hat der PO am ${tag} entschieden, die Antworten stehen unter der jeweiligen Frage.`;
+    ? `${strich}Keine. Die 1 Frage hat der PO am ${tag} entschieden, die Antwort steht unter der Frage.`
+    : `${strich}Keine. Die ${zahl} Fragen hat der PO am ${tag} entschieden, die Antworten stehen unter der jeweiligen Frage.`;
 }
 
 // --- Body-Pruefung und Vergleich (Issue #1512) ------------------------------------------

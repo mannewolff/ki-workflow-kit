@@ -99,6 +99,9 @@ wird der Batch, der hinausgeht. `kritisch` und `ausfall` halten an wie dort.
    node .claude/kit/worktree.mjs push --in <pfad> --to main
    ```
 
+   Das grüne Urteil für `<sha>` ist hier der Nachweis, dazu die Sicherheitsprüfung.
+   `--with-human-word` hängt der Skill nur nach dem ausdrücklichen Wort des Menschen an
+   (`publish-state.md`), nie nach `rot`, `kein Lauf` oder `frist`.
    Für ihn gilt der Absatz zu `--force` und zum abgewiesenen Push aus Schritt 7. Unmittelbar
    danach, in der Hauptkopie und vor dem Verwerfen der Vorbereitung, die Meldung an die Karten;
    auf einem übernommenen Stand gilt `--way vorbereitet` wie in Schritt 7:

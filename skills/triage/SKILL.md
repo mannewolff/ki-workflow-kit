@@ -54,6 +54,8 @@ Trägt die Idee schon einen Abschnitt `## Geklärter Stand`, wurde sie schon ein
 
 Meldet `stand.ergebnis` ein Ergebnis — aus der Ergebnis-Zeile oder aus einem Kommentar `Fortsetzung: …` an der Idee —, ist der gewählte Weg schon begonnen. Dann legt der Skill nichts neu an, sondern setzt bei den offenen Abschlussschritten fort (Schritt 9 bzw. 10): fehlt die Ergebnis-Zeile, schreibt er sie; steht die Ablage noch, ruft er `--finish`; liegt eine Vorlage uncommittet unter `design/ideas/<N>/`, committet er sie.
 
+**Pro.** In einer eigenen Besprechung ohne `KIT_DIALOG` liest der Skill an einer Karte mit dem Tracker `toolbox` zuerst `node .claude/kit/board.mjs issue dialog read <N>`: Der Mensch kann Fragen schon an der Karte beantwortet haben. Unverarbeitete Antworten (`antwortUnverarbeitet`, dazu unter `frueher` die mit `gilt: true`) übernimmt er nach „Teil 2“ im Abschnitt „Board-Dialog“, fragt die Punkte nicht noch einmal und quittiert mit `node .claude/kit/board.mjs issue dialog answer <N> --done`. Nennt die Antwort den Weg, geht er ihn hier selbst und quittiert erst nach der Ergebnis-Zeile, sonst begänne der Taktgeber denselben Weg daneben. Ohne solche Antworten und an jedem anderen Tracker läuft alles wie bisher.
+
 ### 4. Punkte sammeln und in einer Vorlage vorlegen
 
 Der Skill sammelt aus Idee, Kommentaren und Anhängen die Punkte, die unklar sind: was die Idee will, für wen, woran man erkennt, dass sie erfüllt ist, was sie ausdrücklich nicht will. Sobald er sie gesammelt hat, schreibt er die vollständige Punktliste ohne Antwortzeilen in die Idee, als nummerierte Liste unter `## Geklärter Stand` am Ende des Bodys. Ein Punkt ohne Antwortzeile ist offen. Der bisherige Text der Idee bleibt darüber unverändert. Die Liste sichert den Stand bei einem Abbruch; eine Idee gibt keinen Lauf frei.
@@ -77,7 +79,7 @@ Der Mensch antwortet einmal, in einer Nachricht aus diesen Zeilen: `Zu <n>: <gew
 
 Das Ja schreibt alle Antwortzeilen in einem Zug, eingerückt unter ihrem Punkt, in der Form `**Antwort (<Urheber>, <JJJJ-MM-TT>):**` gefolgt vom Inhalt, ausgeschrieben, nie „wie empfohlen“. Mit ihnen gehen Bahn-Zeile und Vorlage-Zeile in den geklärten Stand, und der Skill geht ohne weitere Rückfrage den gewählten Weg (Schritt 8). Der Mensch kann im selben Satz eine andere Bahn wählen; dann steht beides in der Bahn-Zeile (Schritt 6). Bricht die Sitzung ab, bleibt die Punktliste in der Idee, und ein neuer Aufruf setzt bei den offenen Punkten fort.
 
-Jeder neue Body entsteht als `<tmpdir>/<N>-triage-body.md` nach der Transportregel (Regel `R-board-text-via-file`): erst `printenv TMPDIR` (bleibt die Ausgabe leer, gilt `/tmp`), dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung. Vor dem Schreiben prüft das Kommando den neuen Body gegen den am Board:
+Jeder neue Body entsteht als `<tmpdir>/<N>-triage-body.md` nach der Transportregel (Regel `R-board-text-via-file`): erst `printenv TMPDIR`, dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Bleibt `printenv TMPDIR` leer, gilt die Ausgabe von `mktemp -d`, einmal je Sitzung, als `<tmpdir>`; nur dieses Verzeichnis löscht die Sitzung am Ende mit `rm -rf <tmpdir>`. Scheitert ein Board-Aufruf, bleibt es stehen. Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung. Vor dem Schreiben prüft das Kommando den neuen Body gegen den am Board:
 
 ```bash
 node .claude/kit/board.mjs issue triage <N> --body-file <tmpdir>/<N>-triage-body.md
@@ -187,13 +189,13 @@ Die Idee schließt der Mensch. Der Skill nennt dem Menschen den Zug `node .claud
 
 ## Board-Dialog
 
-**Pro.** Mit `KIT_DIALOG=board` (Regel `R-board-dialog-mode`) wartet keine Sitzung auf den Menschen. Der Ablauf zerfällt in zwei Teile, jeder in einer eigenen Sitzung: Was der Skill sonst im Gespräch vorlegt, steht als Rückfrage an der Karte; was der Mensch sonst tippt, steht in seinem Kommentar `## Antwort` mit dem Block `kit-antwort` (Regel `R-board-dialog`). Ohne die Variable gilt der Ablauf oben unverändert. Welcher Teil dran ist, sagt nach Schritt 1:
+**Pro.** Mit `KIT_DIALOG=board` (Regel `R-board-dialog-mode`) wartet keine Sitzung auf den Menschen. Der Ablauf zerfällt in Teile, jeder in einer eigenen Sitzung — Rückfrage ablegen, Antwort übernehmen, den gewählten Weg gehen: Was der Skill sonst im Gespräch vorlegt, steht als Rückfrage an der Karte; was der Mensch sonst tippt, steht in seinem Kommentar `## Antwort` mit dem Block `kit-antwort` (Regel `R-board-dialog`). Ohne die Variable gilt der Ablauf oben unverändert. Steht in `KIT_DIALOG_TEIL` der Wert `weg`, ist Teil weg dran, bei `sofort` Teil sofort. Sonst sagt nach Schritt 1, welcher Teil dran ist:
 
 ```bash
 node .claude/kit/board.mjs issue dialog read <N>
 ```
 
-`rueckfrage: null` heißt Teil 1, `antwortUnverarbeitet: true` heißt Teil 2. Ist eine Rückfrage offen und keine Antwort neu, endet der Skill ohne Änderung: Die Rückfrage wartet auf den Menschen.
+`rueckfrage: null` heißt Teil 1, `antwortUnverarbeitet: true` heißt Teil 2. Ist eine Rückfrage offen und keine Antwort neu, endet der Skill ohne Änderung: Die Rückfrage wartet auf den Menschen. Einzige Ausnahme ist `KIT_DIALOG_TEIL` `1`: Der Text der Idee hat sich seit der Rückfrage geändert. Dann läuft Teil 1 noch einmal, die neue Rückfrage ersetzt die alte mit `--ersetzt <kennung>`, und schon entschiedene Punkte bleiben entschieden.
 
 ### Teil 1: Rückfrage ablegen
 
@@ -207,28 +209,52 @@ Danach endet der Skill. Die Sitzung wartet nicht auf die Antwort; es entsteht ke
 
 ### Teil 2: Antwort übernehmen
 
-Der Skill liest die Antworten auf die Rückfrage, zusammengeführt je Punkt:
+Dieser Teil schreibt die Antworten in die Idee und endet; den gewählten Weg geht er nicht. Der Skill liest die Antworten auf die Rückfrage, zusammengeführt je Punkt:
 
 ```bash
 node .claude/kit/board.mjs issue dialog answer <N>
 ```
 
-Nennt `formVerletzt` eine Antwort, schreibt der Skill nichts in die Idee; er meldet je Antwort `regel` und `grund` und endet ohne `--done`. Sonst übersetzt er die Antwort in die Zeilen, die der Mensch im Gespräch getippt hätte, mit derselben Bedeutung: `ja: true` gilt wie `Ja` (Ergebnis `uebernommen`, Antwort ist die `einarbeitung` des Punkts), `wahl` und `text` gelten wie `Zu <n>:` (Ergebnis `gewaehlt` oder `eigeneAntwort`, Inhalt im Feld `antwort`), `zurueckstellen` gilt wie `<n> zurückstellen`, und `weg` gilt wie `Ja, Bahn <wert>` — die Nummer zählt die vier Optionen des Eintrags `art: "weg"` in der festen Reihenfolge aus Schritt 6; ohne `weg` gilt das Ergebnis dieses Eintrags. Urheber und Datum der Antwortzeile sind Verfasser und Datum des Kommentars `## Antwort`, den `von` nennt; Verfasser und Datum stehen in `node .claude/kit/board.mjs issue get <N>`.
+Nennt `formVerletzt` eine Antwort, schreibt der Skill nichts in die Idee; er meldet je Antwort `regel` und `grund` und endet ohne `--done`. Sonst meldet er, dass das Einarbeiten begonnen hat:
 
-Die Antwortzeilen der beantworteten Punkte schreibt der Skill wie in Schritt 4, über `issue triage <N> --body-file` und `issue update <N> --body-file`. Den gewählten Weg geht er erst, wenn kein Punkt mehr zurückgestellt oder offen ist, `punkteOffen` also leer ist: Dann schreibt er Bahn-Zeile und Vorlage-Zeile in den geklärten Stand und geht den Weg wie in Schritt 8, mit Ergebnis-Zeile und Abschluss wie in Schritt 9 bzw. 10. Bleibt ein Punkt offen, bleibt die Rückfrage offen, und eine weitere Antwort des Menschen ergänzt sie (Regel `R-board-dialog-open`). Lässt eine eigene Antwort etwas offen oder entsteht ein neuer Punkt, legt der Skill eine neue Rückfrage mit den noch offenen Punkten ab, die die alte ersetzt — `issue dialog post <N> --file <tmpdir>/<N>-triage-rueckfrage.md --ersetzt <kennung>` —, und geht keinen Weg.
+```bash
+node .claude/kit/board.mjs issue dialog answer <N> --begin
+```
 
-Am Ende merkt er die Antworten als verarbeitet:
+Dann übersetzt er die Antwort in die Zeilen, die der Mensch im Gespräch getippt hätte, mit derselben Bedeutung: `ja: true` gilt wie `Ja` (Ergebnis `uebernommen`, Antwort ist die `einarbeitung` des Punkts), `wahl` und `text` gelten wie `Zu <n>:` (Ergebnis `gewaehlt` oder `eigeneAntwort`, Inhalt im Feld `antwort`), `zurueckstellen` gilt wie `<n> zurückstellen`, und `weg` gilt wie `Ja, Bahn <wert>` — die Nummer zählt die vier Optionen des Eintrags `art: "weg"` in der festen Reihenfolge aus Schritt 6; ohne `weg` gilt das Ergebnis dieses Eintrags. Urheber und Datum der Antwortzeile sind Verfasser und Datum des Kommentars `## Antwort`, den `von` nennt; Verfasser und Datum stehen in `node .claude/kit/board.mjs issue get <N>`.
+
+Die Antwortzeilen der beantworteten Punkte schreibt der Skill wie in Schritt 4, über `issue triage <N> --body-file` und `issue update <N> --body-file`. Bei `uebernommen` geht der hinterlegte Text aus `einarbeitung` wörtlich in die Antwortzeile, ohne ihn neu zu formulieren. Die Bahn-Zeile schreibt er erst, wenn kein Punkt mehr zurückgestellt oder offen ist, `punkteOffen` also leer ist, und mit ihr die Vorlage-Zeile. Bleibt ein Punkt offen, bleibt die Rückfrage offen, und eine weitere Antwort des Menschen ergänzt sie (Regel `R-board-dialog-open`). Lässt eine eigene Antwort etwas offen oder entsteht ein neuer Punkt, legt der Skill eine neue Rückfrage mit den noch offenen Punkten und dem Weg ab, die die alte ersetzt — `issue dialog post <N> --file <tmpdir>/<N>-triage-rueckfrage.md --ersetzt <kennung>` —, und schreibt keine Bahn-Zeile.
+
+Danach merkt er die Antworten als verarbeitet, und der Skill endet:
 
 ```bash
 node .claude/kit/board.mjs issue dialog answer <N> --done
 ```
 
-Eine `## Antwort` schreibt der Skill nie selbst, und er wählt keinen Weg, den die Antwort nicht nennt.
+Eine `## Antwort` schreibt der Skill nie selbst, und er wählt keinen Weg, den die Antwort nicht nennt. Ist einer gewählt, beginnt ihn der Taktgeber in einer eigenen Sitzung.
+
+### Teil weg: Den gewählten Weg gehen
+
+Die Wahl steht in der Bahn-Zeile und stammt aus einem Kommentar `## Antwort` des Menschen; ein Kommentar mit `vonKi: true` wählt nichts. Fehlt die Wahl oder die Bahn-Zeile, oder meldet `stand.ergebnis` schon ein Ergebnis, endet der Skill ohne Änderung und nennt den Grund.
+
+Sonst geht er den Weg wie in Schritt 8, ohne Rückfrage, und schreibt gleich danach die Ergebnis-Zeile. „Gleich erledigen“ geht er nie, auch nicht beim Anbieter: Das setzt der eigene Lauf `night.mjs --direct <N>` um (Teil sofort); hier endet er ohne Änderung.
+
+Danach schließt er mit `--finish` ab, mit Vorlage zusätzlich `--template <datei>`. Die Sitzung läuft in der Hauptkopie des Menschen: Dort committet der Skill nichts. Eine Vorlage bleibt darum unverändert in der Ablage, das Kommando verschiebt und löscht sie hier nicht. Das angelegte Dokument nennt schon ihren dauerhaften Ort `vorlageZiel`.
+
+### Teil sofort: Gleich erledigen in der Arbeitskopie
+
+Der Lauf `night.mjs --direct <N>` hat die Wahl des Menschen geprüft und die Sitzung in einer eigenen Arbeitskopie gestartet (`KIT_PACKAGE_WORKTREE=1`); ohne diese Variable endet der Skill ohne Änderung. Er liest die Idee wie in den Schritten 1 bis 3 und setzt den geklärten Stand um, nach Regel `R-lane-1` und ohne Rückfrage:
+
+1. die Änderung, nur in dieser Arbeitskopie;
+2. ein grüner `node .claude/kit/checks.mjs run --finish <N>` auf dem zu committenden Stand. Bleibt die Prüfung rot, endet der Skill ohne Commit und nennt den Grund;
+3. ein Commit auf dem losgelösten Kopf, dessen Nachricht `Issue #N` der Idee nennt. Einen Branch legt er nicht an, und keine Datei bleibt uncommittet zurück.
+
+Damit endet der Skill. Die Ergebnis-Zeile schreibt er nicht, `--finish` von `issue triage` ruft er nicht auf, und er bewegt die Idee nicht: Der Lauf prüft die Änderung selbst, übernimmt sie in den Hauptzweig und schreibt danach das Ergebnis. Auch der Lauf veröffentlicht nichts.
 
 ## Stop-Punkte
 
 - Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen, nichts ändern.
-- Im Board-Dialog: nie selbst eine `## Antwort` schreiben, nie auf eine Antwort warten.
+- Im Board-Dialog: nie selbst eine `## Antwort` schreiben, nie auf eine Antwort warten, und beim Einarbeiten nie schon den Weg gehen.
 - Keinen Weg gehen, den der Mensch nicht gewählt hat — vorschlagen ja, wählen nie.
 - Nichts in die Idee schreiben ohne Zustimmung, und nie einen Body, den `issue triage --body-file` abgewiesen hat.
 - Kein zweites Ergebnis anlegen, wenn `stand.ergebnis` eines meldet.

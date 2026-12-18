@@ -48,6 +48,8 @@ export const TEXTE = Object.freeze({
     i8Geschuetzt: "'{pfad}' ist geschuetzt, nur ein Mensch darf die Datei schreiben (Zeile: '{zeile}') — die Aenderung gehoert als eigene [Human]-Karte heraus, dieses Paket nennt die Datei dann nicht mehr",
     i9Kopie: "'{pfad}' in '## Aufgabe' (Zeile: '{zeile}') — Die installierte Kopie unter `.claude/kit/`/`.claude/skills/` wird nie von Hand geändert; im Kit ist die Quelle unter `kit/`/`skills/` gemeint, in einem installierten Projekt ein Kit-Update.",
     i10OhneUmfang: "'## Kontext' traegt keine Zeile 'Umfang: <n> Zeilen' mit einer Zahl — die Schaetzung zaehlt hinzugefuegte plus geloeschte Zeilen im endgueltigen Unterschied, ohne erzeugte Dateien",
+    s1Fundliste: "'Fundliste:' steht nicht mit Wert in der Karte des Stapels",
+    s2AutorModell: "'Autor-Modell:' steht nicht mit Wert in der Karte des Stapels",
     i10UeberMarke: "'Umfang: {umfang} Zeilen' liegt ueber der Groessenmarke von {marke} Zeilen — das Paket vor dem Anlegen teilen oder im '## Kontext' mit 'Nicht geteilt: <Grund>' begruenden",
   }),
   en: Object.freeze({
@@ -79,6 +81,8 @@ export const TEXTE = Object.freeze({
     i8Geschuetzt: "'{pfad}' is protected, only a human may write the file (line: '{zeile}') — the change belongs on its own [Human] card, and this package then no longer names the file",
     i9Kopie: "'{pfad}' in '## Task' (line: '{zeile}') — The installed copy under `.claude/kit/`/`.claude/skills/` is never changed by hand; in the kit the source under `kit/`/`skills/` is meant, in an installed project a kit update.",
     i10OhneUmfang: "'## Context' has no line 'Size: <n> lines' with a number — the estimate counts added plus deleted lines in the final diff, without generated files",
+    s1Fundliste: "'Findings list:' is not given with a value on the intake card",
+    s2AutorModell: "'Author-Model:' is not given with a value on the intake card",
     i10UeberMarke: "'Size: {umfang} lines' is above the size target of {marke} lines — split the package before creating it or give the reason in '## Context' with 'Not split: <reason>'",
   }),
 });

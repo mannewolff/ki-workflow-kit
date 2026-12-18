@@ -22,8 +22,8 @@
 import { basename, extname } from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { escapeRegex, pruefeFachlich, pruefePlan, pruefeIssue } from "./geschuetzt.mjs";
-import { zerlegeAbschnitte, abschnittsTitel, normalisiereZeilenenden, herkunftNummern } from "./dokumente.mjs";
+import { escapeRegex, pruefeFachlich, pruefePlan, pruefeIssue, pruefeStapel } from "./geschuetzt.mjs";
+import { zerlegeAbschnitte, abschnittsTitel, normalisiereZeilenenden, herkunftNummern, istStapel } from "./dokumente.mjs";
 import { stufeAusTitel } from "./issue-review.mjs";
 import { erkennePraefix, erkenneUeberschrift, leseMarker, text, ueberschriftZeile } from "./namen.mjs";
 import { gesamtbild } from "./gesamtbild.mjs";
@@ -264,11 +264,14 @@ export function versionierteDateien() {
  * #2999 E12) — kein Gate, ohne `baustein` und `test`.
  */
 export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".", { szenarien = false, stichtagHinweis = false, umfang = false, festgeschrieben = false } = {}) {
-  const stufe = stufeAusTitel(title);
+  // Die Karte eines Stapels hat ihre eigene Stufe (Issue #3629, Plan #3395 E17); stufeAusTitel
+  // bleibt bei den Stufen der Pruefrunden, die Karte des Stapels wird nicht geprueft.
+  const stufe = istStapel(title) ? "stapel" : stufeAusTitel(title);
   const { kopf, abschnitte } = zerlegeAbschnitte(body);
   const alleZeilen = [...kopf, ...abschnitte.flatMap((a) => a.zeilen)];
   let verstoesse;
   if (stufe === "fachlich") verstoesse = pruefeFachlich(abschnitte, alleZeilen, { szenarien });
+  else if (stufe === "stapel") verstoesse = pruefeStapel(alleZeilen);
   else if (stufe === "plan") verstoesse = pruefePlan(kopf, abschnitte, alleZeilen, { vertragsRepos: config?.vertragsRepos, festgeschrieben });
   else verstoesse = pruefeIssue(abschnitte, config, title, wurzel, { umfang });
   const ergebnis = { ok: verstoesse.length === 0, stufe, verstoesse };
@@ -306,9 +309,10 @@ function kopfTitel(zeile) {
 /**
  * Ob die Karte den Hinweis zum Gesamtbild bekommen kann (Plan #2999 E12): Fachplan und Plan
  * immer, ein Arbeitspaket nur mit `Plan:`-Zeile, `[Task]` immer, eine Idee erst mit
- * `## Geklärter Stand`, `[Human]` nie.
+ * `## Geklärter Stand`, `[Human]` und die Karte eines Stapels (`[Intake]`, Issue #3629) nie.
  */
 function gesamtbildPflicht(body, title, stufe) {
+  if (stufe === "stapel") return false;
   if (stufe !== "issue") return true;
   const art = erkennePraefix(title);
   if (art === "task") return true;

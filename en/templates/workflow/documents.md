@@ -5,7 +5,7 @@
 Whatever is not marked as Pro belongs to Community.
 
 ## Issue format (four sections)
-<!-- de: 086346a8e668 -->
+<!-- de: d654afc8d83a -->
 
 <!-- rule: R-issue-format -->
 
@@ -30,14 +30,14 @@ Dependency convention: exactly "Keine." or explicit references of the form `Issu
 
 <!-- rule: R-origin-convention -->
 
-Derivation convention: `issue create --derived-from <number>` additionally carries the card number of the nearest ancestor to the board as a field — `/requirement` and `/task` only to an idea as input, otherwise never (root or no ancestor), `/techplan` to the business issue or to the idea, `/issues` to the plan document. If an idea was the input, it is the ancestor; only the field points to it, no body line. The body lines `Plan:` and `Requirement:` (in a German project `Fachliche Quelle:`) stay alongside: a project change deletes the field, the text survives it. Only effective at creation, there is no adding later.
+Derivation convention: `issue create --derived-from <number>` additionally carries the card number of the nearest ancestor to the board as a field — `/requirement` and `/task` only to an idea as input, otherwise never (root or no ancestor), `/techplan` to the business issue or to the idea, `/issues` to the plan document, `/intake` to the card of the intake; every task additionally carries the whole line `Intake: Issue #N` (in a German project `Stapel: Issue #N`) in its `## Context` and every idea in its text. If an idea was the input, it is the ancestor; only the field points to it, no body line. The body lines `Plan:` and `Requirement:` (in a German project `Fachliche Quelle:`) stay alongside: a project change deletes the field, the text survives it. Only effective at creation, there is no adding later.
 
-### Four title prefixes, four special cases
-<!-- de: af020b69de13 -->
+### Five title prefixes, five special cases
+<!-- de: 48ee20763c99 -->
 
 <!-- rule: R-title-prefixes -->
 
-An issue without a prefix is a work package in the four-section format above. Four prefixes mark cards that **no session implements**; implement skills and runner mechanically put them back into the backlog with a comment, without starting a session. The first three are documents and never go to Ready; `[Human]` is a work package only a human can do. **The kit writes English, recognises both.** New cards carry only the English prefixes, and the kit sets only English labels, also in a German project; `issue create --art requirement|plan|idea|human|task` sets the English prefix. Cards with the earlier German names keep working: the kit recognises them when reading, treats them the same, also with regard to release rights, and removes a German label where it would remove the English one. `[Plan]`, `[Task]`, `kit:night`, `kit:nightrun` and `planreview:1|2` are the same in both languages. The complete name table stands in the section "Labels and title prefixes" of the kit documentation, with the earlier names.
+An issue without a prefix is a work package in the four-section format above. Five prefixes mark cards that **no session implements**; implement skills and runner mechanically put them back into the backlog with a comment, without starting a session. `[Requirement]`, `[Plan]`, `[Idea]` and `[Intake]` are documents and never go to Ready; `[Human]` is a work package only a human can do. **The kit writes English, recognises both.** New cards carry only the English prefixes, and the kit sets only English labels, also in a German project; `issue create --art requirement|plan|idea|human|task|intake` sets the English prefix. Cards with the earlier German names keep working: the kit recognises them when reading, treats them the same, also with regard to release rights, and removes a German label where it would remove the English one. `[Plan]`, `[Task]`, `kit:night`, `kit:nightrun` and `planreview:1|2` are the same in both languages. The complete name table stands in the section "Labels and title prefixes" of the kit documentation, with the earlier names.
 
 <!-- rule: R-prefix-table -->
 
@@ -47,6 +47,7 @@ An issue without a prefix is a work package in the four-section format above. Fo
 | `[Plan]` | plan document from `/techplan`, binding plan format | `/issues #N` breaks it down into work packages |
 | `[Idea]` | raw idea, not yet a document | `/triage #N` — directly: weighing needed `/requirement #N`, otherwise `/task #N` |
 | `[Human]` | work package whose task lies outside the repository | the human acts and moves the card on themselves |
+| `[Intake]` | card of an intake from `/intake` (Pro) | release its tasks; once all are implemented, the kit moves the card to In review, the human sets Done |
 
 <!-- rule: R-plan-documents -->
 
@@ -91,7 +92,11 @@ The completion reads the lines: `issue brief <id>` writes them to `.claude/beric
 
 <!-- rule: R-task-prefix -->
 
-**`[Task]` is the only prefix that marks an implementable work package**; it is implemented and moved to Ready like a package without a prefix. The four prefixes of the table above denote cards no session implements — `[Task]` explicitly does not belong to them, and adding it to the same list would reverse its purpose. `[Human]` is a work package too, but one that does not have its task in the repository; `[Task]` remains the only prefix whose package a session builds.
+**`[Task]` is the only prefix that marks an implementable work package**; it is implemented and moved to Ready like a package without a prefix. The five prefixes of the table above denote cards no session implements — `[Task]` explicitly does not belong to them, and adding it to the same list would reverse its purpose. `[Human]` is a work package too, but one that does not have its task in the repository; `[Task]` remains the only prefix whose package a session builds.
+
+<!-- rule: R-intake -->
+
+**Pro.** **Taking in a findings list with `/intake`.** `/intake <file>` takes a findings list as a file, `/intake` without an argument as pasted text. An intake only comes about in conversation with the human: never unattended, not even in the dialogue via the board; such a run creates nothing and says why. Before creating anything, the skill shows an overview in five parts, in this order: security or data loss, remaining tasks, own idea, already present (with number), not substantiated. A finding stands in exactly one part; if it meets several, the first applicable one in the ranking not substantiated, already present, own idea, security or data loss, remaining tasks applies. The human strikes out individual lines; a single yes creates the remaining tasks and ideas. None of them is released; the human gives the GO per task as usual. The card of the intake (`[Intake]`) is created first and only if at least one task is created; if only ideas are created, they name the findings list in their text. If creation fails midway, what was created stays, and taking in the same findings list again finds the card via the identifier of the findings list and creates only the rest. What goes to the board is redacted beforehand: secrets from the findings list never stand on a card.
 
 ---
 

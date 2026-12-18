@@ -28,13 +28,13 @@ Abhaengigkeits-Konvention: exakt "Keine." oder explizite Referenzen der Form `Is
 
 <!-- rule: R-origin-convention -->
 
-Herkunfts-Konvention: `issue create --derived-from <nummer>` traegt die Kartennummer des naechsten Vorfahren zusaetzlich als Feld ans Board — `/requirement` und `/task` nur auf eine Idee als Eingang, sonst nie (Wurzel bzw. kein Vorfahr), `/techplan` auf das fachliche Issue oder auf die Idee, `/issues` auf das Plandokument. War eine Idee der Eingang, ist sie der Vorfahr; auf sie zeigt nur das Feld, keine Body-Zeile. Die Body-Zeilen `Plan:` und `Fachliche Quelle:` bleiben daneben stehen: Ein Projektwechsel loescht das Feld, der Text ueberlebt ihn. Nur beim Anlegen wirksam, Nachtragen gibt es nicht.
+Herkunfts-Konvention: `issue create --derived-from <nummer>` traegt die Kartennummer des naechsten Vorfahren zusaetzlich als Feld ans Board — `/requirement` und `/task` nur auf eine Idee als Eingang, sonst nie (Wurzel bzw. kein Vorfahr), `/techplan` auf das fachliche Issue oder auf die Idee, `/issues` auf das Plandokument, `/intake` auf die Karte des Stapels; jede Aufgabe traegt dazu im `## Kontext` und jede Idee in ihrem Text die ganze Zeile `Stapel: Issue #N` (englisch `Intake: Issue #N`). War eine Idee der Eingang, ist sie der Vorfahr; auf sie zeigt nur das Feld, keine Body-Zeile. Die Body-Zeilen `Plan:` und `Fachliche Quelle:` bleiben daneben stehen: Ein Projektwechsel loescht das Feld, der Text ueberlebt ihn. Nur beim Anlegen wirksam, Nachtragen gibt es nicht.
 
-### Vier Titel-Praefixe, vier Sonderfaelle
+### Fuenf Titel-Praefixe, fuenf Sonderfaelle
 
 <!-- rule: R-title-prefixes -->
 
-Ein Issue ohne Praefix ist ein Arbeitspaket im Vier-Abschnitt-Format oben. Vier Praefixe kennzeichnen Karten, die **keine Session umsetzt**; implement-Skills und Runner stellen sie mechanisch kommentiert ins Backlog zurueck, ohne eine Session zu starten. Die ersten drei sind Dokumente und gehen nie nach Ready; `[Human]` ist ein Arbeitspaket, das nur ein Mensch erledigen kann. **Das Kit schreibt englisch, erkennt beide.** Neue Karten tragen nur die englischen Praefixe, und das Kit setzt nur englische Labels, auch in einem deutschen Projekt; `issue create --art requirement|plan|idea|human|task` setzt das englische Praefix. Karten mit den frueheren deutschen Namen arbeiten weiter: Das Kit erkennt sie beim Lesen mit, behandelt sie gleich, auch bei den Freigaberechten, und raeumt ein deutsches Label ab, wo es das englische abraeumen wuerde. `[Plan]`, `[Task]`, `kit:night`, `kit:nightrun` und `planreview:1|2` heissen in beiden Sprachen gleich. Die vollstaendige Namenstabelle steht im Abschnitt „Labels und Titel-Präfixe“ der Kit-Dokumentation, mit den frueheren Namen.
+Ein Issue ohne Praefix ist ein Arbeitspaket im Vier-Abschnitt-Format oben. Fuenf Praefixe kennzeichnen Karten, die **keine Session umsetzt**; implement-Skills und Runner stellen sie mechanisch kommentiert ins Backlog zurueck, ohne eine Session zu starten. `[Requirement]`, `[Plan]`, `[Idea]` und `[Intake]` sind Dokumente und gehen nie nach Ready; `[Human]` ist ein Arbeitspaket, das nur ein Mensch erledigen kann. **Das Kit schreibt englisch, erkennt beide.** Neue Karten tragen nur die englischen Praefixe, und das Kit setzt nur englische Labels, auch in einem deutschen Projekt; `issue create --art requirement|plan|idea|human|task|intake` setzt das englische Praefix. Karten mit den frueheren deutschen Namen arbeiten weiter: Das Kit erkennt sie beim Lesen mit, behandelt sie gleich, auch bei den Freigaberechten, und raeumt ein deutsches Label ab, wo es das englische abraeumen wuerde. `[Plan]`, `[Task]`, `kit:night`, `kit:nightrun` und `planreview:1|2` heissen in beiden Sprachen gleich. Die vollstaendige Namenstabelle steht im Abschnitt „Labels und Titel-Präfixe“ der Kit-Dokumentation, mit den frueheren Namen.
 
 <!-- rule: R-prefix-table -->
 
@@ -44,6 +44,7 @@ Ein Issue ohne Praefix ist ein Arbeitspaket im Vier-Abschnitt-Format oben. Vier 
 | `[Plan]` | Plandokument aus `/techplan`, verbindliches Plan-Format | `/issues #N` zerlegt es in Arbeitspakete |
 | `[Idea]` | rohe Idee, noch kein Dokument | `/triage #N` — direkt: Abwaegung noetig `/requirement #N`, sonst `/task #N` |
 | `[Human]` | Arbeitspaket, dessen Aufgabe ausserhalb des Repositories liegt | der Mensch handelt und zieht die Karte selbst weiter |
+| `[Intake]` | Karte eines Stapels aus `/intake` (Pro) | ihre Aufgaben freigeben; sind alle umgesetzt, zieht das Kit die Karte nach In review, Done setzt der Mensch |
 
 <!-- rule: R-plan-documents -->
 
@@ -88,7 +89,11 @@ Der Abschluss liest die Zeilen: `issue brief <id>` schreibt sie nach `.claude/be
 
 <!-- rule: R-task-prefix -->
 
-**`[Task]` ist das einzige Praefix, das ein implementierbares Arbeitspaket kennzeichnet**; es wird implementiert und nach Ready gezogen wie ein Paket ohne Praefix. Die vier Praefixe der Tabelle oben bezeichnen Karten, die keine Session umsetzt — `[Task]` gehoert ausdruecklich nicht dazu, und es in dieselbe Liste aufzunehmen kehrte seinen Zweck um. Auch `[Human]` ist ein Arbeitspaket, aber eines, das seine Aufgabe nicht im Repository hat; `[Task]` bleibt das einzige Praefix, dessen Paket eine Sitzung baut.
+**`[Task]` ist das einzige Praefix, das ein implementierbares Arbeitspaket kennzeichnet**; es wird implementiert und nach Ready gezogen wie ein Paket ohne Praefix. Die fuenf Praefixe der Tabelle oben bezeichnen Karten, die keine Session umsetzt — `[Task]` gehoert ausdruecklich nicht dazu, und es in dieselbe Liste aufzunehmen kehrte seinen Zweck um. Auch `[Human]` ist ein Arbeitspaket, aber eines, das seine Aufgabe nicht im Repository hat; `[Task]` bleibt das einzige Praefix, dessen Paket eine Sitzung baut.
+
+<!-- rule: R-intake -->
+
+**Pro.** **Aufnahme einer Fundliste mit `/intake`.** `/intake <datei>` nimmt eine Fundliste als Datei, `/intake` ohne Angabe als eingefuegten Text. Ein Stapel entsteht nur im Gespraech mit dem Menschen: nie ohne Aufsicht, auch nicht im Dialog ueber das Board; ein solcher Lauf legt nichts an und sagt, warum. Vor dem Anlegen zeigt der Skill eine Uebersicht in fuenf Teilen, in dieser Reihenfolge: Sicherheit oder Datenverlust, uebrige Aufgaben, eigene Idee, schon vorhanden (mit Nummer), nicht belegt. Ein Fund steht in genau einem Teil; erfuellt er mehrere, gilt der erste zutreffende in der Rangfolge nicht belegt, schon vorhanden, eigene Idee, Sicherheit oder Datenverlust, uebrige Aufgaben. Der Mensch streicht einzelne Zeilen; ein einziges Ja legt die uebrigen Aufgaben und Ideen an. Freigegeben ist keine davon, das GO gibt der Mensch je Aufgabe wie sonst. Die Karte des Stapels (`[Intake]`) entsteht zuerst und nur, wenn mindestens eine Aufgabe entsteht; werden nur Ideen angelegt, nennen sie die Fundliste in ihrem Text. Scheitert das Anlegen mittendrin, bleibt das Angelegte, und eine erneute Aufnahme derselben Fundliste findet die Karte ueber die Kennung der Fundliste wieder und legt nur den Rest an. Was an die Tafel geht, wird vorher geschwaerzt: Geheimnisse aus der Fundliste stehen nie auf einer Karte.
 
 ---
 

@@ -28,6 +28,7 @@ import { schreibSperrenPfade, tokenFormen, trifftGeschuetzt } from "./geschuetzt
 import { text } from "./namen.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
 import { strengeVergleich, abschwaechungText } from "./strenge.mjs";
+import { tafelStand, kontextZeile } from "./tafel-bestaetigung.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-hook.mjs (Issue #1526).
 import { TEXTE } from "../texte/board-hook.mjs";
@@ -424,12 +425,34 @@ const TAKTGEBER_FRIST_MS = 4_000;
 const gesetzt = (wert) => typeof wert === "string" && wert.trim() !== "";
 
 /**
+ * Die Meldung zur Aufgabentafel zu Sitzungsbeginn (Issue #3450, Plan #3442 E12; Fachplan #2763,
+ * Kriterium 5): `{ anzeige, kontext }` aus `tafelStand` im eigenen Prozess, lokal, ohne Netz und ohne
+ * Zugriff auf die Tafel; beide leer bei bestaetigter Tafel, anderem Tracker oder unlesbarer Team-Config.
+ * `anzeige` ist die Zeile fuer den Menschen, mit den Adressen nur als Ursprung; `kontext` die feste
+ * Zeile ohne Adresse fuer das Sprachmodell (Issue #3469): `toolbox.host` kann jeder Mitwirkende in den
+ * gemeinsamen Einstellungen aendern, sein Text gelangt nie in `additionalContext`.
+ */
+function tafelZeilen(wurzel, env) {
+  let cfg;
+  try {
+    const roh = JSON.parse(readFileSync(join(wurzel, CONFIG_PFAD), "utf-8"));
+    if (roh?.provider && !roh.issueTracker) roh.issueTracker = roh.provider;
+    cfg = alsConfig(JSON.stringify(roh));
+  } catch {
+    return { anzeige: "", kontext: "" }; // keine oder unlesbare Team-Config: nichts zu melden
+  }
+  const stand = tafelStand({ cfg, env });
+  return { anzeige: stand.zeile, kontext: stand.zeile ? kontextZeile(stand) : "" };
+}
+
+/**
  * `hook session-start` — SessionStart-Hook von Claude Code: die Zeile aus
  * `worktree.mjs card-check-state --fetch` als `systemMessage` fuer den Menschen und als
  * `additionalContext` fuer die Sitzung, darunter die Zeile aus `worktree.mjs pacer-state` (Issue #2444).
  * Die Zeile ist die der Anzeige des Pruefstands (kit/night/pruefanzeige.mjs) unveraendert: Sie traegt
  * „noch nicht voll geprüft“ mit den wartenden Karten ohne Fehler- oder Warnton und einen Konflikt der
  * Uebertragung mit beiden Karten wie einen Konflikt der Pruefung (Issue #3248, Plan #3219 E5, E6).
+ * Die Meldung zur Aufgabentafel steht in `additionalContext` nur als feste Zeile ohne Adresse (Issue #3469).
  * Der Runner (`KIT_AGENT_MODEL`) und die Desktop-App
  * (`KIT_APP_SESSION`, die App zeigt den Pruefstand selbst) bekommen nichts, auch keinen Abruf.
  * Exit immer 0: Ein Fehler hier darf keine Sitzung aufhalten, er steht nur auf stderr.
@@ -440,6 +463,7 @@ export function hookSitzungsbeginn({ spawn = spawnSync, env = process.env, cwd =
 
   const skript = fileURLToPath(new URL("../worktree.mjs", import.meta.url));
   const zeilen = [];
+  const kontextZeilen = [];
   let stderr = "";
   // Der Pruefstand und die Zeile des Taktgebers (Issue #2444, Plan #2427, E9), je ein Abruf; ein
   // Fehler beim einen laesst den anderen stehen.
@@ -454,12 +478,24 @@ export function hookSitzungsbeginn({ spawn = spawnSync, env = process.env, cwd =
     } catch {
       antwort = { ok: false, fehler: res.error?.message || String(res.stderr ?? "").trim() || `Exit ${res.status}` };
     }
-    if (antwort?.ok === false) stderr += `${t(fehlerText, { grund: antwort.fehler })}\n`;
-    else if (antwort?.zeile) zeilen.push(antwort.zeile);
+    if (antwort?.ok === false) {
+      stderr += `${t(fehlerText, { grund: antwort.fehler })}\n`;
+      continue;
+    }
+    if (antwort?.zeile) zeilen.push(antwort.zeile);
+    // Der Taktgeber liefert dem Sprachmodell eine eigene Fassung ohne freien Fehlertext (Issue #3506);
+    // fehlt sie, bekommt das Modell von ihm nichts — seine Anzeige kann fremden Text tragen.
+    const fuerModell = args[0] === "pacer-state" ? antwort?.kontext : antwort?.zeile;
+    if (fuerModell) kontextZeilen.push(fuerModell);
   }
-  if (zeilen.length === 0) return { ...ohneAusgabe, stderr };
-  const zeile = zeilen.join("\n");
-  const ausgabe = { systemMessage: zeile, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: zeile } };
+  const tafel = tafelZeilen(env.CLAUDE_PROJECT_DIR || cwd, env);
+  const anzeige = tafel.anzeige ? [...zeilen, tafel.anzeige] : zeilen;
+  const kontext = tafel.kontext ? [...kontextZeilen, tafel.kontext] : kontextZeilen;
+  if (anzeige.length === 0) return { ...ohneAusgabe, stderr };
+  const ausgabe = {
+    systemMessage: anzeige.join("\n"),
+    hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: kontext.join("\n") },
+  };
   return { ...ohneAusgabe, stdout: `${JSON.stringify(ausgabe)}\n`, stderr };
 }
 

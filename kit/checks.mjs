@@ -145,7 +145,8 @@
  * traegt die Datei auch ihre eigene Minimal-Glob-Fassung statt eines Pakets.
  */
 
-import { lstatSync, statSync, existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { lstatSync, statSync, existsSync, readFileSync, readdirSync, writeFileSync, appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir as systemTmp } from "node:os";
 import { join, dirname, basename, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
@@ -174,6 +175,11 @@ const arbeitskopie = await import(new URL("./board/arbeitskopie.mjs", import.met
 // Die Erkennung des Kinds aus dem Kit-Stand aus dem Board-Teil grundlagen (Issue #2988, Plan #2669, A8),
 // abgefangen wie der Normalisierer: Fehlt der Teil, liest checks.mjs die Datei seiner Wurzel.
 const boardGrundlagen = await import(new URL("./board/grundlagen.mjs", import.meta.url).href).catch(() => null);
+
+// Die Datei des Pruefblocks aus dem Board-Teil pruefblock (Issue #3408): Schreiben ohne Folgen eines
+// Links, atomar und an die Kennung des Laufs gebunden. Fehlt der Teil, legt der Lauf keine Datei ab;
+// `issue report` weist `[[checks]]` dann ab, die sichere Richtung.
+const pruefblockModul = await import(new URL("./board/pruefblock.mjs", import.meta.url).href).catch(() => null);
 const DIESE_DATEI = fileURLToPath(import.meta.url);
 
 /** Der Text zu `schluessel` aus `TEXTE` in der Sprache des Prozesses; ohne Register deutsch. */
@@ -188,7 +194,7 @@ const spracheJetzt = () => (namen ? namen.prozessSprache() : "de");
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.5.0";
+const KIT_VERSION = "6.6.0";
 
 // Die Variablen, die der Runner seinen Sessions setzt (Issue #1282), aus dem Blatt-Modul
 // neben session.mjs. Fehlt der Nachbar, bleibt die Umgebung, wie sie ist.
@@ -587,6 +593,7 @@ export const TEXTE = Object.freeze({
     grundTestsBetroffen: "Abschlusslauf: {n} von {m} Tests betroffen",
     grundWartetIntegration: "wartet auf den Integrationslauf",
     grundKeineDateiDesPakets: "keine Datei des Pakets",
+    grundKeineGewoehnlicheDatei: "keine gewöhnliche Datei",
     pushPruefungUngueltig: "Ungueltiger Wert {genannt} fuer pushPruefung. Erwartet: \"lokal\" oder { \"ort\": \"buildDienst\", \"zweig\": \"<name>\" }, wahlweise mit \"machine\": \"<rechner>\" aus [a-z0-9-].",
     pushPruefungZweig: "pushPruefung: Der Pruefzweig '{zweig}' ist {feld}. Der Pruefzweig muss ein eigener Zweig sein.",
     releaseKommandosUngueltig: "Ungueltiger Wert {genannt} fuer release.commands. Erwartet: eine Liste von Befehlszeilen.",
@@ -597,6 +604,7 @@ export const TEXTE = Object.freeze({
     grundBereichslauf: "Bereichslauf {bereich}: {grund}",
     grundVeroeffentlichung: "Veroeffentlichungsstufe: voller Umfang",
     grundLeeresPaket: "leeres Paket: keine Aenderung seit {basis}",
+    leerVorhandeneGilt: "leeres Paket nach dem Commit: die vorhandene gruene Pruefung vom {zeitpunkt} deckt den Commit {commit} und gilt; die Zusammenfassung bleibt stehen",
     grundFreigabe: "Freigabestufe: laeuft vor jeder Freigabe",
     grundPushGeprueft: "Stufe push, geprueft beim push main",
     zuschnittHinweis: "{cmd} ist jedem Bereich zugeordnet und laeuft bei jeder Aenderung — Zuschnitt pruefen (checks.mjs areas)",
@@ -912,6 +920,7 @@ export const TEXTE = Object.freeze({
     grundTestsBetroffen: "completion run: {n} of {m} tests affected",
     grundWartetIntegration: "waits for the integration run",
     grundKeineDateiDesPakets: "no file of the package",
+    grundKeineGewoehnlicheDatei: "not a regular file",
     pushPruefungUngueltig: "Invalid value {genannt} for pushCheck. Expected: \"local\" or { \"location\": \"buildService\", \"branch\": \"<name>\" }, optionally with \"machine\": \"<computer>\" from [a-z0-9-].",
     pushPruefungZweig: "pushCheck: the check branch '{zweig}' is {feld}. The check branch must be a branch of its own.",
     releaseKommandosUngueltig: "Invalid value {genannt} for release.commands. Expected: a list of command lines.",
@@ -922,6 +931,7 @@ export const TEXTE = Object.freeze({
     grundBereichslauf: "area run {bereich}: {grund}",
     grundVeroeffentlichung: "release stage: full scope",
     grundLeeresPaket: "empty package: no change since {basis}",
+    leerVorhandeneGilt: "empty package after the commit: the existing green check of {zeitpunkt} covers commit {commit} and stands; the summary is kept",
     grundFreigabe: "approval stage: runs before every approval",
     grundPushGeprueft: "stage push, checked at push main",
     zuschnittHinweis: "{cmd} is assigned to every area and runs on every change — check the cut (checks.mjs areas)",
@@ -1646,6 +1656,8 @@ function fehlerMelden(err) {
  */
 export function aufrufen(argv, { cwd, env = process.env, git: gitStarter } = {}) {
   if (umgebung.aktiv) throw new Error(t("aufrufenLaeuft"));
+  // Kein Pfad aus einem frueheren Aufruf im selben Prozess (Issue #3625).
+  nichtGewoehnlich.clear();
   let stdout = "";
   let stderr = "";
   umgebung = {
@@ -2571,6 +2583,31 @@ function* diffPfade(roh) {
   }
 }
 
+/**
+ * Die unversionierten Pfade, die `geaenderteDateien` als keine gewoehnliche Datei uebergangen
+ * hat (Issue #3625) — fuer die Zeilen `ausgelassen: <pfad> → keine gewöhnliche Datei`.
+ */
+const nichtGewoehnlich = new Set();
+
+/**
+ * Wahr, wenn der Pfad besteht und per `lstat` weder gewoehnliche Datei noch symbolischer Link
+ * ist. Ein fehlender oder unlesbarer Pfad bleibt in der Auswahl: Ihn beurteilt `blobHashes`.
+ */
+function keineGewoehnlicheDatei(pfad) {
+  try {
+    const st = lstatSync(join(wurzel(), pfad));
+    return !st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Die Zeilen der uebergangenen Pfade fuer den Block `Fuer den Abschlussbericht:`. */
+function nichtGewoehnlichZeilen() {
+  return [...nichtGewoehnlich].sort(vergleicheText)
+    .map((pfad) => t("berichtAusgelassen", { cmd: pfad, grund: t("grundKeineGewoehnlicheDatei") }));
+}
+
 function* untracktePfade(roh) {
   for (const eintrag of roh.split("\0")) {
     if (eintrag.startsWith("?? ")) yield eintrag.slice(3);
@@ -2589,9 +2626,18 @@ function* untracktePfade(roh) {
  * fuer `hashes`, die Bereichszuordnung und die Zusammenfassung — alle leiten sich
  * aus `geaendert` ab. Bleibt danach nichts uebrig, ist das Paket leer: Was nicht
  * gestagt werden darf, muss auch nicht geprueft werden.
+ *
+ * Ein UNVERSIONIERTER Pfad, der weder gewoehnliche Datei noch symbolischer Link ist
+ * (Geraet, FIFO, Socket), faellt ebenso heraus (Issue #3625): Die Sandbox von Claude Code
+ * legt unter Linux Platzhalter auf `/dev/null` ins Arbeitsverzeichnis, die git als
+ * unversioniert meldet, `git hash-object` aber nicht lesen kann. git kann solche Pfade
+ * ohnehin nicht festschreiben; der Bericht nennt sie mit `keine gewöhnliche Datei`. Ein
+ * versionierter Pfad bleibt drin, auch als Geraet: Das ist eine Aenderung, die die Pruefung
+ * melden muss.
  */
 function geaenderteDateien(basis) {
   const dateien = new Set();
+  nichtGewoehnlich.clear();
 
   const diff = git("diff", "--name-status", "-z", basis);
   if (diff.status !== 0) fail(t("gitDiffGescheitert", { basis, grund: diff.stderr.trim() }));
@@ -2599,7 +2645,10 @@ function geaenderteDateien(basis) {
 
   const status = git("status", "--porcelain", "-z", "--untracked-files=all");
   if (status.status !== 0) fail(t("gitStatusGescheitert", { grund: status.stderr.trim() }));
-  for (const pfad of untracktePfade(status.stdout)) dateien.add(pfad);
+  for (const pfad of untracktePfade(status.stdout)) {
+    if (keineGewoehnlicheDatei(pfad)) nichtGewoehnlich.add(pfad.replaceAll("\\", "/"));
+    else dateien.add(pfad);
+  }
 
   // Nach dem Trenner-Normalisieren gefiltert: Kaeme ein Pfad mit Backslash, ginge
   // der Praefix-Vergleich sonst daneben.
@@ -4543,6 +4592,43 @@ function bremsen(auswahl, vorige) {
 }
 
 /**
+ * Ein zweiter Abschlusslauf nach dem Commit (Issue #3428): Er findet keine Aenderung mehr und
+ * endete als leeres Paket — und ueberschrieb damit die gruene Zusammenfassung derselben Karte,
+ * den einzigen Nachweis, den der Runner fuer den Commit liest. Deckt die vorige Zusammenfassung
+ * den Commit am Kopf, bleibt sie unveraendert stehen, und der Lauf endet gruen mit einer Zeile.
+ *
+ * Deckend heisst dasselbe wie in `deckenderLauf` (kit/board/dokumente.mjs): abgeschlossen und
+ * gruen, fuer dieselbe Karte, kein Bereichslauf, und jede Datei des Commits steht mit ihrem Blob
+ * aus dem Commit in `hashes`, eine geloeschte mit `null`. Ein Commit ohne Datei deckt nichts.
+ * Rueckgabe: der Exitcode 0, sonst `null` — dann laeuft das leere Paket wie bisher.
+ */
+function vorhandeneDeckt(auswahl, vorige, karte) {
+  if (auswahl.abschluss !== true || auswahl.leeresPaket !== true || karte === undefined || karte === null) return null;
+  if (vorige?.abgeschlossen !== true || vorige.karte !== karte || vorige.leeresPaket === true) return null;
+  const { hashes, zeitpunkt, bereichWahl } = vorige;
+  if (hashes === null || typeof hashes !== "object" || typeof zeitpunkt !== "string" || (bereichWahl ?? null) !== null) return null;
+  if (zusammenfassungBezeugt(wurzel(), [karte]).ergebnis !== "gruen") return null;
+  const kopf = git("rev-parse", "--verify", "-q", "HEAD^{commit}");
+  if (kopf.status !== 0) return null;
+  const commit = String(kopf.stdout ?? "").trim();
+  const res = git("diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "--no-renames", "--root", commit);
+  if (res.status !== 0) return null;
+  const felder = String(res.stdout ?? "").split("\0");
+  if (felder.length < 3) return null;
+  for (let i = 0; i + 1 < felder.length; i += 2) {
+    const pfad = felder[i + 1];
+    if (felder[i].startsWith("D")) {
+      if (hashes[pfad] !== null) return null;
+      continue;
+    }
+    const blob = git("rev-parse", `${commit}:${pfad}`);
+    if (blob.status !== 0 || hashes[pfad] !== String(blob.stdout ?? "").trim()) return null;
+  }
+  aufStdout(`${t("leerVorhandeneGilt", { zeitpunkt, commit: commit.slice(0, 7) })}\n`);
+  return 0;
+}
+
+/**
  * Die Ankuendigungen einen Versuch vor der Grenze (Issue #3085): je rotem Kommando dieses
  * Laufs, dessen Folge bei `grenze - 1` steht, eine Zeile — nur unbeaufsichtigt, denn
  * interaktiv bremst nichts. Sie gehen auf stderr und in die Berichtszeilen.
@@ -4728,6 +4814,57 @@ export function blobHashes(pfade, root = wurzel()) {
     hashes[pfad] = zeilen[i];
   });
   return hashes;
+}
+
+/**
+ * Der Baum, den ein Commit des Arbeitsverzeichnisses unter `root` haette (Issue #3661, Plan #3649, E10):
+ * Der Release-Commit entsteht erst nach Prueflauf und Sicherheitspruefung, und `push --to main`
+ * vergleicht seinen Baum mit diesem. Gerechnet wird ueber einen eigenen Index, der echte bleibt
+ * unberuehrt: jede versionierte Datei, wie sie auf der Platte liegt, dazu jede unversionierte, nicht
+ * ignorierte gewoehnliche Datei ausserhalb von `.claude/` — dort legt das Kit seine Laufzeitdateien ab,
+ * auch in einem Projekt, das sie nicht ignoriert. Scheitert ein Schritt, `null`: kein Nachweis.
+ */
+export function arbeitsbaumHash(root = wurzel()) {
+  let ordner = null;
+  try {
+    ordner = mkdtempSync(join(systemTmp(), "kit-baum-"));
+    const env = { ...umgebungsVariablen(), GIT_INDEX_FILE: join(ordner, "index") };
+    const gitMit = (cwd, args, input) => {
+      const res = gitSpawn(args, { cwd, encoding: "utf-8", env, maxBuffer: 1024 * 1024 * 1024, ...(input === undefined ? {} : { input }) });
+      if (res?.status !== 0) throw new Error(`git ${args[0]}: ${(res?.stderr ?? "").trim()}`);
+      return res.stdout;
+    };
+    const oben = gitMit(root, ["rev-parse", "--show-toplevel"]).trim();
+    gitMit(oben, ["read-tree", "HEAD"]);
+    gitMit(oben, ["add", "-u"]);
+    const neu = gitMit(oben, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((pfad) => {
+      if (pfad === "" || /(^|\/)\.claude\//.test(pfad)) return false;
+      const st = lstatSync(join(oben, pfad));
+      return st.isFile() || st.isSymbolicLink();
+    });
+    if (neu.length > 0) gitMit(oben, ["update-index", "--add", "-z", "--stdin"], neu.map((pfad) => `${pfad}\0`).join(""));
+    return gitMit(oben, ["write-tree"]).trim() || null;
+  } catch {
+    return null;
+  } finally {
+    if (ordner !== null) rmSync(ordner, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Ob `daten` — Auswahl oder Zusammenfassung — der ganze Lauf der Stufe `push` ist (Issue #3661): ohne
+ * Eingrenzung auf Bereich, Pruefung oder Teil und kein anderer Lauf, der intern diese Stufe traegt.
+ * Nur er bezeugt einen Baum fuer `push --to main`.
+ */
+export function ganzerPushLauf(daten) {
+  return daten?.stufe === "push" && daten.abschluss !== true
+    && ["bereichWahl", "nurBefehl", "teil", "integration", "hotfix", "releaseOnly"].every((feld) => !daten[feld]);
+}
+
+/** Das Feld `baum` der Zusammenfassung, nur am ganzen Lauf der Stufe `push`. */
+function baumFeld(auswahl) {
+  const baum = ganzerPushLauf(auswahl) ? arbeitsbaumHash() : null;
+  return baum === null ? {} : { baum };
 }
 
 /**
@@ -5182,6 +5319,7 @@ function berichtszeilen(auswahl, laufen, { uebernommen = false, grenzeMs = PRUEF
   // Eine Pruefung, die in diesem Lauf nicht ausgewaehlt ist, verliert ihren Fall nicht.
   for (const w of frueher.filter((x) => !laufen.some((e) => e.cmd === x.cmd))) zeilen.push(frueherGewackeltZeile(w));
   for (const e of auswahl.ausgelassen) zeilen.push(t("berichtAusgelassen", { cmd: e.cmd, grund: e.grund }));
+  zeilen.push(...nichtGewoehnlichZeilen());
   return zeilen;
 }
 
@@ -5320,27 +5458,23 @@ export function wartezeitZeile(wartezeitMs, wartezeitKarte) {
 /**
  * Gibt den Block `Fuer den Abschlussbericht:` aus. Mit Kartennummer (`--finish <n>`) legt er ihn
  * zusaetzlich ohne Kopfzeile nach `.claude/berichte/<n>.checks.md` (Issue #3401), bei Gruen und bei
- * Rot, und ueberschreibt eine vorhandene Datei: `issue report` setzt ihn dort ein, wo der Bericht
- * die Zeile `[[checks]]` traegt. Scheitert das Schreiben, steht der Grund auf stderr; der Lauf
- * bleibt, was er war.
+ * Rot, und ersetzt eine vorhandene Datei: `issue report` setzt ihn dort ein, wo der Bericht die
+ * Zeile `[[checks]]` traegt. Die Datei beginnt mit der Kennung dieses Laufs, die die
+ * Zusammenfassung schon traegt, und wird ohne Folgen eines Links atomar ersetzt (Issue #3408).
+ * Scheitert das Schreiben, steht der Grund auf stderr; der Lauf bleibt, was er war, und ein alter
+ * Block passt nicht mehr zur Zusammenfassung.
  */
 function berichtsblockSchreiben(zeilen, wartezeit, laeufeKarte, karte) {
   const block = [wartezeit, ...laeufeZeilen(laeufeKarte), ...zeilen];
   aufStdout(["", t("berichtKopf"), ...block, ""].join("\n"));
-  if (karte === undefined || karte === null || karte === "") return;
-  const pfad = berichtsdateiPfad(karte);
+  const kennung = pruefblockKennungFuer(karte);
+  if (kennung === null) return;
+  const pfad = pruefblockModul.pruefblockPfad(wurzel(), karte);
   try {
-    mkdirSync(dirname(pfad), { recursive: true });
-    writeFileSync(pfad, `${block.join("\n")}\n`, "utf-8");
+    pruefblockModul.pruefblockSchreiben(wurzel(), karte, `${block.join("\n")}\n`, kennung);
   } catch (err) {
     aufStderr(`${t("ausgabeNichtAbgelegt", { pfad, grund: err.message })}\n`);
   }
-}
-
-/** `.claude/berichte/<karte>.checks.md`, die Kartennummer ohne fuehrende Nullen wie in `issue report`. */
-function berichtsdateiPfad(karte) {
-  const nummer = /^\d+$/.test(String(karte)) ? String(Number(karte)) : String(karte);
-  return join(wurzel(), ".claude", "berichte", `${nummer}.checks.md`);
 }
 
 /**
@@ -5486,11 +5620,44 @@ function msSeit(startNs) {
   return Math.round(Number(process.hrtime.bigint() - startNs) / 1e6);
 }
 
+/**
+ * Die Kennung, an die dieser Aufruf den Pruefblock der Karte bindet (Issue #3408), einmal je Aufruf
+ * von `ausfuehren` erzeugt; null ohne Kartennummer oder ohne den Board-Teil.
+ */
+let pruefblockLauf = null;
+function pruefblockKennungFuer(karte) {
+  if (karte === undefined || karte === null || karte === "" || !pruefblockModul) return null;
+  const schluessel = pruefblockModul.pruefblockSchluessel(karte);
+  if (pruefblockLauf?.schluessel !== schluessel) pruefblockLauf = { schluessel, kennung: pruefblockModul.pruefblockKennung() };
+  return pruefblockLauf.kennung;
+}
+
+/**
+ * Die Kennungen der Pruefbloecke nach diesem Lauf (Issue #3408): die der vorigen Zusammenfassung,
+ * jeder Lauf traegt sie weiter, auch einer ohne Karte wie das Commit-Gate zwischen Abschlusslauf und
+ * `issue report`. Mit Kartennummer gilt fuer ihre Karte die Kennung dieses Aufrufs, schon in der
+ * ersten Fassung: Bricht der Lauf ab oder scheitert das Schreiben des Blocks, passt der alte Block
+ * nicht mehr. Gehalten werden die juengsten `PRUEFBLOECKE_HOECHSTENS` Karten.
+ */
+const PRUEFBLOECKE_HOECHSTENS = 20;
+function pruefbloeckeNach(karte) {
+  const vorher = vorigeZusammenfassung()?.pruefbloecke;
+  const bloecke = vorher !== null && typeof vorher === "object" && !Array.isArray(vorher)
+    ? Object.entries(vorher).filter(([, kennung]) => typeof kennung === "string")
+    : [];
+  const kennung = pruefblockKennungFuer(karte);
+  if (kennung === null) return bloecke.length > 0 ? Object.fromEntries(bloecke) : undefined;
+  const schluessel = pruefblockModul.pruefblockSchluessel(karte);
+  const ohne = bloecke.filter(([k]) => k !== schluessel);
+  return Object.fromEntries([...ohne.slice(-(PRUEFBLOECKE_HOECHSTENS - 1)), [schluessel, kennung]]);
+}
+
 function schreibeZusammenfassung(daten, { karte } = {}) {
   const pfad = zusammenfassungPfad();
+  const pruefbloecke = pruefbloeckeNach(karte);
   try {
     mkdirSync(dirname(pfad), { recursive: true });
-    writeFileSync(pfad, JSON.stringify(daten, null, 2) + "\n", "utf-8");
+    writeFileSync(pfad, JSON.stringify(pruefbloecke ? { pruefbloecke, ...daten } : daten, null, 2) + "\n", "utf-8");
   } catch (err) {
     // Die Datei ist die Datenquelle des Runners; ihr Ausfall darf nicht
     // stillschweigend durchgehen, auch nicht bei gruenen Checks.
@@ -6562,7 +6729,7 @@ export const UEBERNAHME_MARKE = "Ergebnis uebernommen";
  * dabei wie ueberall hier alles, was nicht `gruen` ist — auch ein `nicht
  * gestartet` nach rotem Abbruch.
  */
-function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs, vorige, karte }) {
+function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, baum, configHash, startNs, vorige, karte }) {
   const ungruen = rotesKommando(frueher.laufen);
   const original = typeof frueher.uebernommen === "string" ? frueher.uebernommen : frueher.zeitpunkt;
   // Die Zeilen tragen die Dauer des URSPRUNGSLAUFS aus der frueheren Zusammenfassung
@@ -6606,6 +6773,7 @@ function uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs,
     laufen: frueher.laufen,
     zeitpunkt,
     hashes,
+    ...baum,
     // Die Laeufe der Eintraege gehen mit (Issue #3041, E6): Sonst kennte der naechste Abschluss
     // den Stand eines behaltenen Ergebnisses nicht mehr und behielte nichts.
     ...nachweisFelder(frueher.laeufe ?? null, karte),
@@ -7224,6 +7392,8 @@ function ankuendigen(auswahl) {
  */
 async function ausfuehren(args) {
   if (umgebung.signale !== false) gruppenHandlerSetzen();
+  // Jeder Aufruf bekommt seine eigene Kennung des Pruefblocks (Issue #3408), auch im selben Prozess.
+  pruefblockLauf = null;
   // Die Wartezeit laeuft ab dem Aufruf (Issue #1069, Plan #1066).
   const startNs = process.hrtime.bigint();
   // Gelesen, bevor dieser Lauf die Datei zum ersten Mal ueberschreibt — sie traegt die
@@ -7232,8 +7402,9 @@ async function ausfuehren(args) {
   const auswahl = await planen(args);
   // Nach der Auswahl und vor Uebernahme und `--fresh` (Issue #1388, Plan #1386, E6): Eine
   // festgefahrene Pruefung bekommt unbeaufsichtigt kein Ergebnis mehr, auch kein uebernommenes.
-  const gebremst = bremsen(auswahl, vorige);
-  if (gebremst !== null) return gebremst;
+  // Danach laesst ein leerer Abschlusslauf nach dem Commit den deckenden gruenen Nachweis stehen (Issue #3428).
+  const vorweg = bremsen(auswahl, vorige) ?? vorhandeneDeckt(auswahl, vorige, args.karte);
+  if (vorweg !== null) return vorweg;
   // Vor dem ersten Kommando und vor der Uebernahme (Issue #3137, E12): Eine abweichende
   // Hauptversion von Node macht den Abschluss rot, auch wenn jede Pruefung gruen ist.
   await nodeAbgleichEinsetzen(auswahl);
@@ -7254,6 +7425,8 @@ async function ausfuehren(args) {
   // Lauf und der andere aus der Sitzung, bezeugten sie Verschiedenes.
   const zeitpunkt = new Date().toISOString();
   const hashes = blobHashes(auswahl.geaendert);
+  // Der Baum aus demselben Moment: Nachweis fuer `push --to main` (Issue #3661).
+  const baum = baumFeld(auswahl);
   const ohneBlobs = grundlageAbdrueckeVorab(args, hashes);
   const configHash = configFingerabdruck();
   // Die Blobs des Abschlusses im Objektspeicher (Issue #3040, E2): Nach einer Korrektur liest
@@ -7294,7 +7467,7 @@ async function ausfuehren(args) {
   const mitGrundlage = args.grundlage !== undefined || args.grundlageAus !== undefined || args.entscheidung !== undefined;
   const frueher = frisch || mitGrundlage ? null : frueheresErgebnis(vorige, auswahl, hashes, configHash);
   if (frueher !== null) {
-    return uebernehmen(auswahl, frueher, { zeitpunkt, hashes, configHash, startNs, vorige, karte: args.karte });
+    return uebernehmen(auswahl, frueher, { zeitpunkt, hashes, baum, configHash, startNs, vorige, karte: args.karte });
   }
   // Ein Abschluss faehrt nach einer Korrektur einen Durchgang ueber die Pruefungen ohne gueltiges
   // gruenes Ergebnis und behaelt die uebrigen aus der Grundlage der Karte (Issue #3041, Plan
@@ -7324,7 +7497,7 @@ async function ausfuehren(args) {
   const platz = await pruefplatzFuerLauf(plaetze, auswahl);
   const envLauf = plaetze ? plaetze.umgebungMitPlatz(env, platz) : env;
   try {
-    return await kommandosFahren({ auswahl, args, env: envLauf, zeitpunkt, hashes, ohneBlobs, configHash, startNs, vorige, rote, behalten, bereichsabgleich, platz, plaetze });
+    return await kommandosFahren({ auswahl, args, env: envLauf, zeitpunkt, hashes, baum, ohneBlobs, configHash, startNs, vorige, rote, behalten, bereichsabgleich, platz, plaetze });
   } finally {
     plaetze?.pruefplatzFreigeben(platz);
   }
@@ -7337,7 +7510,7 @@ async function ausfuehren(args) {
  * Eigene Funktion, damit `ausfuehren` zeigt, wo die Kommandos beginnen: Ein
  * uebernommenes Ergebnis endet vorher und faehrt keines.
  */
-async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, ohneBlobs = null, configHash, startNs, vorige, rote = null, behalten = null, bereichsabgleich = null, platz = null, plaetze = null }) {
+async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, baum, ohneBlobs = null, configHash, startNs, vorige, rote = null, behalten = null, bereichsabgleich = null, platz = null, plaetze = null }) {
   const grenzeMs = pruefdauerObergrenzeMs();
 
   // Woher die Zeilen dieses Laufs im Protokoll stammen (Issue #948). Einmal gebildet und
@@ -7446,7 +7619,7 @@ async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, ohneBlob
   // `laeufe` und `karte` (Issue #3041, E6): je Lauf, den ein Eintrag nennt, dessen Hashes, und
   // die Karte. `hashes` und `zeitpunkt` bezeugen weiter den Stand dieses Aufrufs.
   const schreibeStand = (stand, abgeschlossen) => schreibeZusammenfassung({
-    ...auswahl, laufen: stand.laufen, zeitpunkt, hashes,
+    ...auswahl, laufen: stand.laufen, zeitpunkt, hashes, ...baum,
     ...nachweisFelder(laeufeVon(stand.laufen, { zeitpunkt, hashes, behalten: stand.behalten }), args.karte),
     configHash, abgeschlossen,
     dauerGesamtMs: dauerGesamt(stand.laufen), ...(stand.guete ? { guete: stand.guete } : {}),

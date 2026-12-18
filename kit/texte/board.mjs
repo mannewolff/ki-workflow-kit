@@ -50,6 +50,9 @@ export const TEXTE = Object.freeze({
     wiederherstellenGescheitert: "Wiederherstellen gescheitert, der Schutz des Hauptzweigs bleibt ausgesetzt: {grund}\nWiederholen: {kommando}",
     notizordnerUnlesbar: "Notizordner nicht lesbar: {ordner} ({grund})",
     notizMehrdeutig: "Mehrdeutige Notiz in {ordner}: {dateien}. Die Dateinamen unterscheiden sich nur in der Gross-/Kleinschreibung — im Vault auf einen Namen zusammenfuehren.",
+    lieferstand_fehlt: "Der ausgelieferte Stand des Kits ist auf diesem Rechner nicht festgehalten; alles gilt als Teil des Projekts. Kit-Update ausführen.",
+    lieferstand_unlesbar: "Der ausgelieferte Stand des Kits ist nicht lesbar; alles gilt als Teil des Projekts. Kit-Update ausführen.",
+    lieferstand_fassung: "Der ausgelieferte Stand gehört zu einer anderen Fassung als das eingerichtete Kit; alles gilt als Teil des Projekts. Kit-Update ausführen.",
   }),
   en: Object.freeze({
     fehler: "Error",
@@ -90,5 +93,8 @@ export const TEXTE = Object.freeze({
     wiederherstellenGescheitert: "Restoring failed, the protection of the main branch stays suspended: {grund}\nRepeat: {kommando}",
     notizordnerUnlesbar: "Note folder not readable: {ordner} ({grund})",
     notizMehrdeutig: "Ambiguous note in {ordner}: {dateien}. The file names differ only in upper/lower case — merge them into one name in the vault.",
+    lieferstand_fehlt: "The delivered state of the kit is not recorded on this computer; everything counts as part of the project. Run the kit update.",
+    lieferstand_unlesbar: "The delivered state of the kit is not readable; everything counts as part of the project. Run the kit update.",
+    lieferstand_fassung: "The delivered state belongs to another version than the installed kit; everything counts as part of the project. Run the kit update.",
   }),
 });

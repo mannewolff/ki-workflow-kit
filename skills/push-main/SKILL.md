@@ -123,15 +123,14 @@ node .claude/kit/board.mjs pro run findings -- finding
 Auch für ihn gelten **dieselben Regeln**, und er liest allein `.claude/befunde.json`. Er
 sagt, welche Mangel-Art die Modell-Prüfungen wie oft gefunden haben und ob daraus schon
 ein Vorschlag entstanden ist; `/retro` liefe dafür zu selten. In einem Projekt **ohne Modell-Prüfungen** gibt es
-kein Protokoll, der Befund bleibt leer, und das wird nicht kommentiert — die Abwesenheit
-der Prüfung entscheidet das bereits, dafür braucht es keinen Schalter.
+kein Protokoll, der Befund bleibt leer, und das wird nicht kommentiert.
 
 Eine **leere Ausgabe** heißt: kein Befund. Sie wird nicht kommentiert — kein „alles
 unauffällig", keine leere Überschrift. Ein **Fehlschlag** des Kommandos wird in **einer
 Zeile** vermerkt, und er hält nichts auf. Beides gilt **je Befund**: Ein leerer oder
 gescheiterter Aufwands-Befund sagt nichts über die beiden anderen, und umgekehrt genauso.
-Alle drei brauchen die Config nicht; fehlt ihre Datei (etwa `.claude/aufwand.json`), ist die
-Ausgabe leer und der Exit-Code 0.
+Alle drei brauchen die Config nicht; fehlt ihre Datei (`.claude/aufwand.json`), ist die
+Ausgabe leer.
 
 **Auswertung nicht installiert.** Der Skill ruft Aufwand, Wirksamkeit und Befunde nur über
 `node .claude/kit/board.mjs pro run <teil> -- …` (Plan #1853, E2; Plan #2008, E3).
@@ -300,7 +299,8 @@ Commit ab.
 `findings-booking.md`. Liegen keine Code-Review-Befunde vor, entfällt dieser Block **ohne Vermerk**.
 
 **Die Sicherheitsprüfung vor jedem Push** (Plan #1988, E3 bis E6). Nach dem grünen Prüflauf
-und dem Eintrag eines Wacklers, vor Schritt 6. Den Ablauf beschreibt `sicherheit.md`.
+und dem Eintrag eines Wacklers, vor Schritt 6. Den Ablauf beschreibt `sicherheit.md`,
+samt Ausfall „zu viel Material für die Sicherheitsprüfung“.
 
 Vorher fragt er die Strenge ab:
 
@@ -361,6 +361,9 @@ node .claude/kit/worktree.mjs push --in <pfad> --to main
 **Kein `--force`, auch nicht nach dem Rebase.** Der Push ist nach Schritt 3 ein
 Fast-Forward; wird er abgewiesen, ist `origin` zwischenzeitlich weitergelaufen — dann endet
 der Lauf mit dieser Meldung, und der Mensch entscheidet.
+
+Er braucht einen Nachweis; `--with-human-word` nur nach dem ausdrücklichen Wort des
+Menschen (`publish-state.md`).
 
 **Die Übertragung an die Karten melden** (Plan #1831, E6, E15). Nur nach dem gelungenen Push,
 unmittelbar danach und in der Hauptkopie; `<sha>` ist die Ausgabe von
@@ -496,10 +499,10 @@ dem Feld `sicherheit`.
 **Code-Review.** In Pro gilt `code-review.md`.
 
 **In den Bericht gehören außerdem:** der Pfad des Worktrees und sein Abbau, ob das lokale
-`<mainBranch>` nachgezogen wurde oder mit welchem Grund nicht, und dass der
+`<mainBranch>` nachgezogen wurde oder warum nicht, und dass der
 Haupt-Working-Tree unberührt geblieben ist.
 
-**CI-Hinweis, abhängig vom `codeHost`.** Bei `github` und `gitlab` gehört in den Abschlussbericht: „Falls der Push einen CI-Lauf auslöst, wird er hier nicht gegatet; `merge production` prüft den Commit." Einzige Ausnahme ist die Vor-Push-Prüfung aus Schritt 7, wenn `RELEASING.md` eine nennt: Ihr Ergebnis lag vor dem Push vor, und der Bericht nennt es. Bei `local` entfällt der Hinweis ersatzlos. Der Zustand der CI wird hier **nicht abgefragt** — der Lauf zum eben gepushten Commit ist Sekunden später nie fertig, ein Gate müsste warten, und `push main` ist der häufige Trigger. Geprüft wird die CI am Release, in `/merge-production` (Issue #316).
+**CI-Hinweis, abhängig vom `codeHost`.** Bei `github` und `gitlab` gehört in den Abschlussbericht: „Falls der Push einen CI-Lauf auslöst, wird er hier nicht gegatet; `merge production` prüft den Commit." Einzige Ausnahme ist die Vor-Push-Prüfung aus Schritt 7, wenn `RELEASING.md` eine nennt: Ihr Ergebnis lag vor dem Push vor, und der Bericht nennt es. Bei `local` entfällt der Hinweis ersatzlos. Der Zustand der CI wird hier **nicht abgefragt** — der Lauf zum eben gepushten Commit ist nie sofort fertig, ein Gate müsste warten. Geprüft wird die CI am Release, in `/merge-production` (Issue #316).
 
 Hinweis auf nächsten Schritt:
 > "Commit-Batch gepusht. Wenn der Test-Server automatisch zieht: dort prüfen. Dann auf Wunsch \`merge production\` für den PR nach production."

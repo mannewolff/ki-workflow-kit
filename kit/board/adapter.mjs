@@ -26,10 +26,12 @@ import { randomUUID } from "node:crypto";
 
 import { VALID_STATUSES, columnLabels, isStateColumn, execJSON, exec, gitRemoteUrl, normalizeRepoName,
   RUECKMELDUNG, BoardError, fail, sleep, labelNamesFrom, labelMapFrom, withLabels, normalizeComments,
-  labelToStatus, createdFrom } from "./grundlagen.mjs";
+  labelToStatus, createdFrom, configWurzel } from "./grundlagen.mjs";
+import { kitTokenDateiFuer } from "./arbeitskopie.mjs";
 import { toolboxBudgetMs, toolboxVersuchMs, proxyGesetzt, proxyHinweis, netzfehlerArt, darfWiederholen,
   rueckmeldungFuer, wartezeitMs, VERLAUF_GLEICHZEITIG, hoechstensGleichzeitig, wiederholKommando } from "./wiederholung.mjs";
 import { text } from "./namen.mjs";
+import { tafelStand, pruefeTafel } from "./tafel-bestaetigung.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
 import { strengeVorgaben } from "./strenge.mjs";
 
@@ -2237,8 +2239,9 @@ const TOOLBOX_COLUMN_TO_STATUS = Object.fromEntries(
 );
 
 /**
- * Die Datei mit dem eigenen Zugang des Kits im Ordner des globalen Logins (Issue #3300, Plan #3293
- * E8), in derselben Form wie `tokens.json`. SYNC: KIT_TOKEN_DATEI in kit/board/doctor.mjs, der den
+ * Die rechnerweite Datei mit einem Zugang des Kits im Ordner des globalen Logins (Issue #3300, Plan
+ * #3293 E8), in derselben Form wie `tokens.json`. Ihr Schluessel gehoert zu genau einem Projekt an der
+ * Tafel; den Zugang je Projekt nennt `kitTokenDateiFuer` (Issue #3563). SYNC: KIT_TOKEN_DATEI in kit/board/doctor.mjs, der den
  * Adapter nur dynamisch laedt.
  */
 export const KIT_TOKEN_DATEI = "kit-token.json";
@@ -2247,11 +2250,20 @@ export const KIT_TOKEN_DATEI = "kit-token.json";
  * Loest das kanban-kit-Token pro App auf (#135). Reine Funktion: cfg, env und readFile werden
  * injiziert, damit die Precedence ohne Dateisystem testbar ist. Erste Fundstelle gewinnt:
  *   1. env.TBX_TOKEN (getrimmt)
- *   2. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/kit-token.json .token — der eigene Zugang des
- *      Kits, getrennt vom Login des Menschen (Issue #3300, Plan #3293 E8). Gelesen wird sie nur,
- *      wenn `vorhanden` sie meldet (Vorgabe existsSync); leer oder kaputt zaehlt wie fehlend.
- *   3. cfg.toolbox.tokenFile — Datei lesen, Inhalt trimmen (Pfad relativ zum cwd)
- *   4. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/tokens.json .token (globaler tbx-Login, #367)
+ *   2. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/kit-token.<ordnername>-<kennung>.json .token — der
+ *      Zugang des Kits fuer dieses Projekt (Issue #3563). Ist die Datei da, aber unlesbar, leer oder
+ *      kaputt, bricht der Aufruf ab: Die naechste Quelle schriebe womoeglich an ein fremdes Board.
+ *   3. cfg.toolbox.tokenFile — Datei lesen, Inhalt trimmen (Pfad relativ zum cwd). Der Pfad stammt
+ *      immer aus der persoenlichen Datei: Steht er nur in der versionierten, traegt ihn die gemischte
+ *      Config als cfg.toolbox.tokenFileGeteilt (`zugangNurPersoenlich`), und der Aufruf bricht hier ab,
+ *      ohne ihn zu lesen und ohne 4 oder 5 zu nehmen (Issue #3582).
+ *   4. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/kit-token.json .token — der rechnerweite Zugang des
+ *      Kits, getrennt vom Login des Menschen (Issue #3300, Plan #3293 E8); leer oder kaputt zaehlt
+ *      wie fehlend.
+ *   5. <TBX_CONFIG_DIR | ~/.config/toolbox-cli>/tokens.json .token (globaler tbx-Login, #367)
+ * Die Dateien aus 2 und 4 werden nur gelesen, wenn `vorhanden` sie meldet (Vorgabe existsSync).
+ * `projektDatei(ordner)` liefert den Pfad aus 2; die Vorgabe rechnet ihn fuer das Projekt, dessen
+ * Config gilt, im verknuepften Worktree fuer dessen Hauptkopie.
  * Den Zugang der App aus `KIT_APP_TOKEN` gibt es nicht mehr (Issue #3304, Plan #3293 E7): Sein
  * Wert ist fuer keinen Aufruf ein Zugang.
  * Fail-fast: ein Klartext-Token in der Config (cfg.toolbox.token) bricht immer ab —
@@ -2261,10 +2273,12 @@ export const KIT_TOKEN_DATEI = "kit-token.json";
  * aus der config.json des globalen tbx-Logins (Issue #2573, fuer alle Quellen Issue #2873): Sie
  * liegt ausserhalb des Projekts, `toolbox.host` dagegen kommt aus der Projektkonfiguration und
  * darf kein Token umlenken. Die Pruefung laeuft vor dem Lesen der Token-Datei, deren Pfad aus
- * derselben Projektkonfiguration stammt. Ohne `host` (nur die Frage, ob ein Token da ist)
+ * derselben Projektkonfiguration stammt, und vor dem Lesen des Zugangs fuer dieses Projekt. Ohne `host` (nur die Frage, ob ein Token da ist)
  * entfaellt sie; jede Anfrage ans Board gibt ihn mit.
  */
-export function resolveToolboxToken({ cfg, env, readFile, host, vorhanden = existsSync }) {
+export function resolveToolboxToken({
+  cfg, env, readFile, host, vorhanden = existsSync, projektDatei = (ordner) => kitTokenDateiFuer(ordner, configWurzel()),
+}) {
   if (cfg?.toolbox?.token) {
     throw new BoardError(t("klartextToken"));
   }
@@ -2277,8 +2291,13 @@ export function resolveToolboxToken({ cfg, env, readFile, host, vorhanden = exis
   const envToken = (env?.TBX_TOKEN || "").trim();
   if (envToken) return gebunden("quelleUmgebung", envToken);
 
-  const kitToken = vorhanden(join(dir, KIT_TOKEN_DATEI)) ? gespeichertesToken(readFile, join(dir, KIT_TOKEN_DATEI)) : "";
-  if (kitToken) return gebunden("quelleKit", kitToken);
+  const eigene = projektDatei(dir);
+  if (vorhanden(eigene)) {
+    gebunden("quelleKitProjekt");
+    const projektToken = gespeichertesToken(readFile, eigene);
+    if (!projektToken) throw new BoardError(t("kitDateiKaputt", { datei: eigene }));
+    return projektToken;
+  }
 
   const tokenFile = cfg?.toolbox?.tokenFile;
   if (tokenFile) {
@@ -2293,6 +2312,11 @@ export function resolveToolboxToken({ cfg, env, readFile, host, vorhanden = exis
     if (!fileToken) throw new BoardError(t("tokenDateiLeer", { datei: tokenFile }));
     return fileToken;
   }
+  const geteilt = cfg?.toolbox?.tokenFileGeteilt;
+  if (geteilt) throw new BoardError(t("tokenDateiGeteilt", { datei: geteilt }));
+
+  const kitToken = vorhanden(join(dir, KIT_TOKEN_DATEI)) ? gespeichertesToken(readFile, join(dir, KIT_TOKEN_DATEI)) : "";
+  if (kitToken) return gebunden("quelleKit", kitToken);
 
   const storedToken = gespeichertesToken(readFile, join(dir, "tokens.json"));
   if (storedToken) return gebunden("quelleLogin", storedToken);
@@ -2302,42 +2326,32 @@ export function resolveToolboxToken({ cfg, env, readFile, host, vorhanden = exis
 
 /**
  * Das Feld `token` einer Datei der Form von `tokens.json`, getrimmt; fehlt sie, ist sie kaputt oder
- * leer, ein leerer Text. Derselbe Leser fuer den Login des Menschen und den Zugang des Kits (Issue #3300).
+ * leer, ein leerer Text. Derselbe Leser fuer den Login des Menschen und jeden Zugang des Kits (Issue
+ * #3300, #3563). Der Grund eines Fehlschlags bleibt weg: Der von JSON.parse zitiert den Inhalt.
  */
 function gespeichertesToken(readFile, pfad) {
   try {
     const tokens = JSON.parse(readFile(pfad));
     return typeof tokens?.token === "string" ? tokens.token.trim() : "";
   } catch {
-    return ""; // keine oder kaputte Datei — die naechste Quelle oder die Fehlermeldung greift
-  }
-}
-
-/** Der Ursprung einer Adresse (Schema, Host, Port), bei einer unlesbaren Adresse null. */
-function ursprungVon(adresse) {
-  try {
-    return new URL(String(adresse)).origin;
-  } catch {
-    return null;
+    return ""; // keine oder kaputte Datei — der Aufrufer nimmt die naechste Quelle oder bricht ab
   }
 }
 
 /**
  * Wirft, wenn `host` nicht der Host aus `<dir>/config.json` ist, dem einzigen Ursprung ausserhalb
- * des Projekts (Issue #2573, #2873). `quelle` ist der Textschluessel der Zugangsquelle.
+ * des Projekts (Issue #2573, #2873). `quelle` ist der Textschluessel der Zugangsquelle. Stand,
+ * Vergleich und Meldung kommen aus dem Baustein kit/board/tafel-bestaetigung.mjs (Issue #3446,
+ * Plan #3442 E6, E10): Ziel ist `host`, die Adresse, an die die Anfrage ginge — als Projektadresse
+ * eingesetzt, damit jede Anfrage geprueft wird, gleich woher `host` stammt.
  */
 function pruefeBestaetigtenHost(dir, readFile, host, quelle) {
-  const datei = join(dir, "config.json");
-  let gespeichert = null;
-  try {
-    const stored = JSON.parse(readFile(datei));
-    if (typeof stored?.host === "string" && stored.host.trim()) gespeichert = stored.host.trim();
-  } catch { /* keine oder kaputte config.json — bestaetigt keinen Host */ }
-  if (!gespeichert) throw new BoardError(t("loginOhneHost", { quelle: t(quelle), datei, ziel: host }));
-  const ziel = ursprungVon(host);
-  if (!ziel || ziel !== ursprungVon(gespeichert)) {
-    throw new BoardError(t("loginAndererHost", { quelle: t(quelle), datei, gespeichert, ziel: host }));
-  }
+  const stand = tafelStand({
+    cfg: { issueTracker: "toolbox", toolbox: { host } },
+    env: { TBX_CONFIG_DIR: dir },
+    readFile,
+  });
+  pruefeTafel(stand, t(quelle));
 }
 
 /**
@@ -2415,8 +2429,8 @@ function kommentarKennung(daten) {
  * Issue-Tracker gegen das eigene Toolbox-Kanban-Board. Zwei-Achsen-Modell (#368): der Code liegt
  * weiter auf GitHub (codeHost bleibt github), nur der Issue-Tracker ist das Board.
  *
- * Auth: Token per resolveToolboxToken() (TBX_TOKEN > kit-token.json > toolbox.tokenFile > globaler
- * tbx-Login, #135, #3300); Host aus ~/.config/toolbox-cli/config.json (dieselbe Quelle wie das tbx-CLI, #367),
+ * Auth: Token per resolveToolboxToken() (TBX_TOKEN > Zugang des Kits fuer dieses Projekt >
+ * toolbox.tokenFile > rechnerweite kit-token.json > globaler tbx-Login, #135, #3300, #3563); Host aus ~/.config/toolbox-cli/config.json (dieselbe Quelle wie das tbx-CLI, #367),
  * per config.toolbox.host ueberschreibbar; jedes Token geht nur an den Host dieser config.json
  * (#2573, #2873), und keiner Weiterleitung wird gefolgt (#2573). Alle Aufrufe tragen den Header X-Kanban-Token,
  * unbeaufsichtigt zusaetzlich X-Agent-Model als Selbstauskunft (siehe agentModelHeader) und
@@ -2463,6 +2477,8 @@ export class ToolboxIssueTracker {
       env: process.env,
       readFile: (path) => readFileSync(path, "utf-8"),
       host: this._host(),
+      // Je Instanz einmal gerechnet: Die Suche nach der Hauptkopie startet git, und jede Anfrage fragt hier.
+      projektDatei: (ordner) => (this._projektDatei ??= kitTokenDateiFuer(ordner, configWurzel())),
     });
   }
 
@@ -2567,7 +2583,7 @@ export class ToolboxIssueTracker {
       const nochmal = darfWiederholen({ method, status, typ, hatSchluessel: Boolean(idempotencyKey), netz })
         && this._jetzt() + warte <= frist
         && (hoechstensVersuche === undefined || versuch < hoechstensVersuche);
-      if (!nochmal) throw this._fehler({ status, netz, wurf, grund, method, path, idempotencyKey, host });
+      if (!nochmal) throw this._fehler({ status, netz, wurf, grund, retryAfter, method, path, idempotencyKey, host });
 
       // Eine Zeile je Wiederholung, nicht je Aufruf: Wer einem automatischen Lauf zusieht,
       // soll Warten von Haengen unterscheiden koennen. Eine Zeile auch im
@@ -2587,8 +2603,10 @@ export class ToolboxIssueTracker {
    * Der Fehler am Ende der Schleife — mit Rueckmeldung und, wo noetig, dem Weg zurueck.
    * `status` traegt den HTTP-Status der letzten Antwort, ohne Antwort `null` (Issue #1248,
    * Plan #1243, E13): Ein Aufrufer erkennt eine Abweisung daran, nicht am Meldungstext.
+   * `retryAfter` traegt die Sekunden aus `Retry-After`, sonst `null`: Die Aufnahme einer
+   * Fundliste wartet eine Drosselung ab, die laenger dauert als das Budget (Issue #3635).
    */
-  _fehler({ status, netz, wurf, grund, method, path, idempotencyKey, host }) {
+  _fehler({ status, netz, wurf, grund, retryAfter = null, method, path, idempotencyKey, host }) {
     const rueckmeldung = rueckmeldungFuer({ status, netz, method });
     const basis = wurf
       ? t("apiNichtErreichbar", { host, grund: wurf.message }) + this._proxyZusatz(netz)
@@ -2598,6 +2616,7 @@ export class ToolboxIssueTracker {
       : basis;
     const fehler = new BoardError(text, rueckmeldung);
     fehler.status = status;
+    fehler.retryAfter = retryAfter;
     // Ohne Status die Art des Netzfehlers aus netzfehlerArt (Issue #1776, E8), sonst null.
     fehler.netz = netz;
     return fehler;
@@ -2667,7 +2686,8 @@ export class ToolboxIssueTracker {
     const num = Number(n);
     const fehlt = () => {
       this._zuordnung.delete(num);
-      return new BoardError(t("issueFehlt", { id: num }));
+      // `karteFehlt` trennt die geloeschte Karte von einer Tafel, die nicht antwortet (Issue #3596).
+      return Object.assign(new BoardError(t("issueFehlt", { id: num })), { karteFehlt: true });
     };
     let res;
     try {
@@ -2680,7 +2700,8 @@ export class ToolboxIssueTracker {
     if (detail.archived) throw fehlt();
     const item = { ...detail.item, status: this._toStatus(detail.item.column) };
     this._zuordnung.set(num, { id: item.id, title: item.title });
-    return { item, comments: normalizeComments(detail.comments ?? []) };
+    // Die Kommentare gehen roh in normalizeComments, samt `vonKi` (Issue #3513, Plan #3510 A9, V2).
+    return { item, comments: normalizeComments(detail.comments ?? []), createdAt: zeitpunkt(item.createdAt) ?? zeitpunkt(detail.createdAt) };
   }
 
   /** Interne ID und Titel: aus der Zuordnung, sonst per `_karte` (E2). Ein Eintrag gilt als nicht archiviert (E5). */
@@ -2849,7 +2870,62 @@ export class ToolboxIssueTracker {
     // `type` wird durchgereicht wie beim lokalen Tracker, samt dessen Default: ein
     // Item ohne das Feld liefert "task" statt undefined, das JSON.stringify auslassen
     // wuerde (Issue #377).
-    return filtered.map((i) => ({ id: String(i.number), title: i.title, body: i.body, status: i.status, labels: labelNamesFrom(i.labels), type: i.type || "task" }));
+    return filtered.map(listenKarte);
+  }
+
+  /**
+   * Die Karten im Backlog mit Kommentaren, Anlagezeit und der Art des Zugangs in einem Abruf
+   * (Issue #3590, Plan #3581, E3, V1): `GET /api/kanban/dialog-items`. Nur ein 404 heisst, dass die
+   * Tafel ihn noch nicht kennt; dann folgen die Einzelabrufe. Jeder andere Fehler wirft.
+   *
+   * Rueckgabe `{ zugang, karten, kommentare }`: `zugang` wie `zugangArt()`, `karten` wie
+   * `listIssues()` (nach Nummer, ohne Vorhaben) mit `createdAt` als Zeitpunkt der Tafel oder
+   * `null`, `kommentare` je Karten-ID wie `kommentareStreng()`.
+   */
+  async dialogKarten() {
+    const pfad = "/api/kanban/dialog-items";
+    let res;
+    try {
+      res = await this._fetch(pfad);
+    } catch (e) {
+      if (e instanceof BoardError && e.status === 404) return this._dialogKartenEinzeln();
+      throw e;
+    }
+    const antwort = await res.json().catch(() => null);
+    // Eine unlesbare Antwort ist keine leere Tafel: Der Aufrufer hielte sonst nichts fuer faellig.
+    if (!Array.isArray(antwort?.items)) throw new BoardError(t("dialogAntwortUnerwartet", { pfad }));
+    const items = antwort.items
+      .map((item) => ({ ...item, status: this._toStatus(item.column) }))
+      .filter((i) => i.type !== "epic" && i.status === "backlog")
+      .sort((a, b) => a.number - b.number);
+    // `access` ist nach V1 die Art als Text; ein Objekt `{ kind }` bleibt lesbar (Issue #3677).
+    const { access } = antwort;
+    return {
+      zugang: bekannteZugangArt(typeof access === "string" ? { kind: access } : access),
+      karten: items.map((i) => ({ ...listenKarte(i), createdAt: zeitpunkt(i.createdAt) })),
+      kommentare: new Map(items.map((i) => [String(i.number), normalizeComments(i.comments ?? [])])),
+    };
+  }
+
+  /** Dasselbe Ergebnis ueber Liste, Einzelabrufe und Zugang, fuer eine Tafel ohne den Sammelabruf. */
+  async _dialogKartenEinzeln() {
+    const zugang = await this.zugangArt();
+    const liste = (await this.listIssues()).filter((k) => k.status === "backlog");
+    const einzeln = await hoechstensGleichzeitig(VERLAUF_GLEICHZEITIG, liste, async ({ id }) => {
+      const { comments, createdAt } = await this._karte(id);
+      return { comments, createdAt: createdAt ?? await this._anlageAusVerlauf(id) };
+    });
+    return {
+      zugang,
+      karten: liste.map((karte, i) => ({ ...karte, createdAt: einzeln[i].createdAt })),
+      kommentare: new Map(liste.map((karte, i) => [karte.id, einzeln[i].comments])),
+    };
+  }
+
+  /** Die Anlagezeit aus dem Verlauf, wenn weder Karte noch Detailantwort sie tragen; sonst `null`. */
+  async _anlageAusVerlauf(id) {
+    const verlauf = await this.listActivity(id);
+    return zeitpunkt(Array.isArray(verlauf) ? verlauf.find((e) => e?.type === "CREATED")?.createdAt : null);
   }
 
   async listEpics() {
@@ -3084,8 +3160,7 @@ export class ToolboxIssueTracker {
   async zugangArt() {
     try {
       const res = await this._fetch("/api/kanban/access", { hoechstensVersuche: 2 });
-      const kind = (await res.json())?.kind;
-      return ZUGANG_ARTEN.includes(kind) ? kind : null;
+      return bekannteZugangArt(await res.json());
     } catch {
       return null;
     }
@@ -3142,6 +3217,15 @@ export class ToolboxIssueTracker {
 
 /** Die Arten des Zugangs, die V1 kennt (Plan #3293, E8). */
 const ZUGANG_ARTEN = Object.freeze(["KIT", "STANDARD", "APP"]);
+
+/** Die Art aus einer Antwort in der Form von V1 (`{ kind }`), jede unbekannte als `null`. */
+const bekannteZugangArt = (antwort) => (ZUGANG_ARTEN.includes(antwort?.kind) ? antwort.kind : null);
+
+/** Ein Zeitpunkt im Wortlaut der Tafel, sonst `null` — nie ein erfundener. */
+const zeitpunkt = (wert) => (typeof wert === "string" && !Number.isNaN(Date.parse(wert)) ? wert : null);
+
+/** Eine Karte der Tafel in der Form, die `listIssues` liefert. */
+const listenKarte = (i) => ({ id: String(i.number), title: i.title, body: i.body, status: i.status, labels: labelNamesFrom(i.labels), type: i.type || "task" });
 
 /** Die sechs Felder, die V2 annimmt, in der Reihenfolge des Vertrags (Plan #3293). */
 const AUFTRAG_FELDER = Object.freeze(["runId", "commit", "mergeProduction", "requestedOn", "requestedAt", "expiresAt"]);

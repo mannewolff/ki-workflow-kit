@@ -647,7 +647,7 @@
         "tokenFile": {
           "type": "string",
           "minLength": 1,
-          "description": "Pfad (relativ zum Projektverzeichnis) zu einer Datei mit dem projekt-/board-gebundenen Token. Precedence: TBX_TOKEN-Umgebungsvariable > tokenFile > globaler tbx-Login (~/.config/toolbox-cli/tokens.json). Kein Klartext-Token in dieser Config — board.mjs bricht dann ab. Darf in workflow.config.local.json persönlich überschrieben werden."
+          "description": "Pfad (relativ zum Projektverzeichnis) zu einer Datei mit dem projekt-/board-gebundenen Token. Gilt nur aus der persönlichen workflow.config.local.json: Der Schlüssel bestimmt, an welches Projekt der Tafel das Kit schreibt; steht der Pfad allein in der gemeinsamen Datei, bricht das Kit ab. Precedence: TBX_TOKEN-Umgebungsvariable > Zugang des Kits für dieses Projekt > tokenFile > rechnerweite kit-token.json > globaler tbx-Login (~/.config/toolbox-cli/tokens.json). Kein Klartext-Token in dieser Config — board.mjs bricht dann ab."
         }
       },
       "required": [],
@@ -983,7 +983,7 @@
     },
     "taktgeber": {
       "type": "object",
-      "description": "Der Taktgeber: Er sieht von selbst nach, welche fachliche Anforderung als Nächstes dran ist, und schickt genau diese eine Karte in den nächsten Schritt — in Ausbaustufe 1 zur Prüfung, mit Zustimmung zu Ausbaustufe 2 auch zu Plan, Prüfung des Plans und Arbeitspaketen. Freigabe zum Umsetzen, Veröffentlichen und Übertragen in die Produktion bleiben beim Menschen. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, und der Taktgeber ist abgeschaltet. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "description": "Der Taktgeber: Er sieht von selbst nach, welche fachliche Anforderung als Nächstes dran ist, und schickt genau diese eine Karte in den nächsten Schritt — in Ausbaustufe 1 zur Prüfung, mit Zustimmung zu Ausbaustufe 2 auch zu Plan, Prüfung des Plans und Arbeitspaketen. Mit Zustimmung zu Ausbaustufe 3 startet er außerdem die Umsetzung der Aufgaben, die ein Mensch freigegeben hat. Freigabe, Veröffentlichen und Übertragen in die Produktion bleiben beim Menschen. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, und der Taktgeber ist abgeschaltet. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "properties": {
         "eingeschaltet": {
           "type": "boolean",
@@ -994,6 +994,32 @@
           "type": "boolean",
           "default": false,
           "description": "Die Zustimmung zu Ausbaustufe 2: Aus einer geprüften und geklärten Anforderung stößt der Taktgeber Plan, Prüfung des Plans und Arbeitspakete an. Ohne sie bleibt er bei der Prüfung. Die Zustimmung gilt je Projekt und ersetzt das Kennzeichen an der einzelnen Karte."
+        },
+        "stufe3": {
+          "type": "boolean",
+          "default": false,
+          "description": "Die Zustimmung zu Ausbaustufe 3: Liegen Aufgaben bereit, die ein Mensch zum Umsetzen freigegeben hat, startet der Taktgeber ihre Umsetzung von selbst. Eine eigene Zustimmung je Projekt, unabhängig von der Zustimmung zu Ausbaustufe 2; ohne sie warten freigegebene Aufgaben auf den Start durch den Menschen."
+        },
+        "vorarbeit": {
+          "type": "boolean",
+          "default": false,
+          "description": "Die Zustimmung zur Vorarbeit des Taktgebers: Mit ihr klärt der Taktgeber neue Ideen, bereitet offene Fragen mit Empfehlung für die App vor, arbeitet Antworten ein und geht den gewählten Weg, auch ohne Fernbetrieb; ohne sie bespricht der Mensch Ideen und offene Fragen selbst mit der KI auf seinem Rechner."
+        },
+        "vorarbeitSeit": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$",
+          "description": "Zeitpunkt der Zustimmung zur Vorarbeit in UTC, etwa 2026-12-16T08:00:00.000Z; die Einstellungsseite setzt ihn beim Einschalten von pacer.preparation und entfernt ihn beim Ausschalten. Von selbst klärt der Taktgeber außerhalb des Fernbetriebs nur Ideen, die danach angelegt wurden. Fehlt er trotz Zustimmung, gilt der erste Durchgang mit Zustimmung. Ihn vorzuverlegen gilt wie das Einschalten und ist nur einem Menschen erlaubt."
+        },
+        "vorarbeitModell": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^claude-",
+          "description": "Das Modell, mit dem der Taktgeber Ideen und Fragen aufbereitet, Antworten einarbeitet und im Gespräch antwortet. Ohne Angabe gilt das Modell der übrigen Läufe. Der gewählte Weg einer Idee und „Gleich erledigen“ laufen immer mit dem Modell der übrigen Läufe."
+        },
+        "hoechstzahl": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Wie viele Aufgaben eine vom Taktgeber gestartete Umsetzung höchstens bearbeitet. Was darüber hinaus bereitliegt, kommt in einem späteren Durchgang dran. Ohne Angabe gilt die Grenze des von Hand gestarteten Laufs."
         },
         "tageskostenUsd": {
           "type": "number",
@@ -1011,7 +1037,7 @@
           "type": "integer",
           "minimum": 1,
           "default": 2,
-          "description": "Abstand in Minuten, in dem der Taktgeber im Fernbetrieb nach neuen Ideen, Antworten und Gesprächszügen sieht. Gilt nur zusammen mit hosting.mode; jeder Dialog zählt gegen die Kostengrenze je Tag."
+          "description": "Abstand in Minuten, in dem der Taktgeber nachsieht, ob Vorarbeit ansteht: neue Ideen, Antworten, Gesprächszüge und offene Fragen. Gilt für jede Vorarbeit, im Fernbetrieb wie mit der Zustimmung pacer.preparation. Steht nichts an, startet keine KI; jede Sitzung zählt gegen die Kostengrenze je Tag."
         },
         "rechner": {
           "type": "string",

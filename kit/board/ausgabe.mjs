@@ -34,9 +34,10 @@ const PRO_SEITE = Object.freeze({ de: "https://docs.mwolff.org/pro", en: "https:
  * `rollback` seit Issue #2053 (Plan #2038 A5), der Taktgeber `pacer` seit Issue #2439 (Plan #2427 A10),
  * das selbsttaetige Code-Review `code-review-auto` seit Issue #2540 (Plan #2533 E11), der
  * Fernbetrieb `hosting` mit dem Dialog ueber das Board seit Issue #2526 (Plan #2521 E20), das Audit
- * ueber den Bestand `audit` seit Issue #3354 (Plan #3348 E1).
+ * ueber den Bestand `audit` seit Issue #3354 (Plan #3348 E1), die Aufnahme einer Fundliste `intake`
+ * seit Issue #3631 (Plan #3395 E13).
  */
-export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback", "pacer", "code-review-auto", "hosting", "audit"]);
+export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback", "pacer", "code-review-auto", "hosting", "audit", "intake"]);
 
 /**
  * Die Pro-Einstellungen (E3) mit englischem Namen, als Pfad in der Config oder als Name einer
@@ -45,9 +46,10 @@ export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "paralle
  * Issue #2015 zum Pro-Teil `parallel`, `KIT_FULL_CHECKS_MAX` und `KIT_FULL_CHECKS_DIR` seit Issue
  * #2016 zum Pro-Teil `check-slots`, `hotfixMinutes` und `runsInstance` seit Issue #2050 zu Hotfix und
  * Zurueckkehren, `hosting` und `pacer.dialogMinutes` seit Issue #2524 zum Fernbetrieb (Plan #2521
- * E20). Weitere Namen, die eine Pro-Erweiterung uebergeht, reicht der Aufrufer als `zusaetzlich`.
+ * E20), `pacer.preparation` und `pacer.preparationModel` seit Issue #3591 zur Vorarbeit des
+ * Taktgebers. Weitere Namen, die eine Pro-Erweiterung uebergeht, reicht der Aufrufer als `zusaetzlich`.
  */
-export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT_FULL_CHECKS_MAX", "KIT_FULL_CHECKS_DIR", "hotfixMinutes", "runsInstance", "pacer", "hosting", "pacer.dialogMinutes"]);
+export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT_FULL_CHECKS_MAX", "KIT_FULL_CHECKS_DIR", "hotfixMinutes", "runsInstance", "pacer", "hosting", "pacer.dialogMinutes", "pacer.preparation", "pacer.preparationModel"]);
 
 /**
  * Die Pro-Teile (E1), Pfade relativ zum Repo des Kits. `dateien` sind feste Dateien, die erste
@@ -65,7 +67,8 @@ export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT
  * Build-Diensts ueber den vorbereiteten Stand seit Issue #2017 (A2, A3, E2), der Produktionsstand
  * fuer Hotfix und Zurueckkehren seit Issue #2052 (Plan #2038 A5), die Pruefung je Karte seit Issue
  * #2149 (Plan #2145), der Taktgeber seit Issue #2439 (Plan #2427 A10), der Fernbetrieb seit Issue
- * #2526 (Plan #2521 E20), das Audit ueber den Bestand seit Issue #3354 (Plan #3348 E1).
+ * #2526 (Plan #2521 E20), das Audit ueber den Bestand seit Issue #3354 (Plan #3348 E1),
+ * die Aufnahme einer Fundliste seit Issue #3631 (Plan #3395 E13).
  */
 export const PRO_TEILE = Object.freeze({
   settings: Object.freeze({
@@ -123,9 +126,15 @@ export const PRO_TEILE = Object.freeze({
     muster: Object.freeze([]),
   }),
   // Die Achse `pacer`: der Taktgeber, der Pruefung und Planung von selbst anstoesst (Issue #2439, Plan #2427 A10),
-  // dazu sein Eintrag im Zeitplan des Betriebssystems, `board.mjs pacer` (Issue #2443, A8).
+  // dazu sein Eintrag im Zeitplan des Betriebssystems, `board.mjs pacer` (Issue #2443, A8), und der Zustand
+  // der Vorarbeit mit seinen Texten (Issue #3594, Plan #3581 A2), und der Lauf
+  // fuer „Gleich erledigen“ (Issue #3603, E10).
   pacer: Object.freeze({
-    dateien: Object.freeze(["kit/night/taktgeber.mjs", "kit/texte/night-taktgeber.mjs", "kit/board/taktgeber-zeitplan.mjs"]),
+    dateien: Object.freeze([
+      "kit/night/taktgeber.mjs", "kit/texte/night-taktgeber.mjs", "kit/board/taktgeber-zeitplan.mjs",
+      "kit/night/vorarbeit.mjs", "kit/texte/night-vorarbeit.mjs",
+      "kit/night/sofort.mjs", "kit/texte/night-sofort.mjs",
+    ]),
     muster: Object.freeze([]),
   }),
   // Die Achse `publish-order`: die Bestaetigung des Veroeffentlichungsauftrags, den der Rechner des
@@ -152,6 +161,12 @@ export const PRO_TEILE = Object.freeze({
   audit: Object.freeze({
     dateien: Object.freeze(["kit/audit.mjs", "kit/texte/audit.mjs"]),
     muster: Object.freeze(["kit/audit/", "kit/rollen/audit-*.md", "en/kit/rollen/audit-*.md"]),
+  }),
+  // Die Achse `intake`: die Aufnahme einer Fundliste, `board.mjs intake` (Issue #3631, Plan #3395 E13).
+  // Der Einstieg prueft sie zusammen mit `audit`; `schwaerzen` liegt seit Issue #3649 E12 in Community (kit/board/geheimnisse.mjs).
+  intake: Object.freeze({
+    dateien: Object.freeze(["kit/board/aufnahme.mjs", "kit/texte/board-aufnahme.mjs"]),
+    muster: Object.freeze([]),
   }),
 });
 

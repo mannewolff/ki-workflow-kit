@@ -40,6 +40,7 @@ import {
   ladeLaufConfig, laufConfigQuelle, vergleicheText,
 } from "./grundlagen.mjs";
 import { RECHNER_DATEI, rechnerErmitteln } from "../board/rechner.mjs";
+import { GRUND_UNBESTAETIGT, KENNSATZ as TAFEL_KENNSATZ, tafelVorpruefung } from "../board/tafel-bestaetigung.mjs";
 import { eintragen as meldungEintragen } from "./meldungen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/night-laufstand.mjs (Issue #1525).
@@ -741,6 +742,31 @@ export function ausfallEndzeitSetzen({ endzeitMs = null, ersatzMs = null, warten
 // Anmeldung erneuert nur der Mensch — ein weiterer Versuch hilft nicht.
 const ANMELDUNG_ABGELAUFEN = /\bHTTP 401\b|\b401 Unauthorized\b|Bad credentials|auth login|Failed to authenticate/i;
 
+// Die Meldung zur Aufgabentafel (Issue #3452, Plan #3442, E10) beginnt mit dem Kennsatz des
+// Bausteins; bestaetigen kann nur der Mensch. Erkannt wird sie vor der abgelaufenen Anmeldung,
+// denn ihr Text kann „auth login“ enthalten. Der Grund des Anhaltens heisst `tafel-unbestaetigt`.
+export const GRUND_TAFEL = GRUND_UNBESTAETIGT;
+
+/** Ist der Fehlertext die Meldung zur Aufgabentafel? */
+export function tafelUnbestaetigt(grund) {
+  return String(grund ?? "").includes(TAFEL_KENNSATZ);
+}
+
+/**
+ * Die Vorpruefung der Aufgabentafel (Issue #3453, Plan #3442 E11): nach dem Anlegen des lokalen
+ * Ergebnisstands und vor der ersten Einlieferung. Ist die Tafel auf diesem Rechner nicht bestaetigt,
+ * gilt `ZUSTAND.TAFEL_GESPERRT` — Einlieferung und Sammelmeldung fragen die Tafel dann nicht —, der
+ * Ergebnisstand traegt `tafel: { grund, zeile }`, und der Lauf endet ueber fail(): Grund im Log, im
+ * Journal und im Ergebnisstand, ohne Anfrage an die Tafel. Sonst geschieht nichts.
+ */
+export function tafelVorpruefen({ cfg = ZUSTAND.config, env = process.env } = {}) {
+  const sperre = tafelVorpruefung({ cfg, env });
+  if (!sperre) return;
+  ZUSTAND.TAFEL_GESPERRT = true;
+  if (ZUSTAND.LAUF) ZUSTAND.LAUF.tafel = { grund: sperre.grund, zeile: sperre.zeile };
+  fail(t("tafelGesperrt", { kennung: sperre.grund, zeile: sperre.zeile }), "zustand");
+}
+
 /** Ist der Fehlertext der einer abgelaufenen Anmeldung? */
 export function anmeldungAbgelaufen(grund) {
   return ANMELDUNG_ABGELAUFEN.test(String(grund ?? ""));
@@ -773,6 +799,7 @@ function ausfallEnde(ausfall, jetztMs) {
  */
 export function zweiterVersuch(grund, ausfall = {}) {
   ausfall.versuche ??= 1;
+  if (tafelUnbestaetigt(grund)) return { weiter: false, grund: t("tafelGrund", { grund, kennung: GRUND_TAFEL }) };
   if (anmeldungAbgelaufen(grund)) return { weiter: false, grund: t("anmeldungGrund", { grund }) };
   if (!AUSFALL.warten) return { weiter: false, grund: t("ausfallOhneWarten", { grund }) };
   const jetztMs = abh.jetzt().getTime();

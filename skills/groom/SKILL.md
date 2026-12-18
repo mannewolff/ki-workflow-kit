@@ -34,9 +34,11 @@ Ein Fachplan trägt den Titel `[Requirement]`, ein Umsetzungsplan `[Plan]`. Beim
 
 Meldet `fragen` Absätze unter `ungegliedert`, steht ihre Gliederung in nummerierte Fragen als erste Änderung in der Vorlage (Schritt 6) — eine stille Umdeutung von Fließtext wäre eine Änderung ohne Zustimmung.
 
+**Pro.** In einer eigenen Besprechung ohne `KIT_DIALOG` liest der Skill an einer Karte mit dem Tracker `toolbox` zuerst `node .claude/kit/board.mjs issue dialog read <N>`: Der Mensch kann Fragen schon an der Karte beantwortet haben. Unverarbeitete Antworten (`antwortUnverarbeitet`, dazu unter `frueher` die mit `gilt: true`, deren Frage im Body noch offen ist) übernimmt er nach Schritt 2 wie in „Teil 2“ im Abschnitt „Board-Dialog“, fragt diese Nummern nicht noch einmal und quittiert mit `node .claude/kit/board.mjs issue dialog answer <N> --done`. Die übrigen offenen Fragen legt er danach vor. Ohne solche Antworten und an jedem anderen Tracker läuft alles wie bisher.
+
 ### 2. Start-Body ablegen
 
-Den Body, wie er jetzt am Board steht, legt der Skill als `<tmpdir>/<N>-groom-start.md` ab — gegen ihn misst Schritt 9, was sich an Kriterien, Szenarien und Nicht-Zielen geändert hat. Die Datei entsteht nach der Transportregel (Regel `R-board-text-via-file`): erst `printenv TMPDIR` (bleibt die Ausgabe leer, gilt `/tmp`), dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Dasselbe gilt für jeden neuen Body in Schritt 6 und 8. Scheitert ein Dateischritt, gilt: Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung.
+Den Body, wie er jetzt am Board steht, legt der Skill als `<tmpdir>/<N>-groom-start.md` ab — gegen ihn misst Schritt 9, was sich an Kriterien, Szenarien und Nicht-Zielen geändert hat. Die Datei entsteht nach der Transportregel (Regel `R-board-text-via-file`): erst `printenv TMPDIR`, dann stückweise `cat >` und `cat >>` mit je höchstens 6.000 Zeichen, jedes Stück ein **eigener** Werkzeugaufruf mit wörtlichem Pfad, nie als Variable. Bleibt `printenv TMPDIR` leer, gilt die Ausgabe von `mktemp -d`, einmal je Sitzung, als `<tmpdir>`; nur dieses Verzeichnis löscht die Sitzung am Ende mit `rm -rf <tmpdir>`. Scheitert ein Board-Aufruf, bleibt es stehen. Dasselbe gilt für jeden neuen Body in Schritt 6 und 8. Scheitert ein Dateischritt, gilt: Eine unvollständige Datei wird nicht übertragen; scheitert ein Board-Aufruf, meldet der Skill den Fehler mit dem Pfad und endet ohne weitere Änderung.
 
 ### 3. Szenarien ergänzen
 
@@ -140,15 +142,17 @@ Ist unter `aenderungen` ein Kriterium, ein Nicht-Ziel oder ein Szenario ergänzt
 node .claude/kit/board.mjs issue dialog read <N>
 ```
 
-`rueckfrage: null` heißt Teil 1, `antwortUnverarbeitet: true` heißt Teil 2. Ist eine Rückfrage offen und keine Antwort neu, endet der Skill ohne Änderung: Die Rückfrage wartet auf den PO.
+`rueckfrage: null` heißt Teil 1, `antwortUnverarbeitet: true` heißt Teil 2. Ist eine Rückfrage offen und keine Antwort neu, endet der Skill ohne Änderung: Die Rückfrage wartet auf den PO. Einzige Ausnahme ist `KIT_DIALOG_TEIL` `1`: Der Text der Karte hat sich seit der Rückfrage geändert. Dann läuft Teil 1 noch einmal, die neue Rückfrage ersetzt die alte mit `--ersetzt <kennung>`, und schon entschiedene Fragen bleiben entschieden.
 
 ### Teil 1: Rückfrage ablegen
 
-Die Schritte 1 bis 5 laufen wie oben. Die Vorlage aus Schritt 6 — Szenarien-Vorschlag, Stopp-Frage, offene Fragen, Vermerk, am Ende der Block `kit-vorlage` — entsteht ohne Kopf als `<tmpdir>/<N>-groom-rueckfrage.md` nach der Transportregel (Regel `R-board-text-via-file`); den Kopf `## Rückfrage` setzt das Kommando:
+Die Schritte 1 bis 5 laufen wie oben. Die Vorlage aus Schritt 6 — Szenarien-Vorschlag, Stopp-Frage, offene Fragen, Vermerk, am Ende der Block `kit-vorlage` — entsteht ohne Kopf als `<tmpdir>/<N>-groom-rueckfrage.md` nach der Transportregel (Regel `R-board-text-via-file`); den Kopf `## Rückfrage` setzt das Kommando. `einarbeitung` trägt je Frage den ausformulierten Text der Antwort ohne den Vorsatz `**Antwort (…):**`, denn Teil 2 übernimmt ihn wörtlich; eine Frage ohne Empfehlung nennt in `grund`, warum es keine gibt.
 
 ```bash
 node .claude/kit/board.mjs issue dialog post <N> --file <tmpdir>/<N>-groom-rueckfrage.md
 ```
+
+Weist das Kommando die Rückfrage ab, ändert der Skill nichts weiter an der Karte, nennt den Grund aus der Ausgabe und endet.
 
 Danach endet der Skill. Die Sitzung wartet nicht auf die Antwort und schreibt nichts in den Fachplan.
 
@@ -160,9 +164,15 @@ Der Skill legt den Start-Body ab wie in Schritt 2 und liest die Antworten auf di
 node .claude/kit/board.mjs issue dialog answer <N>
 ```
 
-Nennt `formVerletzt` eine Antwort, schreibt der Skill nichts in den Fachplan; er meldet je Antwort `regel` und `grund` und endet ohne `--done`. Sonst gilt die Antwort mit derselben Bedeutung wie getippt: `ja: true` gilt wie `Ja` (Ergebnis `uebernommen`, Inhalt ist die `einarbeitung` der Nummer), `wahl` und `text` gelten wie eine vorab geklärte Fassung nach `Klären <n>:` (Ergebnis `gewaehlt` oder `eigeneAntwort`, Inhalt im Feld `antwort`), `zurueckstellen` gilt wie `<n> zurückstellen`. Urheber und Datum der Antwortzeile sind Verfasser und Datum des Kommentars `## Antwort`, den `von` nennt; beide stehen in `node .claude/kit/board.mjs issue get <N>`.
+Nennt `formVerletzt` eine Antwort, schreibt der Skill nichts in den Fachplan; er meldet je Antwort `regel` und `grund` und endet ohne `--done`. Sonst meldet er, dass das Einarbeiten begonnen hat:
 
-Geschrieben werden wie in Schritt 6 die entschiedenen Nummern, über `issue questions <N> --body-file` und `issue update <N> --body-file`. Eine zurückgestellte oder unbeantwortete Nummer (`punkteOffen`) bleibt offen wie heute: ohne Antwortzeile, ohne Vermerk „Keine“, ohne `kit:clarified`; die Rückfrage bleibt offen, und eine weitere Antwort des PO ergänzt sie (Regel `R-board-dialog-open`). Ist nichts mehr offen, folgen Vermerk „Keine“ und `kit:clarified` wie in Schritt 8 und der Abschluss wie in Schritt 9. Lässt eine eigene Antwort etwas offen oder erzwingt sie eine Folgefrage, legt der Skill eine neue Rückfrage mit den noch offenen Nummern ab, die die alte ersetzt — `issue dialog post <N> --file <tmpdir>/<N>-groom-rueckfrage.md --ersetzt <kennung>`.
+```bash
+node .claude/kit/board.mjs issue dialog answer <N> --begin
+```
+
+Die Antwort gilt mit derselben Bedeutung wie getippt: `ja: true` gilt wie `Ja` (Ergebnis `uebernommen`, Inhalt ist die `einarbeitung` der Nummer), `wahl` und `text` gelten wie eine vorab geklärte Fassung nach `Klären <n>:` (Ergebnis `gewaehlt` oder `eigeneAntwort`, Inhalt im Feld `antwort`), `zurueckstellen` gilt wie `<n> zurückstellen`. Urheber und Datum der Antwortzeile sind Verfasser und Datum des Kommentars `## Antwort`, den `von` nennt; beide stehen in `node .claude/kit/board.mjs issue get <N>`.
+
+Geschrieben werden wie in Schritt 6 die entschiedenen Nummern, über `issue questions <N> --body-file` und `issue update <N> --body-file`. Bei `uebernommen` geht der hinterlegte Text aus `einarbeitung` wörtlich in die Antwortzeile, ohne ihn neu zu formulieren; `antwort` trägt ihn schon. Eine zurückgestellte oder unbeantwortete Nummer (`punkteOffen`) bleibt offen wie heute: ohne Antwortzeile, ohne Vermerk „Keine“, ohne `kit:clarified`; die Rückfrage bleibt offen, und eine weitere Antwort des PO ergänzt sie (Regel `R-board-dialog-open`). Ist nichts mehr offen, folgen Vermerk „Keine“ und `kit:clarified` wie in Schritt 8 und der Abschluss wie in Schritt 9. Lässt eine eigene Antwort etwas offen oder erzwingt sie eine Folgefrage, legt der Skill eine neue Rückfrage mit den noch offenen Nummern ab, die die alte ersetzt — `issue dialog post <N> --file <tmpdir>/<N>-groom-rueckfrage.md --ersetzt <kennung>`. Weist das Kommando sie ab, ändert der Skill nichts weiter, nennt den Grund und endet ohne `--done`.
 
 Am Ende merkt er die Antworten als verarbeitet:
 

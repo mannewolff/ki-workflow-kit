@@ -7,6 +7,9 @@
 # Hauptzweig ist darum fertig, auch ohne Kartenabschluss. Ob gestartet wird — Hauptzweig,
 # Hauptkopie, kein Rebase, Pro, origin/<mainBranch> —, entscheidet gate.mjs.
 #
+# Danach nennt gate.mjs die Meldung zur Aufgabentafel aus `tracker status`, wenn die Tafel nicht
+# bestaetigt ist (Issue #3451, Plan #3442 E12); post-merge tut das nicht.
+#
 # Anders als pre-commit haelt dieser Hook nie etwas auf: Der Commit steht schon. Fehlen node
 # oder gate.mjs, meldet er eine Zeile und endet mit 0.
 #

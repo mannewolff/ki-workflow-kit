@@ -145,6 +145,15 @@ The file is the only project-local place the skills read from. Fields: `codeHost
 
 ---
 
+## Confirmed task board
+<!-- de: f79d8d1a6bd3 -->
+
+<!-- rule: R-confirmed-board -->
+
+The kit sends an access key for the task board only to the address recorded as confirmed on the machine outside the project: the field `host` in `<TBX_CONFIG_DIR | ~/.config/toolbox-cli>/config.json`, whichever access source the key comes from. The address in the shared settings alone never suffices. The ways there are setup, the update, the step `tracker confirm` of the board command (`node .claude/kit/board.mjs tracker confirm`) and the login with `tbx auth login`, which writes the same place. **No silent remembering:** only a human at the terminal can confirm, never a session (set `KIT_AGENT_MODEL` or `KIT_APP_SESSION`); there is no option for it, piped input does not count as an answer, and the default is No. Only `https://…` or `http://` on the own machine (localhost, 127.0.0.0/8, [::1]) can be confirmed. If the confirmation is missing or does not match the address in the shared settings, session start and committing show the message and carry on; automatic runs abort before the first access to the board and name the reason on the machine and in the desktop app, not on the board. The completion of a package whose pinned places can be read neither confirmed from the board nor from the file `.claude/berichte/<n>.festgeschrieben.json` stays red, and its commit does not succeed; every other commit succeeds. **Pro.** The setup check, `update run` and `update all` (at most one question per call), the pacer, the publish run and the check per card name the same missing or mismatched confirmation; the three runs abort before the first access to the board.
+
+---
+
 ## AI retro (every 1-2 weeks)
 <!-- de: 4e7e16a4690c -->
 

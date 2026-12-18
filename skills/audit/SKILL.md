@@ -42,7 +42,7 @@ Die Ausgabe ist JSON mit `laeuft`, `audit` (der Zustand des letzten Audits oder 
 
 - **Fertig** (`audit.zustand` ist `beendet`): Der Skill zeigt die `zusammenfassung` unverändert und fragt, ob ein neues Audit gewünscht ist. Ein Nein beendet den Skill; ein Ja führt zu Schritt 4.
 - **Läuft** (`laeuft` ist `true`): Der Skill nennt die Kennung aus `audit.kennung` und bietet an, das Ende abzuwarten (Schritt 7). Einen neuen Vorschlag gibt es nicht, solange es läuft.
-- **Sonst** (kein Audit, `abgebrochen`, `obergrenze`): weiter mit Schritt 4; ob sich ein unfertiges Audit fortsetzen lässt, sagt der Vorschlag.
+- **Sonst** (kein Audit, `abgebrochen`, `obergrenze`, `unvollständig`): weiter mit Schritt 4; ob sich ein unfertiges Audit fortsetzen lässt, sagt der Vorschlag.
 
 Mit einem Argument (etwa `/audit neu`) entfällt dieser Schritt.
 
@@ -52,7 +52,7 @@ Mit einem Argument (etwa `/audit neu`) entfällt dieser Schritt.
 node .claude/kit/audit.mjs propose > <tmpdir>/audit-vorschlag.json
 ```
 
-`<tmpdir>` ist die Ausgabe von `printenv TMPDIR`, bei leerer Ausgabe `/tmp`; der Pfad steht wörtlich im Befehl (Regel `R-board-text-via-file`). Der Vorschlag lässt eine gemessene, nur lesende Sitzung die Bereiche benennen und braucht einige Minuten: Der Aufruf läuft im Vordergrund mit einem ausdrücklich gesetzten Zeitrahmen von mindestens 10 Minuten. Im Projekt entsteht dabei keine Datei. Endet er mit Exit 1, nennt der Skill den Fehler von der Fehlerausgabe in Alltagssprache und endet; ist ein Modell ohne Preis der Grund, nennt er das Modell.
+`<tmpdir>` ist die Ausgabe von `printenv TMPDIR`; der Pfad steht wörtlich im Befehl (Regel `R-board-text-via-file`). Bleibt `printenv TMPDIR` leer, gilt die Ausgabe von `mktemp -d`, einmal je Sitzung, als `<tmpdir>`; nur dieses Verzeichnis löscht die Sitzung am Ende mit `rm -rf <tmpdir>`. Der Vorschlag lässt eine gemessene, nur lesende Sitzung die Bereiche benennen und braucht einige Minuten: Der Aufruf läuft im Vordergrund mit einem ausdrücklich gesetzten Zeitrahmen von mindestens 10 Minuten. Im Projekt entsteht dabei keine Datei. Endet er mit Exit 1, nennt der Skill den Fehler von der Fehlerausgabe in Alltagssprache und endet; ist ein Modell ohne Preis der Grund, nennt er das Modell.
 
 Gelesen wird die Datei mit dem Werkzeug zum Lesen. Drei Formen:
 
@@ -120,7 +120,7 @@ node .claude/kit/audit.mjs wait <kennung>
 
 ### 8. Ergebnis melden
 
-Endet `wait` mit Exit 0, gibt es `kennung`, `zustand` und `zusammenfassung` aus. Der Skill zeigt die `zusammenfassung` unverändert: Sie nennt die Funde je Schwere und Bereich, die nicht bestätigten, was nicht oder nur teilweise gelesen ist, die tatsächlichen Kosten, den Ort der Fundliste unter `.claude/audit/<kennung>/` und dass sie nicht weitergegeben wird. Bei `zustand` `obergrenze` oder `abgebrochen` sagt der Skill zusätzlich, dass ein neuer Aufruf von `/audit` auf demselben Stand das Fortsetzen anbietet.
+Endet `wait` mit Exit 0, gibt es `kennung`, `zustand` und `zusammenfassung` aus. Der Skill zeigt die `zusammenfassung` unverändert: Sie nennt die Funde je Schwere und Bereich, die nicht bestätigten, was nicht oder nur teilweise gelesen ist, die tatsächlichen Kosten, den Ort der Fundliste unter `.claude/audit/<kennung>/` und dass sie nicht weitergegeben wird. Bei `zustand` `obergrenze`, `abgebrochen` oder `unvollständig` sagt der Skill zusätzlich, dass ein neuer Aufruf von `/audit` auf demselben Stand das Fortsetzen anbietet.
 
 Endet `wait` mit Exit 1, lebt der Lauf nicht mehr, ohne abgeschlossen zu haben: Das ist ein Fehlschlag. Der Skill meldet ihn als solchen, nennt unter `### Einzelheiten für den Support` das Startprotokoll `.claude/audit/<kennung>/start.log` und dass ein neuer Aufruf von `/audit` das Fortsetzen anbietet.
 

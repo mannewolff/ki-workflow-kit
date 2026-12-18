@@ -165,27 +165,59 @@ export async function anhaengeHolen(wurzel, id, tracker) {
   return { ...ergebnis, fehler: null };
 }
 
+/** Der Dateiname aus dem Wert der Vorlage-Zeile, `design/ideas/<n>/<datei> — verbindlich | Anregung`; ohne sie null. */
+function vorlageDatei(wert, n) {
+  if (!wert) return null;
+  const ohneTicks = wert.replaceAll("`", "");
+  const trenner = [...ohneTicks.matchAll(/\s[—–-]\s/g)].at(-1);
+  const ziel = ohneTicks.slice(0, trenner?.index).trim();
+  const ort = `${VORLAGE_ORT}/${n}/`;
+  return ziel.startsWith(ort) ? ziel.slice(ort.length) : ziel;
+}
+
+/** Liegt `name` als Datei direkt in der Ablage `verzeichnis`? */
+function liegtInAblage(verzeichnis, name) {
+  if (name === "" || basename(name) !== name || name === "." || name === "..") return false;
+  const pfad = join(verzeichnis, name);
+  return existsSync(pfad) && statSync(pfad).isFile();
+}
+
+/**
+ * Der Dateiname der Vorlage aus der Vorlage-Zeile `standVorlage` (`standLesen`), solange sie noch in der
+ * Ablage der Idee liegt, sonst `null` (Issue #3605): Dann fehlt sie am dauerhaften Ort, den das Dokument nennt.
+ */
+export function vorlageInAblage(wurzel, id, standVorlage) {
+  const n = nummer(id);
+  const name = vorlageDatei(standVorlage, n);
+  return name !== null && liegtInAblage(join(wurzel, ABLAGE, n), name) ? name : null;
+}
+
 /**
  * Schliesst die Ablage `.claude/ideas/<id>/` unter `wurzel` ab (A13, E2): Mit `vorlage` wandert
  * genau diese Datei zuerst nach `design/ideas/<id>/<datei>`, danach wird die Ablage vollstaendig
  * geloescht. `{ ok, pfad, geloescht, vorlage, meldung }`, `pfad` und `vorlage` relativ zur
  * Wurzel. Liegt die genannte Vorlage nicht als Datei direkt in der Ablage, bleibt alles stehen
  * (`ok: false` mit Meldung). Eine fehlende Ablage ohne Vorlage ist kein Fehler.
+ *
+ * Mit `boardDialog` bleibt die Ablage einer Idee mit Vorlage ganz stehen (Issue #3601, Plan #3581
+ * E7): Die Sitzung laeuft in der Hauptkopie des Menschen und aendert dort nichts; an ihren Ort legt die
+ * Vorlage danach `night.mjs --direct <N>` in einer Arbeitskopie (Issue #3605). Als genannt gilt auch die aus der Vorlage-Zeile `standVorlage` (`standLesen`),
+ * damit ein Aufruf ohne `--template` sie nicht loescht.
  */
-export function ablageAbschliessen(wurzel, id, vorlage = null) {
+export function ablageAbschliessen(wurzel, id, vorlageImAufruf = null, { boardDialog = false, standVorlage = null } = {}) {
   const n = nummer(id);
   const pfad = `${ABLAGE}/${n}`;
   const verzeichnis = join(wurzel, ABLAGE, n);
   const ergebnis = { ok: true, pfad, geloescht: false, vorlage: null, meldung: null };
+  const vorlage = vorlageImAufruf ?? (boardDialog ? vorlageDatei(standVorlage, n) : null);
   if (vorlage !== null && vorlage !== undefined) {
     const name = String(vorlage);
-    const quelle = join(verzeichnis, name);
-    const direkt = name !== "" && basename(name) === name && name !== "." && name !== "..";
-    if (!direkt || !existsSync(quelle) || !statSync(quelle).isFile()) {
+    if (!liegtInAblage(verzeichnis, name)) {
       return { ...ergebnis, ok: false, meldung: t("vorlageFehlt", { datei: name, pfad }) };
     }
+    if (boardDialog) return { ...ergebnis, meldung: t("vorlageBleibt", { datei: name, pfad }) };
     mkdirSync(join(wurzel, VORLAGE_ORT, n), { recursive: true });
-    renameSync(quelle, join(wurzel, VORLAGE_ORT, n, name));
+    renameSync(join(verzeichnis, name), join(wurzel, VORLAGE_ORT, n, name));
     ergebnis.vorlage = `${VORLAGE_ORT}/${n}/${name}`;
   }
   if (!existsSync(verzeichnis)) return ergebnis;

@@ -29,6 +29,8 @@ export const TEXTE = Object.freeze({
     fachplanOhneSzenarien: "Fachplan nicht angelegt (F12): {meldung}",
     idErforderlich: "id ist erforderlich: board.mjs {aufruf}",
     statusErforderlich: "status ist erforderlich: board.mjs issue move <id> <status>",
+    abdruckUngueltig: "--if-content braucht den Abdruck der Karte aus app inbox (64 Hex-Zeichen).",
+    fassungGeaendert: "Titel oder Text der Karte {id} haben sich seit der Bestaetigung geaendert; sie wird nicht bewegt.",
     statusUngueltig: "Ungueltiger Status '{status}'. Gueltig: {gueltig}",
     epicsNichtUnterstuetzt: "epics wird von diesem Tracker nicht unterstuetzt (verfuegbar bei: local, toolbox)",
     activityBeides: "--ids und eine Einzelnummer schliessen sich aus: board.mjs issue activity <id> | issue activity --ids <n,n,...>",
@@ -64,6 +66,10 @@ export const TEXTE = Object.freeze({
     meldenKeinBericht: "Kein Bericht fuer Issue {id}: weder --text noch Stuecke unter .claude/{ordner}/.",
     meldenPruefblockFehlt: "Bericht fuer Issue {id} nicht gemeldet: Er traegt die Zeile [[checks]], aber .claude/{ordner}/{nummer}.checks.md fehlt. "
       + "Erst den Abschlusslauf `node .claude/kit/checks.mjs run --finish {nummer}` fahren, dann den Aufruf wiederholen. Karte, Bericht und Stuecke bleiben unberuehrt.",
+    meldenPruefblockAbgewiesen: "Bericht fuer Issue {id} nicht gemeldet: {pfad} ist ein symbolischer Link oder keine gewoehnliche Datei in einem gewoehnlichen Ordner; der Pruefblock wird daraus nicht gelesen. "
+      + "Den Eintrag entfernen, den Abschlusslauf `node .claude/kit/checks.mjs run --finish {nummer}` fahren, dann den Aufruf wiederholen. Karte, Bericht und Stuecke bleiben unberuehrt.",
+    meldenPruefblockVeraltet: "Bericht fuer Issue {id} nicht gemeldet: Der Pruefblock in {pfad} stammt nicht aus dem letzten Abschlusslauf der Karte (die Kennung fehlt oder passt nicht zu .claude/checks-summary.json). "
+      + "Den Abschlusslauf `node .claude/kit/checks.mjs run --finish {nummer}` fahren, dann den Aufruf wiederholen. Karte, Bericht und Stuecke bleiben unberuehrt.",
     meldenKeinZug: "Kein Zug von Issue {id} nach in_progress in .claude/{datei} — ohne Laufkennung kein Bericht. Nichts geschrieben.",
     meldenKeinCommit: "Issue {id} nicht gemeldet: Seit dem Zug nach In progress ({seit}) nennt kein Commit \"Issue #{nummer}\". "
       + "Entweder committen und den Aufruf wiederholen, oder --without-commit '<Begruendung>' fuer Arbeit ohne Aenderung im Repo. "
@@ -94,7 +100,9 @@ export const TEXTE = Object.freeze({
     berichtNichtGefunden: "Bericht dieses Laufs nicht gefunden.",
     ursprungPlan: "Plan #{id}",
     ursprungFachlich: "Fachliche Anforderung #{id}",
+    ursprungStapel: "Karte des Stapels #{id}",
     ursprungFehler: "- {name}: {art} ({grund}) — nachziehen mit `{kommando}`",
+    ursprungFehlerOhneKommando: "- {name}: {art} ({grund})",
     ursprungGewandert: "- {name}: nach In review gewandert",
     ursprungBleibt: "- {name}: bleibt — {grund}",
     ursprungLagBereits: "- {name}: lag bereits in {spalte}",
@@ -114,6 +122,8 @@ export const TEXTE = Object.freeze({
     backlogIdee: "Idee — mit Abwaegung erst /requirement #{id}, ohne Abwaegung /task #{id}, wird nicht implementiert.",
     backlogPlan: "Plan-Dokument — wird nicht implementiert, bitte per /issues #{id} in Arbeitspakete ueberfuehren.",
     backlogMensch: "Menschenschritt — wird nicht implementiert, die Karte wartet auf einen Menschen und ist nicht gescheitert.",
+    backlogStapel: "Karte eines Stapels aus /intake — sammelt die Aufgaben einer Fundliste und wird nicht implementiert; "
+      + "umgesetzt werden die Aufgaben, die an ihr haengen.",
     backlogKlaeren: "Traegt {label} — eine offene Entscheidung wartet auf einen Menschen, wird nicht implementiert.",
     backlogGeschuetzt: "Traegt {label} — eine menschliche Handlung an einer geschuetzten Datei wartet, wird nicht implementiert. "
       + "Das Label nimmt nur ein Mensch ab.",
@@ -210,6 +220,8 @@ export const TEXTE = Object.freeze({
     fachplanOhneSzenarien: "Requirement not created (F12): {meldung}",
     idErforderlich: "id is required: board.mjs {aufruf}",
     statusErforderlich: "status is required: board.mjs issue move <id> <status>",
+    abdruckUngueltig: "--if-content needs the digest of the card from app inbox (64 hex characters).",
+    fassungGeaendert: "Title or text of card {id} have changed since the confirmation; it is not moved.",
     statusUngueltig: "Invalid status '{status}'. Valid: {gueltig}",
     epicsNichtUnterstuetzt: "epics is not supported by this tracker (available with: local, toolbox)",
     activityBeides: "--ids and a single number exclude each other: board.mjs issue activity <id> | issue activity --ids <n,n,...>",
@@ -245,6 +257,10 @@ export const TEXTE = Object.freeze({
     meldenKeinBericht: "No report for issue {id}: neither --text nor pieces under .claude/{ordner}/.",
     meldenPruefblockFehlt: "Report for issue {id} not filed: it carries the line [[checks]], but .claude/{ordner}/{nummer}.checks.md is missing. "
       + "First run the completion check `node .claude/kit/checks.mjs run --finish {nummer}`, then repeat the call. Card, report and pieces stay untouched.",
+    meldenPruefblockAbgewiesen: "Report for issue {id} not filed: {pfad} is a symbolic link or not a regular file in a regular folder; the check block is not read from it. "
+      + "Remove the entry, run the completion check `node .claude/kit/checks.mjs run --finish {nummer}`, then repeat the call. Card, report and pieces stay untouched.",
+    meldenPruefblockVeraltet: "Report for issue {id} not filed: the check block in {pfad} does not come from the card's last completion check (the run stamp is missing or does not match .claude/checks-summary.json). "
+      + "Run the completion check `node .claude/kit/checks.mjs run --finish {nummer}`, then repeat the call. Card, report and pieces stay untouched.",
     meldenKeinZug: "No move of issue {id} to in_progress in .claude/{datei} — no report without a run stamp. Nothing written.",
     meldenKeinCommit: "Issue {id} not reported: since the move to In progress ({seit}) no commit names \"Issue #{nummer}\". "
       + "Either commit and repeat the call, or use --without-commit '<reason>' for work without a change in the repo. "
@@ -275,7 +291,9 @@ export const TEXTE = Object.freeze({
     berichtNichtGefunden: "Report of this run not found.",
     ursprungPlan: "Plan #{id}",
     ursprungFachlich: "Requirement #{id}",
+    ursprungStapel: "Intake card #{id}",
     ursprungFehler: "- {name}: {art} ({grund}) — catch up with `{kommando}`",
+    ursprungFehlerOhneKommando: "- {name}: {art} ({grund})",
     ursprungGewandert: "- {name}: moved to In review",
     ursprungBleibt: "- {name}: stays — {grund}",
     ursprungLagBereits: "- {name}: was already in {spalte}",
@@ -295,6 +313,8 @@ export const TEXTE = Object.freeze({
     backlogIdee: "Idea — with trade-offs first /requirement #{id}, without trade-offs /task #{id}; not implemented.",
     backlogPlan: "Plan document — not implemented, please turn it into work packages via /issues #{id}.",
     backlogMensch: "Human step — not implemented, the card waits for a human and has not failed.",
+    backlogStapel: "Intake card from /intake — collects the tasks of a findings list and is not implemented; "
+      + "the tasks attached to it are what gets implemented.",
     backlogKlaeren: "Carries {label} — an open decision waits for a human, not implemented.",
     backlogGeschuetzt: "Carries {label} — a human action on a protected file is waiting, not implemented. "
       + "Only a human removes the label.",

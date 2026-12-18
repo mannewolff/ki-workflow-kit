@@ -67,18 +67,19 @@ export const TEXTE = Object.freeze({
     klartextToken: "kein Klartext-Token in workflow.config.json — nutze TBX_TOKEN oder toolbox.tokenFile.",
     tokenDateiUnlesbar: "toolbox.tokenFile '{datei}' nicht lesbar: {grund}",
     tokenDateiLeer: "toolbox.tokenFile '{datei}' ist leer.",
+    tokenDateiGeteilt: "toolbox.tokenFile '{datei}' steht in der gemeinsamen workflow.config.json und gilt dort nicht: Der Schluessel bestimmt, "
+      + "an welches Projekt der Aufgabentafel das Kit schreibt, und die gemeinsame Datei kann jeder im Team aendern. Das Kit fragt die Tafel nicht. "
+      + "Stammt der Eintrag von dir, trag ihn in .claude/workflow.config.local.json ein und nimm ihn aus der gemeinsamen Datei.",
     keinToken: "Kein Toolbox-Token gefunden. Drei Wege: TBX_TOKEN als Umgebungsvariable setzen, "
-      + "toolbox.tokenFile in workflow.config.json auf eine Token-Datei zeigen lassen, "
+      + "toolbox.tokenFile in workflow.config.local.json auf eine Token-Datei zeigen lassen, "
       + "oder Token in der Web-UI erzeugen und 'tbx auth login' ausfuehren.",
-    loginOhneHost: "{quelle} gilt fuer keinen bestaetigten Host ({datei} ohne host) — das Token geht nicht an {ziel}. "
-      + "Bestaetigt wird ein Host nur ausserhalb des Projekts: 'tbx auth login' fuer diesen Host ausfuehren oder ihn als host in {datei} eintragen.",
-    loginAndererHost: "{quelle} gilt fuer {gespeichert}, toolbox.host in workflow.config.json nennt {ziel} — "
-      + "das Token geht nicht an einen anderen Host. Bestaetigt wird ein Host nur ausserhalb des Projekts: "
-      + "'tbx auth login' fuer diesen Host ausfuehren oder ihn als host in {datei} eintragen.",
     quelleLogin: "Der globale tbx-Login",
     quelleUmgebung: "TBX_TOKEN",
     quelleDatei: "Das Token aus toolbox.tokenFile",
     quelleKit: "Der Zugang des Kits (kit-token.json)",
+    quelleKitProjekt: "Der Zugang des Kits für dieses Projekt",
+    kitDateiKaputt: "Der Zugang des Kits für dieses Projekt in '{datei}' ist nicht lesbar, leer oder kaputt. Das Kit fragt die Aufgabentafel nicht, "
+      + "damit es nicht an eine fremde schreibt. Den Zugang als {\"token\": \"…\"} neu ablegen oder die Datei entfernen.",
     createAntwortUnerwartet: "Unerwartete Create-Response der Kanban-API (weder 'number' noch 'id'): {antwort}",
     keinHost: "Kein Toolbox-Host gefunden. toolbox.host in workflow.config.json setzen oder 'tbx auth login' ausfuehren.",
     tokenUngueltig: "Token ungueltig oder widerrufen. Bitte 'tbx auth login' erneut ausfuehren.",
@@ -102,6 +103,7 @@ export const TEXTE = Object.freeze({
       + "({route}), danach setzt und entfernt die Automatik sie.",
     auftragFehler: "Veroeffentlichungsauftrag an der Tafel: {methode} {pfad} gescheitert — {grund}",
     auftragAntwortUnerwartet: "Veroeffentlichungsauftrag an der Tafel: POST {pfad} lieferte keine 'id': {antwort}",
+    dialogAntwortUnerwartet: "Karten im Backlog von der Tafel: GET {pfad} lieferte keine Liste 'items'.",
     trackerUnbekannt: "Unbekannter issueTracker: '{name}'. Erwartet: github | gitlab | local | toolbox",
     codeHostUnbekannt: "Unbekannter codeHost: '{name}'. Erwartet: github | gitlab | local",
   }),
@@ -157,18 +159,19 @@ export const TEXTE = Object.freeze({
     klartextToken: "no plain-text token in workflow.config.json — use TBX_TOKEN or toolbox.tokenFile.",
     tokenDateiUnlesbar: "toolbox.tokenFile '{datei}' not readable: {grund}",
     tokenDateiLeer: "toolbox.tokenFile '{datei}' is empty.",
+    tokenDateiGeteilt: "toolbox.tokenFile '{datei}' is set in the shared workflow.config.json and does not apply there: the key decides "
+      + "which project on the task board the kit writes to, and anyone on the team can change the shared file. The kit does not contact the board. "
+      + "If the entry is yours, put it into .claude/workflow.config.local.json and remove it from the shared file.",
     keinToken: "No Toolbox token found. Three ways: set TBX_TOKEN as an environment variable, "
-      + "point toolbox.tokenFile in workflow.config.json to a token file, "
+      + "point toolbox.tokenFile in workflow.config.local.json to a token file, "
       + "or create a token in the web UI and run 'tbx auth login'.",
-    loginOhneHost: "{quelle} is valid for no confirmed host ({datei} without host) — the token is not sent to {ziel}. "
-      + "A host is confirmed only outside the project: run 'tbx auth login' for this host or enter it as host in {datei}.",
-    loginAndererHost: "{quelle} is valid for {gespeichert}, toolbox.host in workflow.config.json names {ziel} — "
-      + "the token is not sent to another host. A host is confirmed only outside the project: "
-      + "run 'tbx auth login' for this host or enter it as host in {datei}.",
     quelleLogin: "The global tbx login",
     quelleUmgebung: "TBX_TOKEN",
     quelleDatei: "The token from toolbox.tokenFile",
     quelleKit: "The kit's access (kit-token.json)",
+    quelleKitProjekt: "The kit's access for this project",
+    kitDateiKaputt: "The kit's access for this project in '{datei}' is unreadable, empty or broken. The kit does not contact the task board, "
+      + "so that it does not write to someone else's. Store the access again as {\"token\": \"…\"} or remove the file.",
     createAntwortUnerwartet: "Unexpected create response of the Kanban API (neither 'number' nor 'id'): {antwort}",
     keinHost: "No Toolbox host found. Set toolbox.host in workflow.config.json or run 'tbx auth login'.",
     tokenUngueltig: "Token invalid or revoked. Please run 'tbx auth login' again.",
@@ -192,6 +195,7 @@ export const TEXTE = Object.freeze({
       + "({route}); after that the automation sets and removes it.",
     auftragFehler: "Publish order on the board: {methode} {pfad} failed — {grund}",
     auftragAntwortUnerwartet: "Publish order on the board: POST {pfad} returned no 'id': {antwort}",
+    dialogAntwortUnerwartet: "Backlog cards from the board: GET {pfad} returned no list 'items'.",
     trackerUnbekannt: "Unknown issueTracker: '{name}'. Expected: github | gitlab | local | toolbox",
     codeHostUnbekannt: "Unknown codeHost: '{name}'. Expected: github | gitlab | local",
   }),

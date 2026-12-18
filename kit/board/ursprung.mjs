@@ -16,12 +16,16 @@
  * dazu. Gezogen wird nur nach In review, nie nach Done, und ohne Wegmarke und Bewegung
  * (E9): Beide Protokolle messen Pakete.
  *
+ * `stapelNachziehen` zieht nach demselben Muster die Karte eines Stapels aus `/intake`
+ * (Issue #3634, Plan #3395 E11), sobald alle ihre Aufgaben in In review oder Done liegen, und
+ * nennt an ihr die Ideen aus dem Stapel, die noch offen sind.
+ *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
 
 import { COLUMN_DEFAULTS } from "./grundlagen.mjs";
-import { auftragAlleKarten, herkunftNummern, istPlan, istFachlich } from "./dokumente.mjs";
+import { auftragAlleKarten, herkunftNummern, istFachlich, istIdee, istPlan, istStapel, kitStandZeileFuer } from "./dokumente.mjs";
 import { erkenneMarker, markerName, praefix, prozessSprache, text } from "./namen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-ursprung.mjs (Issue #1526).
@@ -157,11 +161,87 @@ export async function ursprungNachziehen(tracker, planNr) {
   const auswertung = await ursprungLesen(tracker, planNr);
   const fehler = [];
   for (const d of auswertung.dokumente.filter((x) => x.aktion === "wandert")) {
-    try {
-      await tracker.moveIssue(d.id, "in_review");  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Schreibzugriffe nacheinander, die API drosselt
-    } catch (e) {
-      fehler.push({ id: d.id, art: t("nichtBewegt"), grund: e.message, kommando: `node .claude/kit/board.mjs issue move ${d.id} in_review` });
-    }
+    const gescheitert = await nachInReview(tracker, d.id);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Schreibzugriffe nacheinander, die API drosselt
+    if (gescheitert) fehler.push(gescheitert);
   }
   return { ...auswertung, fehler };
+}
+
+/** Zieht ein Dokument nach In review: null, oder der Fehler mit dem Kommando zum Nachziehen. */
+async function nachInReview(tracker, id) {
+  try {
+    await tracker.moveIssue(id, "in_review");
+    return null;
+  } catch (e) {
+    return { id, art: t("nichtBewegt"), grund: e.message, kommando: `node .claude/kit/board.mjs issue move ${id} in_review` };
+  }
+}
+
+// ============================================================
+// Die Karte eines Stapels aus /intake (Issue #3634, Plan #3395 E11)
+// ============================================================
+
+/**
+ * Ob die Karte des Stapels wandert, in der Form eines Dokuments aus `ursprungAuswerten`. Als
+ * Aufgabe zaehlt jede Karte mit der Zeile `Stapel: Issue #N`, die weder Idee noch Dokument ist;
+ * die Spaltenregel ist die der Plaene.
+ */
+function stapelAuswerten(karten, stapelNr, zugehoerige) {
+  const karte = karten.find((k) => k.id === stapelNr);
+  const ergebnis = (aktion, grund) => dokument(karte, stapelNr, "stapel", aktion, grund);
+  if (!karte) return ergebnis("bleibt", nichtFeststellbar("nichtAufBoard", { id: stapelNr }));
+  if (!istStapel(karte.titel)) return ergebnis("bleibt", nichtFeststellbar("keinPraefix", { id: stapelNr, praefix: praefix("stapel", prozessSprache()) }));
+  const bereits = lagBereits(karte.spalte);
+  if (bereits) return ergebnis(bereits, null);
+  const aufgaben = zugehoerige.filter((k) => ![istIdee, istPlan, istFachlich, istStapel].some((ist) => ist(k.titel)));
+  if (aufgaben.length === 0) return ergebnis("bleibt", t("stapelOhneAufgaben", { id: stapelNr }));
+  const offen = aufgaben.filter((k) => OFFEN.has(k.spalte)).sort(nachNummer);
+  if (offen.length > 0) {
+    const liste = offen.map((k) => t("paketInSpalte", { id: k.id, spalte: spaltenName(k.spalte) })).join(", ");
+    return ergebnis("bleibt", t("stapelNichtDurch", { id: stapelNr, liste }));
+  }
+  if (!aufgaben.some((k) => ERLEDIGT.has(k.spalte))) return ergebnis("bleibt", nichtFeststellbar("spaltenNichtLesbar"));
+  if (karte.spalte === null) return ergebnis("bleibt", nichtFeststellbar("spalteNichtLesbar", { id: stapelNr }));
+  return ergebnis("wandert", t("alleAufgabenUmgesetzt"));
+}
+
+/** Der Kommentar an der Karte des Stapels: was geschehen ist, die offenen Ideen und der naechste Schritt. */
+function stapelKommentar(ideen) {
+  const liste = ideen.map((k) => `- #${k.id} ${k.titel.replace(/^\s*\[[^\]]*\]/, "").trim()}`);
+  const offen = ideen.length > 0 ? `${t("poStapelIdeenOffen")}\n\n${liste.join("\n")}` : t("poStapelKeineIdeeOffen");
+  const koerper = [t("poStapelUmgesetzt"), offen, t("poStapelSchritt")].join("\n\n");
+  const kitZeile = kitStandZeileFuer(koerper);
+  return kitZeile ? `${koerper}\n\n${kitZeile}` : koerper;
+}
+
+/**
+ * Zieht die Karte eines Stapels nach In review, wenn alle seine Aufgaben in In review oder Done
+ * liegen, und nennt in einem Kommentar die Ideen aus dem Stapel, die noch nicht in Done liegen.
+ * Liefert `{ dokument, fehler }` in der Form von `ursprungNachziehen`. Wirft nie.
+ *
+ * Erst der Zug, dann der Kommentar: Ein gescheiterter Zug hinterlaesst so keinen Kommentar, der
+ * beim naechsten Anlauf ein zweites Mal entstuende. Eine Idee ohne Spalte liegt nicht auf dem
+ * Board und zaehlt wie in den Vorhaben der App nicht.
+ */
+export async function stapelNachziehen(tracker, nummer) {
+  const stapelNr = ohneFuehrendeNullen(nummer);
+  let karten;
+  try {
+    karten = await auftragAlleKarten(tracker, new Map());
+  } catch (e) {
+    return { dokument: dokument(null, stapelNr, "stapel", "bleibt", nichtFeststellbar("kartenNichtLesbar", { fehler: e.message })), fehler: [] };
+  }
+  const zugehoerige = karten.filter((k) => k.id !== stapelNr && herkunftNummern(k.body, "Stapel").includes(stapelNr));
+  const ergebnis = stapelAuswerten(karten, stapelNr, zugehoerige);
+  if (ergebnis.aktion !== "wandert") return { dokument: ergebnis, fehler: [] };
+
+  const gescheitert = await nachInReview(tracker, stapelNr);
+  if (gescheitert) return { dokument: ergebnis, fehler: [gescheitert] };
+  const ideen = zugehoerige.filter((k) => istIdee(k.titel) && k.spalte !== null && k.spalte !== "done").sort(nachNummer);
+  try {
+    await tracker.commentIssue(stapelNr, stapelKommentar(ideen));
+  } catch (e) {
+    return { dokument: ergebnis, fehler: [{ id: stapelNr, art: t("stapelKommentarFehlt"), grund: e.message }] };
+  }
+  return { dokument: ergebnis, fehler: [] };
 }

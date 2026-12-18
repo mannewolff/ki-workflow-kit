@@ -138,6 +138,14 @@ Die Datei ist die einzige projektlokale Stelle, aus der die Skills lesen. Felder
 
 ---
 
+## Bestätigte Aufgabentafel
+
+<!-- rule: R-confirmed-board -->
+
+Das Kit sendet einen Zugangsschlüssel zur Aufgabentafel nur an die Adresse, die auf dem Rechner außerhalb des Projekts als bestätigt festgehalten ist: das Feld `host` in `<TBX_CONFIG_DIR | ~/.config/toolbox-cli>/config.json`, gleich aus welcher Zugangsquelle der Schlüssel stammt. Die Adresse in den gemeinsamen Einstellungen allein genügt nie. Dorthin führen das Einrichten, das Update, der Schritt `tracker confirm` des Board-Kommandos (`node .claude/kit/board.mjs tracker confirm`) und die Anmeldung mit `tbx auth login`, die denselben Ort schreibt. **Kein stilles Merken:** Bestätigen kann nur ein Mensch am Terminal, nie eine Sitzung (gesetztes `KIT_AGENT_MODEL` oder `KIT_APP_SESSION`); es gibt keine Option dafür, weitergeleitete Eingabe zählt nicht als Antwort, und die Vorgabe ist Nein. Bestätigen lassen sich nur `https://…` oder `http://` auf der eigenen Maschine (localhost, 127.0.0.0/8, [::1]). Fehlt die Bestätigung oder passt sie nicht zur Adresse der gemeinsamen Einstellungen, zeigen Sitzungsbeginn und Festschreiben die Meldung und laufen weiter; automatische Läufe brechen vor dem ersten Zugriff auf die Tafel ab und nennen den Grund auf dem Rechner und in der Desktop-App, nicht an der Tafel. Der Abschluss eines Pakets, dessen festgeschriebene Stellen weder bestätigt von der Tafel noch aus der Ablage `.claude/berichte/<n>.festgeschrieben.json` zu lesen sind, bleibt rot, und sein Commit gelingt nicht; jeder andere Commit gelingt. **Pro.** Die Prüfung der Einrichtung, `update run` und `update all` (höchstens eine Frage je Aufruf), der Taktgeber, der Veröffentlichungslauf und die Prüfung je Karte nennen dieselbe fehlende oder unpassende Bestätigung; die drei Läufe brechen vor dem ersten Zugriff auf die Tafel ab.
+
+---
+
 ## KI-Retro (alle 1-2 Wochen)
 
 <!-- rule: R-retro -->

@@ -69,6 +69,8 @@ export const TEXTE = Object.freeze({
     keinRollenname: "--role '{rolle}' ist kein Rollenname (Kleinbuchstaben, Ziffern, Bindestrich)",
     idOderMaterial: "entweder --id <N> oder --material-file <pfad> angeben",
     quellRefOhneMaterial: "--source-ref gilt nur zusammen mit --material-file",
+    // Der Auftrag ueber der Grenze mit --grenze-pruefen (Issue #3656, Plan #3649 E8).
+    zuVielMaterial: "zu viel Material für die Sicherheitsprüfung",
     startFehler: "issue-review start: {meldung}",
     reviewerOderCodeReview: "entweder --reviewer <name> oder --code-review angeben",
     codeReviewOhneKommando: "--code-review braucht reviewCommand in der Config",
@@ -141,6 +143,7 @@ export const TEXTE = Object.freeze({
     keinRollenname: "--role '{rolle}' is not a role name (lowercase letters, digits, hyphen)",
     idOderMaterial: "specify either --id <N> or --material-file <path>",
     quellRefOhneMaterial: "--source-ref only applies together with --material-file",
+    zuVielMaterial: "too much material for the security check",
     startFehler: "issue-review start: {meldung}",
     reviewerOderCodeReview: "specify either --reviewer <name> or --code-review",
     codeReviewOhneKommando: "--code-review needs reviewCommand in the config",

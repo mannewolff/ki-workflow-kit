@@ -232,23 +232,38 @@ const BLOCK_SKALAR = /^[|>][+-]?$/;
  * `jobs: {}` keine. Wirft, wenn der Block anders aussieht.
  */
 function jobBedingungen(text) {
+  return jobsVon(text).map((job) => job.bedingung);
+}
+
+/**
+ * Die Bedingung `if:` eines Blocks auf der Ebene `tiefe` (eines Jobs oder eines Schritts), als
+ * Einzelwert oder Block-Skalar; `null`, wenn sie fehlt oder leer ist.
+ */
+function bedingungIm(block, tiefe) {
+  const j = block.findIndex((z) => z.einzug === tiefe && /^if\s*:/.test(z.inhalt));
+  if (j < 0) return null;
+  const wert = block[j].inhalt.replace(/^if\s*:\s*/, "");
+  const roh = BLOCK_SKALAR.test(wert) ? unterblock(block, j, tiefe).map((z) => z.inhalt).join(" ") : ohneQuotes(wert);
+  return roh.trim() === "" ? null : roh;
+}
+
+/**
+ * Die Jobs unter `jobs:`, je `{ bedingung, block }` mit der Bedingung `if:` (`null` ohne) und den
+ * Zeilen des Jobs. Ohne `jobs:` oder mit `jobs: {}` keine. Wirft, wenn der Block anders aussieht.
+ */
+function jobsVon(text) {
   const jobs = obersterBlock(zeilenVon(text), "jobs");
   if (!jobs || jobs.wert === "{}") return [];
   if (!LEER.has(jobs.wert)) throw new Error("unlesbar");
   const einzug = jobs.block[0]?.einzug;
-  const bedingungen = [];
+  const liste = [];
   jobs.block.forEach((zeile, i) => {
     if (zeile.einzug !== einzug) return;
     schluesselVon(zeile.inhalt);
-    const job = unterblock(jobs.block, i, einzug);
-    const tiefe = job[0]?.einzug;
-    const j = job.findIndex((z) => z.einzug === tiefe && /^if\s*:/.test(z.inhalt));
-    if (j < 0) return void bedingungen.push(null);
-    const wert = job[j].inhalt.replace(/^if\s*:\s*/, "");
-    const roh = BLOCK_SKALAR.test(wert) ? unterblock(job, j, tiefe).map((z) => z.inhalt).join(" ") : ohneQuotes(wert);
-    bedingungen.push(roh.trim() === "" ? null : roh);
+    const block = unterblock(jobs.block, i, einzug);
+    liste.push({ bedingung: bedingungIm(block, block[0]?.einzug), block });
   });
-  return bedingungen;
+  return liste;
 }
 
 /**
@@ -335,14 +350,92 @@ function nimmtQuellzweigAus(bedingung, zweig) {
   });
 }
 
+// --- Ein Pflichtjob, der laeuft und ablehnt (Issue #3466) -----------------------------------
+//
+// Ein uebersprungener Pflichtjob gilt bei GitHub als bestanden: Nimmt der Sammeljob, den die Regeln
+// des Zielzweigs verlangen, den Quellzweig per Bedingung aus, umgeht ein Pull Request aus einem
+// Zweig mit passendem Namen die Pruefung. Ein solcher Job laeuft darum immer und lehnt den Zweig in
+// einem Schritt ab. Ausgenommen ist der Zweig dann, wenn jeder Schritt ihn per Bedingung ausnimmt
+// oder nur ablehnt: ein `run:` aus nichts als `echo "<text>"` ohne `$`, Backtick, Backslash und
+// `"` im Text und `exit <n>`, ohne weitere Schluessel als `name`, `id` und `if`. Was einen solchen
+// Schritt Code laden lassen koennte, schliesst den Weg aus: `container`, `services`, `uses`, `env`
+// und `defaults` am Job, `env` und `defaults` am Workflow.
+
+/** Die Schluessel, die ein ablehnender Schritt tragen darf. */
+const ABLEHNUNG_SCHLUESSEL = new Set(["name", "id", "if", "run"]);
+/** Die Schluessel eines Jobs und des Workflows, die den Weg ueber die Schritte ausschliessen. */
+const JOB_SPERREN = Object.freeze(["container", "services", "uses", "env", "defaults"]);
+const WORKFLOW_SPERREN = Object.freeze(["env", "defaults"]);
+/** Eine Zeile eines ablehnenden `run:`. */
+const ABLEHNUNG_ZEILE = /^(?:echo\s+"[^"$`\\]*"|exit\s+\d+)$/;
+
+/** Der Schluessel einer Zeile, `null` ohne. */
+const schluesselOder = (inhalt) => /^(["']?)([\w-]+)\1\s*:/.exec(inhalt)?.[2] ?? null;
+
+/**
+ * Die Schritte unter `steps:` des Jobs (`block`, Schluessel auf `tiefe`), je als Zeilen mit dem
+ * Schluessel des Eintrags auf eigener Zeile; `null`, wenn der Job keine Schritte als `- `-Liste traegt.
+ */
+function schritteVon(block, tiefe) {
+  const s = block.findIndex((z) => z.einzug === tiefe && /^steps\s*:/.test(z.inhalt));
+  if (s < 0 || !LEER.has(block[s].inhalt.replace(/^steps\s*:\s*/, ""))) return null;
+  const zeilen = unterblock(block, s, tiefe);
+  const kopf = zeilen[0]?.einzug;
+  if (kopf === undefined || !zeilen[0].inhalt.startsWith("- ")) return null;
+  const schritte = [];
+  for (const zeile of zeilen) {
+    if (zeile.einzug === kopf && zeile.inhalt.startsWith("- ")) {
+      const rest = zeile.inhalt.slice(2).trim();
+      schritte.push([{ einzug: kopf + 2, inhalt: rest }]);
+    } else if (zeile.einzug > kopf) {
+      schritte.at(-1).push(zeile);
+    } else {
+      return null;
+    }
+  }
+  return schritte.map((zeilenDesSchritts) => ({ zeilen: zeilenDesSchritts, tiefe: kopf + 2 }));
+}
+
+/** Fuehrt der Schritt nur `echo "<text>"` und `exit <n>` aus, ohne weitere Schluessel? */
+function lehntNurAb({ zeilen, tiefe }) {
+  const oben = zeilen.filter((z) => z.einzug === tiefe);
+  if (!oben.every((z) => ABLEHNUNG_SCHLUESSEL.has(schluesselOder(z.inhalt)))) return false;
+  const r = zeilen.findIndex((z) => z.einzug === tiefe && schluesselOder(z.inhalt) === "run");
+  if (r < 0) return false;
+  const wert = zeilen[r].inhalt.replace(/^(["']?)run\1\s*:\s*/, "");
+  const befehle = BLOCK_SKALAR.test(wert) ? unterblock(zeilen, r, tiefe).map((z) => z.inhalt) : [wert];
+  return befehle.length > 0 && befehle.every((befehl) => ABLEHNUNG_ZEILE.test(befehl));
+}
+
+/**
+ * Nimmt der Job `zweig` als Quellzweig aus? Am Job per Bedingung, oder ueber seine Schritte: Jeder
+ * nimmt ihn per Bedingung aus oder lehnt nur ab, und weder Job noch Workflow (`sperrenOben`) tragen
+ * einen Schluessel, der dabei Code laden koennte.
+ */
+function jobNimmtAus({ bedingung, block }, zweig, sperrenOben) {
+  if (bedingung !== null && nimmtQuellzweigAus(bedingung, zweig)) return true;
+  if (sperrenOben) return false;
+  const tiefe = block[0]?.einzug;
+  if (block.some((z) => z.einzug === tiefe && JOB_SPERREN.includes(schluesselOder(z.inhalt)))) return false;
+  const schritte = schritteVon(block, tiefe);
+  if (!schritte || schritte.length === 0) return false;
+  return schritte.every((schritt) => {
+    const wenn = bedingungIm(schritt.zeilen, schritt.tiefe);
+    return (wenn !== null && nimmtQuellzweigAus(wenn, zweig)) || lehntNurAb(schritt);
+  });
+}
+
 /**
  * Die Pull-Request-Ereignisse der `liste`, die `zweig` als Quellzweig starten koennen: jedes, solange
- * nicht jeder Job unter `jobs:` den Zweig ausschliesst. Wirft, wenn der Text nicht lesbar ist.
+ * nicht jeder Job unter `jobs:` den Zweig ausschliesst, am Job oder ueber seine Schritte (Issue
+ * #3466). Wirft, wenn der Text nicht lesbar ist.
  */
 function pullRequestOffen(text, liste, zweig) {
   const offen = PR_EREIGNISSE.filter((ereignis) => liste.includes(ereignis));
   if (offen.length === 0) return [];
-  const ausgenommen = jobBedingungen(text).every((bedingung) => bedingung !== null && nimmtQuellzweigAus(bedingung, zweig));
+  const zeilen = zeilenVon(text);
+  const sperrenOben = WORKFLOW_SPERREN.some((name) => obersterBlock(zeilen, name) !== null);
+  const ausgenommen = jobsVon(text).every((job) => jobNimmtAus(job, zweig, sperrenOben));
   return ausgenommen ? [] : offen;
 }
 

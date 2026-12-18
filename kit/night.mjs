@@ -66,9 +66,10 @@
  *                      Taktgebers; der naechste Durchgang nimmt sie wieder auf (Issue #2441)
  *   --dialog           mit --pacer ein Dialog-Durchgang (Pro, Issue #2529): nur mit hosting.mode
  *                      "provider", auch neben einem lebenden Lauf; startet fuer hoechstens eine
- *                      Karte losgeloest --dialog --card <N> --part <1|2|gespraech>. Ohne --pacer genau diese
+ *                      Karte losgeloest --dialog --card <N> --part <1|2|weg|gespraech>. Ohne --pacer genau diese
  *                      Dialog-Sitzung: /triage #N bzw. /groom #N mit KIT_DIALOG=board
- *   --part <1|2|gespraech|veroeffentlichen> nur mit --dialog: der Teil der Dialog-Sitzung, gespraech ist der Gespraechszug,
+ *   --part <1|2|weg|gespraech|veroeffentlichen> nur mit --dialog: der Teil der Dialog-Sitzung, weg geht den
+ *                      gewaehlten Weg einer Idee (Issue #3601), gespraech ist der Gespraechszug,
  *                      veroeffentlichen /push-main und /merge-production nach der Freigabe am Board (Issue #2531)
  *   --publish-run      der Veroeffentlichungslauf (Pro, Issue #2702, Plan #2642): mit genau einer Geste.
  *                      --request [--merge-production] legt den Auftrag als leeren Commit auf
@@ -80,10 +81,20 @@
  *                      jedem Rechner. --detach nur mit --request und --resume. Laufart veroeffentlichung
  *   --repair <N>       setzt genau die Reparaturkarte N um, gestartet vom Reparatur-Kreislauf der
  *                      Pruefung je Karte in seinem Worktree (Pro, Issue #2153); Laufart reparatur
+ *   --direct <N>       „Gleich erledigen“ an genau der Idee N (Pro, Issue #3603, Plan #3581 E10): nur mit
+ *                      der Wahl eines Menschen, in eigener Arbeitskopie unter der Umsetzungssperre und im
+ *                      Rahmen aus app.quickFix; nur Gruenes kommt in den Hauptzweig. Wartet die Aenderung
+ *                      an offenen Dateien unter refs/kit/direkt/<N>, holt der naechste Aufruf nur die
+ *                      Uebernahme nach. Veroeffentlicht nichts
  *   --max <N>          maximale Session-Starts pro Lauf (Default 10)
  *   --max-tasks <N>    hoechstens N Aufgaben aus Ready, die Zahl eines Starts aus der App; nicht
  *                      mit --max, --chain, --check, --card-check, --prepare und --repair. Steht
  *                      als aufgabenGrenze am Ergebnisstand (Issue #2395, Plan #2393)
+ *   --tasks <N,M>      nur diese Karten aus Ready, durch Komma getrennt, auch ohne Label; die
+ *                      Karten eines Starts aus der App. Allein ohne Zahl, mit --max-tasks gilt
+ *                      die Zahl; nicht mit --label und KIT_PACER_TASKS, nur in der Umsetzung
+ *                      aus Ready. Kein Feld am Ergebnisstand (Issue #3640, Plan #3545, E4).
+ *                      <N>:<Abdruck> nimmt die Karte nur in dieser Fassung von Titel und Body (Issue #3675)
  *   --model <id>       Modell der Sessions des Laufs (sonst night.modell, sonst claude-opus-5-5)
  *   --timeout-min <N>  Zeitlimit pro Runde in Minuten (Default 60)
  *   --concurrent <N>   gleichzeitige Pakete (sonst night.concurrentPackages, sonst 1 = aus)
@@ -228,7 +239,7 @@ import { homedir } from "node:os";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.5.0";
+const KIT_VERSION = "6.6.0";
 
 // ============================================================
 // Texte an den Menschen (Issue #1484, Plan #1420 E13/E14)
@@ -322,10 +333,11 @@ Flags:
   --retry <N>        with --pacer only: clears the failure of card N in the pacer's
                      state; the next pass takes it up again
   --dialog           with --pacer one dialogue pass (Pro): only with hosting.mode
-                     "provider", also next to a living run; starts --dialog --card <N>
-                     --part <1|2|gespraech> detached for at most one card. Without --pacer exactly
+                     "provider" or pacer.preparation, also next to a living run; starts --dialog --card <N>
+                     --part <1|2|weg|gespraech> detached for at most one card. Without --pacer exactly
                      this dialogue session: /triage #N or /groom #N with KIT_DIALOG=board
-  --part <1|2|gespraech|veroeffentlichen> with --dialog only: the part of the dialogue session, gespraech is the conversation turn,
+  --part <1|2|weg|gespraech|veroeffentlichen> with --dialog only: the part of the dialogue session, weg takes the path a
+                     human chose for an idea, with the model of the other runs, gespraech is the conversation turn,
                      veroeffentlichen runs /push-main and /merge-production after the approval on the board
   --publish-run      the publish run (Pro), with exactly one gesture:
                      --request [--merge-production] creates the request as an empty
@@ -338,9 +350,19 @@ Flags:
                      from any computer. --detach only with --request and --resume
   --repair <N>       implements exactly the repair card N, started by the repair cycle
                      of the card check in its worktree (Pro)
+  --direct <N>       fixes exactly the idea N right away (Pro): only with the choice of a human,
+                     in a working copy of its own under the implementation lock and within
+                     app.quickFix; only a green change reaches the main branch. A change that waits
+                     for open files is kept under refs/kit/direkt/<N>, and the next call only
+                     retries the merge. Publishes nothing
   --max <N>          maximum session starts per run (default 10)
   --max-tasks <N>    at most N tasks from Ready, the number of a start from the app;
                      not with --max, --chain, --check, --card-check, --prepare or --repair
+  --tasks <N,M>      only these cards from Ready, separated by commas, also without the
+                     label; the cards of a start from the app. Alone without a number, with
+                     --max-tasks the number applies; not with --label or KIT_PACER_TASKS,
+                     only in the implementation from Ready. <N>:<digest> takes the card only
+                     while its title and body still carry this digest
   --model <id>       model of the sessions of the run (otherwise night.modell, otherwise claude-opus-5-5)
   --timeout-min <N>  time limit per round in minutes (default 60)
   --concurrent <N>   simultaneous packages (otherwise night.concurrentPackages, otherwise 1 = off)
@@ -436,7 +458,10 @@ export const TEXTE = Object.freeze({
     maxOhneDeckel: "max ohne Deckel",
     maxSessions: "max {max} Sessions",
     maxAufgaben: "max {max} Aufgaben",
-    start: "Runner startet (Modus {modus}, {max}, Modell {modell} ({herkunft}), Label {label}{dryRun})",
+    start: "Runner startet (Modus {modus}, {max}, Modell {modell} ({herkunft}), {auswahl}{dryRun})",
+    startLabel: "Label {label}",
+    startKarten: "Karten {karten}",
+    fassungGeaendert: "#{id} beginnt nicht: Titel oder Text haben sich seit der Bestaetigung geaendert; sie braucht eine neue Freigabe.",
     keinGate: "buildChecks in workflow.config.json traegt keine Pruefung, die beim Abschluss eines Arbeitspakets laeuft — damit hat die unbeaufsichtigte Umsetzung kein Gate. Gezaehlt wird die Paketstufe ohne 'nichtBeimAbschluss' und ohne 'guete'-Block: Eintraege mit stufe 'push' oder 'merge' laufen erst beim Veroeffentlichen, Eintraege mit 'nichtBeimAbschluss' ebenso, und eine Guetemessung braucht die vollstaendige Testmenge. Override: --no-checks-ok",
     vorflugNichtAuswertbar: "Vorflug-Session nicht auswertbar: {grund}",
     reviewerVerfuegbar: "verfuegbar",
@@ -470,6 +495,7 @@ export const TEXTE = Object.freeze({
     artIdee: "Idee",
     artPlan: "Plan-Dokument",
     artMensch: "Menschenschritt",
+    artStapel: "Karte eines Stapels",
     dryGeschuetzt: "wuerde ins Backlog (geschuetzte Datei {pfade})",
     dryOhneLabel: "uebersprungen (kein Label '{label}')",
     dryPraefix: "wuerde ins Backlog ({art}, wird nicht implementiert)",
@@ -535,7 +561,10 @@ export const TEXTE = Object.freeze({
     maxOhneDeckel: "max without cap",
     maxSessions: "max {max} sessions",
     maxAufgaben: "max {max} tasks",
-    start: "Runner starting (mode {modus}, {max}, model {modell} ({herkunft}), label {label}{dryRun})",
+    start: "Runner starting (mode {modus}, {max}, model {modell} ({herkunft}), {auswahl}{dryRun})",
+    startLabel: "label {label}",
+    startKarten: "cards {karten}",
+    fassungGeaendert: "#{id} does not start: title or text have changed since the confirmation; it needs a new approval.",
     keinGate: "buildChecks in workflow.config.json has no check that runs when a work package is completed — so the unattended implementation has no gate. Counted is the package level without 'nichtBeimAbschluss' and without a 'guete' block: entries with stufe 'push' or 'merge' run only on publishing, entries with 'nichtBeimAbschluss' as well, and a quality measurement needs the complete test set. Override: --no-checks-ok",
     vorflugNichtAuswertbar: "Preflight session not evaluable: {grund}",
     reviewerVerfuegbar: "available",
@@ -569,6 +598,7 @@ export const TEXTE = Object.freeze({
     artIdee: "idea",
     artPlan: "plan document",
     artMensch: "human step",
+    artStapel: "intake card",
     dryGeschuetzt: "would go to Backlog (protected file {pfade})",
     dryOhneLabel: "skipped (no label '{label}')",
     dryPraefix: "would go to Backlog ({art}, not implemented)",
@@ -644,7 +674,7 @@ const { ZUSTAND, grundlagenAnbinden, NACHBAR_DIR, NACHBAR_BOARD, NACHBAR_CHECKS,
   parseArgs, nachtWerteAufloesen, log, fail, merkeHartenStopp, hefteStoppGrundAnLauf,
   resteText, vermerkeOhneArbeit, laufMelden, ersteZeile, schreibeErgebnisstand,
   BOARD_MAX_BUFFER, board, boardRoh, gitReste, gitClean,
-  ladeConfigMitOverrides, laufConfigQuelle, ladeLaufConfig, laufArt, pacerFeld, KIT_MODELLE } = await teilVollstaendig(import("./night/grundlagen.mjs"));
+  ladeConfigMitOverrides, laufConfigQuelle, ladeLaufConfig, laufArt, pacerFeld, aufgabenFelder, auswahlListe, auswahlFilter, ohneFuehrendeNullen, KIT_MODELLE } = await teilVollstaendig(import("./night/grundlagen.mjs"));
 // Der Node-Pfad der Kindprozesse, mit Ausweichen auf node aus dem PATH (Issue #2818).
 const { nodeBinaer } = await teilVollstaendig(import("./night/node-pfad.mjs"));
 export const { nightStandLaden, STAND_VORGABEN, journalLesen, laufendeKarten, standSetzen, abgeben, staendeNachtragen,
@@ -652,7 +682,7 @@ export const { nightStandLaden, STAND_VORGABEN, journalLesen, laufendeKarten, st
   VORFLUG_ENGPASS_WARTEZEIT_MS } = await teilVollstaendig(import("./night/laufstand.mjs"));
 const { anhaltenLaeuft, nightStandPruefen, pulsSchreiben, laufstandStarten, laufAbbrechen, abbruchHandlerSetzen,
   zweiterVersuch, vermerkAnDieKarte, laufAnhalten, waechterLaufen, waechterStarten,
-  waechterBeenden, RECHNER, kitFassungPruefen } = await teilVollstaendig(import("./night/laufstand.mjs"));
+  waechterBeenden, RECHNER, kitFassungPruefen, tafelVorpruefen } = await teilVollstaendig(import("./night/laufstand.mjs"));
 export const { umsetzungLockNehmen, UMSETZUNG_WARTEN_MS, aufUmsetzungWarten, RUNNER_SPERREN, nachziehenPruefen,
   worktreeAnlegen, worktreeEntfernen, befundeZurueck, worktreesAufraeumen, kitStandErmitteln, kitStandBereitstellen,
   kitStandEinsetzen, kitStandFreigeben, istStandKind, kitStandZeile, vorbereitungFesthalten,
@@ -725,9 +755,12 @@ const { nodeAbgleich, vorflugBefund: nodeVorflugBefund } = await teilVollstaendi
  * der Runner holt sie von dort und nicht aus dem Einstieg. Der Pfad ist nicht literal,
  * deshalb nennen die Gruppen des Runners den Bereich board-dokumente von Hand (E3).
  */
-const { fenceLauf } = await teilVollstaendig(import(pathToFileURL(join(NACHBAR_DIR, "board", "dokumente.mjs")).href), {
+const { fenceLauf, kartenAbdruck } = await teilVollstaendig(import(pathToFileURL(join(NACHBAR_DIR, "board", "dokumente.mjs")).href), {
   ersatz: {
     fenceLauf: () => {
+      throw new Error(t("dokumenteFehlt"));
+    },
+    kartenAbdruck: () => {
       throw new Error(t("dokumenteFehlt"));
     },
   },
@@ -762,6 +795,7 @@ const {
   istPlan: isPlan,
   istIdee: isIdee,
   istMensch: isMensch,
+  istStapel: isStapel,
   abhaengigkeitenMitHerkunft,
   geschuetzteTreffer,
   geschuetztKommentar,
@@ -773,6 +807,7 @@ const {
       istPlan: praefixFallback("[Plan]"),
       istIdee: praefixFallback("[Idea]"),
       istMensch: praefixFallback("[Human]"),
+      istStapel: praefixFallback("[Intake]"),
       abhaengigkeitenMitHerkunft: abhaengigkeitenFallback,
       geschuetzteTreffer: geschuetztFallback("boardFehltErkennung"),
       geschuetztKommentar: geschuetztFallback("boardFehltKommentar"),
@@ -846,6 +881,7 @@ export const nachbarn = {
   istPlan: isPlan,
   istIdee: isIdee,
   istMensch: isMensch,
+  istStapel: isStapel,
   abhaengigkeitenMitHerkunft,
   geschuetzteTreffer,
   geschuetztKommentar,
@@ -1052,7 +1088,8 @@ function laufAbbrechenMitMeldung(grund, optionen) {
 // geladen ist.
 const ART_MODUS = { implementierung: "modusImplementierung", kette: "modusKette", pruefung: "modusPruefung", reparatur: "modusReparatur", veroeffentlichung: "modusVeroeffentlichung" };
 const ART_LABEL = {
-  implementierung: (args) => args.label,
+  // Mit `--tasks` filtert kein Label (Issue #3640): Der Ergebnisstand traegt dann `label: null`.
+  implementierung: (args) => (Array.isArray(args.aufgabenListe) ? "none" : args.label),
   kette: () => ketteBudgetStand().budget?.label ?? KETTE_BUDGET_DEFAULTS.label,
   pruefung: () => pruefLaufBudgetStand().budget?.label ?? PRUEFLAUF_BUDGET_DEFAULTS.label,
   // Der Reparaturlauf (Issue #2153) setzt eine genannte Karte um, ohne Filter ueber Ready.
@@ -1174,8 +1211,9 @@ function ergebnisstandAnlegen(args, aktivesLabel, jetztVorher) {
       kostenbudget: { deckelUsd: args.implementationCostUsd ?? null, summeUsd: null, erreicht: false },
     } : {}),
     // Die Zahl der Aufgaben dieses Starts (Issue #2395, Plan #2393, A3) — hinten angehaengt, die
-    // Fassung bleibt 1, ohne --max-tasks fehlt das Feld. `begonnen` traegt die Kartennummern als Text.
-    ...(args.maxTasks == null ? {} : { aufgabenGrenze: { gewaehlt: args.maxTasks, begonnen: [], ende: null, uebrig: null } }),
+    // Fassung bleibt 1, ohne --max-tasks und ohne Kartenliste fehlt das Feld. `begonnen` traegt die
+    // Kartennummern als Text. Mit der Kartenliste des Taktgebers dazu `umsetzung` (Issue #3491).
+    ...aufgabenFelder(args),
     // Die Kennung des Durchgangs des Taktgebers (Issue #2438, Plan #2427, A5) — hinten angehaengt,
     // die Fassung bleibt 1, ohne KIT_PACER_RUN fehlt das Feld.
     ...pacerFeld(args),
@@ -1460,6 +1498,57 @@ function budgetsLaden(args) {
   if (laufArt(args) === "implementierung") umsetzungKostenbudgetLaden(args);
 }
 
+/**
+ * Ob eine Karte noch die Fassung traegt, die der Mensch bestaetigt hat (Issue #3675): `abdruecke` haelt je
+ * Nummer den Abdruck aus `--tasks <N>:<Abdruck>`, eine Karte ohne Abdruck gilt. Gelesen wird bei jeder
+ * Auswahl neu, denn zwischen Start und Beginn der Karte kann viel Zeit liegen. Eine geaenderte Karte nimmt
+ * der Lauf nicht mehr und nennt sie einmal; eine nicht lesbare nimmt er diesmal nicht. Nachgeschlagen wird
+ * ohne fuehrende Nullen wie in `auswahlFilter` (Issue #3679): Sonst gaelte `0046` als Karte ohne Abdruck.
+ */
+function bestaetigteFassung(abdruecke) {
+  const erwartet = new Map(Object.entries(abdruecke).map(([nummer, abdruck]) => [ohneFuehrendeNullen(nummer), abdruck]));
+  const geaendert = new Set();
+  return (id) => {
+    const abdruck = erwartet.get(ohneFuehrendeNullen(id));
+    if (abdruck === undefined) return true;
+    if (geaendert.has(id)) return false;
+    const res = boardRoh("issue", "get", id);
+    if (res?.status !== 0 || !res.json) return false;
+    if (kartenAbdruck(res.json.title, res.json.body) === abdruck) return true;
+    geaendert.add(id);
+    log(t("fassungGeaendert", { id }));
+    return false;
+  };
+}
+
+/**
+ * Der Auswahlkontext des Laufs: welche Ready-Karten er nehmen darf.
+ *
+ * Routing-Label (Issue #159): nur Ready-Issues mit diesem Label werden verarbeitet, alle anderen
+ * bleiben unangetastet liegen. --label none schaltet den Filter ab (null = striktes ready[0], das
+ * Verhalten vor #159). Mit der Kartenliste des Taktgebers (Issue #3491, Plan #3487, E3) ist die
+ * Zugehoerigkeit zur Liste der Filter statt des Labels: Der Filter bleibt ungleich `null`, damit
+ * `naechsteKarte` und `gleichzeitigeSchleife` weiter filtern, und die Warnung vor einem Label, das in
+ * Ready nirgends vorkommt, entfaellt — der Lauf filtert dann nach keinem Label.
+ */
+function auswahlKontext(args) {
+  const bestaetigt = bestaetigteFassung(args.aufgabenAbdruecke ?? {});
+  // Dasselbe gilt fuer die Karten eines Starts aus der App (`--tasks`, Issue #3640, Plan #3545, E4).
+  const karten = auswahlListe(args);
+  if (karten) {
+    const gewaehlt = auswahlFilter(args);
+    const quelle = Array.isArray(args.taktAufgaben) ? "KIT_PACER_TASKS=" : "--tasks ";
+    return { labelFilter: `${quelle}${karten.join(",")}`, hasLabel: (issue) => gewaehlt(issue.id) && bestaetigt(String(issue.id)), labelWarnungGezeigt: true };
+  }
+  const labelFilter = args.label === "none" ? null : args.label;
+  return {
+    labelFilter,
+    // Unter jedem Namen des Labels (Issue #1425); ein Name ausserhalb des Registers fuer sich.
+    hasLabel: (issue) => labelFilter === null || kennzeichenName(issue.labels, labelFilter) !== null,
+    labelWarnungGezeigt: false,
+  };
+}
+
 export function vorbereiten(args) {
   if (!existsSync(BOARD_PATH)) fail(t("boardFehlt", { pfad: BOARD_PATH }));
   // Im Kind des Kit-Stands kommen die gemeinsamen Einstellungen aus dem Stand (Issue #2988, Plan #2669,
@@ -1495,16 +1584,8 @@ export function vorbereiten(args) {
   mkdirSync(join(process.cwd(), ".claude"), { recursive: true });
   ZUSTAND.LOG_FILE = join(process.cwd(), ".claude", `night-run-${jetzt.toISOString().slice(0, 10)}.log`);
 
-  // Routing-Label (Issue #159): nur Ready-Issues mit diesem Label werden verarbeitet,
-  // alle anderen bleiben unangetastet liegen. --label none schaltet den Filter ab
-  // (null = striktes ready[0], das Verhalten vor #159).
-  const labelFilter = args.label === "none" ? null : args.label;
-  const ctx = {
-    labelFilter,
-    // Unter jedem Namen des Labels (Issue #1425); ein Name ausserhalb des Registers fuer sich.
-    hasLabel: (issue) => labelFilter === null || kennzeichenName(issue.labels, labelFilter) !== null,
-    labelWarnungGezeigt: false,
-  };
+  // Routing-Label oder Kartenliste des Taktgebers (Issue #159, #3491).
+  const ctx = auswahlKontext(args);
 
   const art = laufArt(args);
   const modus = t(ART_MODUS[art]);
@@ -1512,6 +1593,9 @@ export function vorbereiten(args) {
   const dryRunAngabe = args.dryRun ? ", DRY-RUN" : "";
 
   ergebnisstandAnlegen(args, aktivesLabel, jetzt);
+  // Vor dem ersten Zugriff auf die Tafel (Issue #3453, Plan #3442 E11): Ist sie auf diesem Rechner
+  // nicht bestaetigt, endet der Lauf hier mit dem Grund in Ergebnisstand, Journal und Log.
+  tafelVorpruefen();
   // Ab hier hat der Lauf eine Kennung: Die ersetzten Budget-Zahlen gehen in seine Ablage (E21).
   budgetErsatzMelden();
   // Meldet den Lauf sofort mit leerer Paketliste (Issue #743): Ein Stopp im Vorflug oder
@@ -1530,8 +1614,11 @@ export function vorbereiten(args) {
   // Mit --max-tasks zaehlt die Zahl Aufgaben, nicht Sessions (Plan #2393, E4).
   const maxSchluessel = args.maxTasks == null ? "maxSessions" : "maxAufgaben";
   const maxAngabe = args.max === null ? t("maxOhneDeckel") : t(maxSchluessel, { max: args.max });
-  log(t("start", { modus, max: maxAngabe, modell: args.model, herkunft: args.modellHerkunft, label: aktivesLabel,
-    dryRun: dryRunAngabe }));
+  // Mit `--tasks` nennt die Startzeile die Karten statt des Labels (Issue #3640).
+  const auswahl = Array.isArray(args.aufgabenListe)
+    ? t("startKarten", { karten: args.aufgabenListe.join(", ") })
+    : t("startLabel", { label: aktivesLabel });
+  log(t("start", { modus, max: maxAngabe, modell: args.model, herkunft: args.modellHerkunft, auswahl, dryRun: dryRunAngabe }));
   // Ein Modell, das die Modellliste des Kits nicht kennt, haelt den Lauf nicht an; es steht in
   // einer Zeile beim Start (Issue #2603, Plan #2593 E8).
   if (args.modellHinweis) log(args.modellHinweis);
@@ -1787,8 +1874,8 @@ function dryRunStufenVermerk({ modell, herkunft, stufe, stufeVerwendet, grund, e
   return t("dryStufenVermerk", { stufe: stufeText, modell, verwendet: stufeVerwendet, effort: effortText });
 }
 
-// Die vier Titel-Praefixe, deren Karte keine Session umsetzt, mit dem Wort, das der Dry-Run
-// dafuer nennt. Als Tabelle und nicht als vier `if`-Zeilen: Der Dry-Run muss dieselbe Auskunft
+// Die fuenf Titel-Praefixe, deren Karte keine Session umsetzt, mit dem Wort, das der Dry-Run
+// dafuer nennt. Als Tabelle und nicht als fuenf `if`-Zeilen: Der Dry-Run muss dieselbe Auskunft
 // geben wie `pruefeIssueGates` im echten Lauf, und eine Liste an einer Stelle laeuft mit der
 // Reihenfolge dort nicht auseinander (Issue #984).
 const DRY_RUN_PRAEFIXE = [
@@ -1796,6 +1883,7 @@ const DRY_RUN_PRAEFIXE = [
   [isIdee, "artIdee"],
   [isPlan, "artPlan"],
   [isMensch, "artMensch"],
+  [isStapel, "artStapel"],
 ];
 
 /** Der Befund des Body-Gates aus `geschuetztGate` im Konjunktiv, `null` ohne Halt (Issue #1047). */
@@ -2054,7 +2142,7 @@ async function laufeTaktgeber(args) {
 }
 
 /**
- * `--dialog --card <N> --part <1|2|gespraech>` (Issue #2529, #2530, Plan #2521 E4, E5): die Dialog-Sitzung, die ein
+ * `--dialog --card <N> --part <1|2|weg|gespraech>` (Issue #2529, #2530, #3601, Plan #2521 E4, E5): die Dialog-Sitzung, die ein
  * Dialog-Durchgang losgeloest startet, mit `KIT_DIALOG=board`. Sie braucht weder Kit-Stand noch
  * Arbeitskopie: Triage und Grooming schreiben nur das Board. Ohne den Pro-Teil `hosting` endet sie
  * mit dem Tor wie `edition gate hosting`: Pro-Meldung und Exit 3.
@@ -2075,16 +2163,47 @@ async function laufeDialog(args) {
 }
 
 /**
+ * `--direct <N>` (Issue #3603, Plan #3581 E10): „Gleich erledigen“ an einer Idee aus dem Pro-Teil
+ * `pacer`, im Kind des festen Kit-Stands wie jeder Lauf, der eine Sitzung startet. Ohne den Teil
+ * endet er mit dem Tor wie `edition gate pacer`: Pro-Meldung und Exit 3. Exit 0, wenn die Aenderung
+ * uebernommen ist oder fertig an offenen Dateien wartet, sonst 1.
+ */
+async function laufeDirekt(args) {
+  const pro = await import("./board/pro.mjs");
+  // Der Lauf liegt im Teil pacer neben dem Lader; fehlt er, gilt dasselbe Tor. Ein Fehler darin geht weiter.
+  const nurFehlend = (err) => {
+    if (err?.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw err;
+  };
+  const teil = pro.proVerfuegbar("pacer") ? await import("./night/sofort.mjs").catch(nurFehlend) : null;
+  if (!teil) {
+    process.stdout.write(`${pro.proMeldungText("pacer")}\n`);
+    return 3;
+  }
+  const kind = await kitStandSchritt(args, process.argv.slice(2));
+  if (kind !== null) return kind;
+  kitStaendeAufraeumen(args);
+  const unpassend = einstellungenPruefen();
+  if (unpassend) fail(unpassend.text, "zustand");
+  mkdirSync(join(process.cwd(), ".claude"), { recursive: true });
+  ZUSTAND.LOG_FILE = join(process.cwd(), ".claude", `night-run-${new Date().toISOString().slice(0, 10)}.log`);
+  const { ausgang } = await teil.direktLauf({ repoRoot: process.cwd(), karte: args.direkt, args });
+  return ["uebernommen", "wartet"].includes(ausgang) ? 0 : 1;
+}
+
+/**
  * Die Programme, die ohne Kit-Stand und Vorflug enden: `--detach` startet denselben Aufruf
  * losgeloest (Issue #2139), ein Durchgang des Taktgebers (Issue #2440) waehlt eine Karte und
  * startet fuer sie losgeloest Prueflauf oder Kette, die beides selbst tun; die Dialog-Sitzung
- * (Issue #2529) schreibt nur das Board, der Veroeffentlichungslauf (Issue #2702) nur seinen Auftragszweig
+ * (Issue #2529) schreibt nur das Board, „Gleich erledigen“ (Issue #3603) nimmt seinen Kit-Stand selbst,
+ * der Veroeffentlichungslauf (Issue #2702) nur seinen Auftragszweig
  * und seinen Zustand. Der Exit-Code oder `null`.
  */
 async function sofortProgramm(args) {
   if (args.losloesen) return losloesen(args);
   if (args.taktgeber) return laufeTaktgeber(args);
   if (args.dialog) return laufeDialog(args);
+  if (args.direkt !== null) return laufeDirekt(args);
   // Der Veroeffentlichungslauf (Issue #2702): Anlegen und Abbrechen sollen sofort wirken; das Paket der
   // Schleife entscheidet, ob das Uebernehmen einen festen Kit-Stand braucht.
   if (args.veroeffentlichung) return laufeVeroeffentlichung(args);

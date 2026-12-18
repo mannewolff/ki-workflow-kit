@@ -143,7 +143,7 @@ function ohneErsteAnfuehrung(wert) {
 }
 
 /** Die Begriffe der Sprache, die als ganzes Wort im Text stehen; eine unbekannte Sprache gilt als `de`. */
-function begriffeIn(wert, sprache) {
+export function begriffeIn(wert, sprache) {
   const rein = ohneErsteAnfuehrung(wert);
   return (BEGRIFFE[sprache] ?? BEGRIFFE.de)
     .filter((b) => new RegExp(String.raw`(?<![\p{L}\p{N}])${maskiert(b)}(?![\p{L}\p{N}])`, "iu").test(rein));

@@ -204,3 +204,27 @@ export async function issueVorgeschichte(tracker, config, args, hilfe) {
     bodies: args.bodies !== undefined,
   }));
 }
+
+/** Die Karten, deren Titel den Begriff traegt, ueber alle Zustaende: ein Tracker ohne eigene Suche fuehrt sein Archiv in der Liste. */
+async function kartenMitTitel(tracker, begriff) {
+  const alle = typeof tracker.listAlleMitBody === "function" ? await tracker.listAlleMitBody() : await tracker.listIssues();
+  return alle.filter((k) => String(k.title ?? "").includes(begriff)).map((k) => ({ nummer: Number(k.id), titel: k.title, archiviert: false }));
+}
+
+/**
+ * `issue search --terms <begriff>` (Issue #3659, Plan #3649 E7): die Karten zum Begriff, jede Art, auch
+ * erledigte und archivierte, unabhaengig vom Schalter `history`. Exit 0 auch ohne Archiv, wie `issue history`.
+ */
+export async function issueSuche(tracker, args) {
+  const begriffe = werteVon(args, "terms");
+  if (begriffe.length !== 1 || begriffe[0].trim() === "") throw new BoardError(t("sucheBegriff"));
+  try {
+    const treffer = await amBoard(async () => (typeof tracker.sucheFachplaene === "function"
+      ? (await tracker.sucheFachplaene(begriffe[0], { limit: Number.POSITIVE_INFINITY })).treffer
+      : kartenMitTitel(tracker, begriffe[0])));
+    out({ ok: true, treffer });
+  } catch (e) {
+    if (!(e instanceof ArchivFehler)) throw e;
+    out({ ok: false, grund: "archiv-nicht-erreichbar", meldung: e.message });
+  }
+}

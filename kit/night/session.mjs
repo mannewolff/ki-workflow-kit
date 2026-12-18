@@ -1958,6 +1958,8 @@ export function sessionStart({ testCmd, kommando, prompt, modell, args, opts }) 
   }
 
   const permArgs = permissionArgs();
+  // Die Kostengrenze einer einzelnen Sitzung (Issue #3603): Die CLI endet an ihr, gemessen wird danach am Strom.
+  const kostenArgs = opts.kostenUsd > 0 ? ["--max-budget-usd", String(opts.kostenUsd)] : [];
   const streamArgs = (args.verbose || opts.stream) ? ["--output-format", "stream-json", "--verbose"] : [];
   // Die Werkzeugsperre (Issue #668). `Monitor` ist das Werkzeug, mit dem eine Session
   // auf einen eigenen Hintergrundlauf wartet — und genau damit beendet sie ihren Zug,
@@ -1976,7 +1978,7 @@ export function sessionStart({ testCmd, kommando, prompt, modell, args, opts }) 
   const effortArgs = alsText(opts.effort) ? ["--effort", opts.effort] : [];
   return {
     cmd: "claude",
-    cmdArgs: ["-p", prompt, "--model", modell, ...permArgs, ...streamArgs, ...werkzeugArgs, ...effortArgs],
+    cmdArgs: ["-p", prompt, "--model", modell, ...permArgs, ...streamArgs, ...werkzeugArgs, ...effortArgs, ...kostenArgs],
   };
 }
 
@@ -2046,7 +2048,7 @@ function sammelEintrag(abh, eintrag) {
  * die Eintraege nach dem Ende: die gemessene Dauer einer gemeldeten Zeitgrenze (derselbe
  * Schluessel, der juengste Wert gilt) und der Eintrag „Haengen“.
  */
-function sitzungsWache(issueId, timeoutMs, { testlimitGilt, abh }) {
+function sitzungsWache(issueId, timeoutMs, { endetAnGrenze, abh }) {
   const testStille = Number(process.env.NIGHT_STILLE_MS);
   const stilleMs = testStille > 0 ? testStille : sitzungsStilleMs(ZUSTAND.config);
   const gegenstand = t("meldungGegenstand", { id: issueId });
@@ -2055,7 +2057,7 @@ function sitzungsWache(issueId, timeoutMs, { testlimitGilt, abh }) {
     grenze: minutenText(timeoutMs), wert: minutenText(dauerMs),
   });
   let zeitGemeldet = false;
-  const zeitgrenzeMelden = testlimitGilt ? undefined : () => {
+  const zeitgrenzeMelden = endetAnGrenze ? undefined : () => {
     zeitGemeldet = true;
     zeitEintrag(timeoutMs);
   };
@@ -2111,8 +2113,9 @@ export async function runSession(issueId, args, opts = {}, abh = {}) {
   // Die Session-Dauer fuer die Zeiten-Erfassung (Issue #749): gemessen um genau den
   // Prozesslauf, wie Nachdenken (apiDauerMs) und Werkzeugarbeit (werkzeugzeit) es auch sind.
   const gestartet = jetzt();
-  // Zeitgrenze und Stille (Issue #2886, Plan #2858, E5, E6), siehe `sitzungsWache`.
-  const wache = sitzungsWache(issueId, timeoutMs, { testlimitGilt, abh });
+  // Zeitgrenze und Stille (Issue #2886, Plan #2858, E5, E6), siehe `sitzungsWache`. Mit `opts.zeitHart`
+  // beendet die Grenze die Sitzung, statt nur gemeldet zu werden (Issue #3603, Plan #3581 E10).
+  const wache = sitzungsWache(issueId, timeoutMs, { endetAnGrenze: testlimitGilt || opts.zeitHart === true, abh });
   const res = await runProcess(cmd, cmdArgs, {
     stilleMs: wache.stilleMs, zeitgrenzeMelden: wache.zeitgrenzeMelden,
     // Verarbeitet wird der Strom, sobald er angefordert ist — dieselbe Bedingung wie in
@@ -2800,6 +2803,18 @@ export function laufModell(args, config) {
   }
   const hinweis = KIT_MODELLE.includes(wert) ? null : t("laufModellUnbekannt", { wert });
   return { modell: wert, herkunft: "night.modell", fehler: null, hinweis };
+}
+
+/**
+ * Das Modell einer Sitzung der Vorarbeit (Issue #3596, Plan #3581 E7): `--model`, dann
+ * `pacer.preparationModel`, ohne Angabe das der uebrigen Laeufe. `config` ist die gemischte,
+ * normalisierte Config. Ein Wert, der kein Modellname ist, ginge als Flag an die Claude-CLI und gilt
+ * darum als keine Angabe. Rueckgabe der Name.
+ */
+export function vorarbeitModell(args, config) {
+  const wert = config?.taktgeber?.vorarbeitModell;
+  if (!args.modelGesetzt && typeof wert === "string" && wert !== "" && !keinModellname(wert)) return wert;
+  return laufModell(args, config).modell ?? args.model;
 }
 
 // --- Kit-Labels unter beiden Namen (Issue #1425, Plan #1420 E3, E7) ---

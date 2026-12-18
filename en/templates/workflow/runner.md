@@ -5,11 +5,11 @@
 Whatever is not marked as Pro belongs to Community.
 
 ## Unattended operation (optional)
-<!-- de: c8f9926cc3c0 -->
+<!-- de: 113b4de74dde -->
 
 <!-- rule: R-runner-mode -->
 
-The runner (`node .claude/kit/night.mjs`) works through the Ready column unattended: per issue with the routing label `kit:nightrun` a fresh headless session with `/implement-next #N`. Success is measured on the board (issue in In review); failures wander into the backlog with a comment. **Pro.** The runner implements every package in its own working copy, even with one slot; open, uncommitted work in the main copy stops no run and is never changed. If a finished package touches an open file, it waits until the change is committed or discarded. Only in Community does the run stop hard with an unclean working tree. Unattended there are commits and never pushes to the main or production branch; in Pro the check per card brings every finished card to the check branch of the host, with automatic backing up switched on (`backup.automatic`, rule `R-stop-backup`) every package then goes to `backup/<host>` — review, test and `push main` are done by the human once the run has ended.
+The runner (`node .claude/kit/night.mjs`) works through the Ready column unattended: per issue with the routing label `kit:nightrun` a fresh headless session with `/implement-next #N`, with `--tasks` also without the label (rule `R-app-plan-approval`). Success is measured on the board (issue in In review); failures wander into the backlog with a comment. **Pro.** The runner implements every package in its own working copy, even with one slot; open, uncommitted work in the main copy stops no run and is never changed. If a finished package touches an open file, it waits until the change is committed or discarded. Only in Community does the run stop hard with an unclean working tree. Unattended there are commits and never pushes to the main or production branch; in Pro the check per card brings every finished card to the check branch of the host, with automatic backing up switched on (`backup.automatic`, rule `R-stop-backup`) every package then goes to `backup/<host>` — review, test and `push main` are done by the human once the run has ended.
 
 <!-- rule: R-chain -->
 

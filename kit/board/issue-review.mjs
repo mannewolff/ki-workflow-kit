@@ -21,7 +21,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -780,7 +780,20 @@ const ohneLizenzkennung = (text) => (text === null ? null : text.replace(LIZENZK
 
 // Der Abschnitt des Materials in einer Rolle der Code-Pruefung; bei mehreren Rollen steht er
 // nur einmal am Ende des Auftrags, statt den Diff je Rolle zu wiederholen (Plan #1988 E1).
-const MATERIAL_ABSCHNITT = /^--- REVIEW-MATERIAL ---\n\{\{REVIEW_MATERIAL\}\}\n?/m;
+const MATERIAL_ABSCHNITT = /^--- REVIEW-MATERIAL ---\n\{\{REVIEW_MATERIAL\}\}\n?|^--- REVIEW-MATERIAL \{\{GRENZE\}\} ---\n\{\{REVIEW_MATERIAL\}\}\n--- (?:ENDE|END) REVIEW-MATERIAL \{\{GRENZE\}\} ---\n?/m;
+
+// Die Grenze der Marken um das Material, je Auftrag neu gezogen: Material, das die Marke nachahmt,
+// kennt sie nicht (Issue #3657, Plan #3649 E11). Nur die Rolle `sicherheit` traegt den Platzhalter.
+const neueGrenze = () => randomBytes(16).toString("hex");
+
+/**
+ * Das Material am Ende eines Auftrags mit mehreren Rollen: mit Grenzmarke und Schlussmarke im
+ * Wortlaut der Rolle, sobald eine den Platzhalter `{{GRENZE}}` traegt, sonst hinter der festen Marke.
+ */
+function materialAbschnitt(rahmen, werte) {
+  const gerahmt = rahmen.map((text) => MATERIAL_ABSCHNITT.exec(normalisiereZeilenenden(text))?.[0]).find((a) => a?.includes("{{GRENZE}}"));
+  return gerahmt ? montiere(gerahmt, werte).text : `--- REVIEW-MATERIAL ---\n${werte.REVIEW_MATERIAL}`;
+}
 
 const mitZeilenende = (text) => (text.endsWith("\n") ? text : `${text}\n`);
 
@@ -910,6 +923,7 @@ function pruefauftragArgumente(args) {
     rolle: wert("role"), datei: wert("file"), id: wert("id"), material: wert("material-file"), quellRef: wert("source-ref"),
     kartenAb: wert("cards-from"), nurKarten: kartenListe(args["cards-only"], "cards-only"),
     offeneKarten: kartenListe(args["open-cards"], "open-cards"),
+    grenzePruefen: args["grenze-pruefen"] !== undefined,
     // Das Urteil der Pruefung fuer den gelesenen Stand (Issue #3186); ohne `--check-verdict` keines.
     pruefung: args["check-verdict"] === undefined ? null : { urteil: wert("check-verdict"), commit: wert("check-commit"), adresse: wert("check-run") ?? null },
   };
@@ -967,7 +981,8 @@ function montiere(rahmen, werte) {
  * Mit mehreren `--role` (Plan #1866 E8) wird je Rolle der Rahmen montiert; die Teile stehen
  * in einer Datei, jeder hinter `--- ROLLE <name> ---`, und die Antwort nennt `rollen`. Scheitert
  * eine Rolle, entsteht keine Datei. Mit einer `--role` bleiben Datei und Antwort wie zuvor.
- * Mit `--material-file` steht das Material dann nur einmal am Ende des Auftrags (Plan #1988 E1).
+ * Mit `--material-file` steht das Material dann nur einmal am Ende des Auftrags (Plan #1988 E1),
+ * mit der Rolle `sicherheit` zwischen Marken mit einer je Auftrag zufaelligen Grenze (Issue #3657).
  *
  * `--source-ref <commit>` (nur mit `--material-file`, Issue #2181) nimmt die Blob-Quellen aus dem
  * Baum dieses Commits statt aus dem Arbeitsbaum: Das Material ueber einen frueheren Commit zeigt
@@ -988,9 +1003,14 @@ function montiere(rahmen, werte) {
  * Mit `--open-cards <plan>[,<plan>…]` (Issue #2992, Plan #2669 A11, A13) fuellen sie dazu den Block
  * `{{#OFFENE_KARTEN}}` mit den offenen Karten dieser Plaene; ohne die Option entfaellt er, und kein
  * Fund wird vermerkt. Ein Board, das sie nicht liefert, ist `offene-karten-nicht-lesbar`.
+ *
+ * `--grenze-pruefen` (Issue #3656, Plan #3649 E8) misst den fertigen Auftrag gegen
+ * `SICHERHEIT_MAX_ZEICHEN`; darueber nennt die Antwort `ursache: "zuVielMaterial"` mit `grund`,
+ * `zeichen` und `grenze`, und es entsteht keine Datei. Ohne die Option gibt es keine
+ * Groessenpruefung: Die Pruefung je Karte misst selbst und teilt in Stuecke.
  */
 export async function issueReviewPruefauftrag(args, { config = loadConfig(), board = null, lies = liesDatei, blobQuellen: vorgabe, wurzel = configWurzel() } = {}) {
-  const { rolle, rollen, datei, id, material, quellRef, kartenAb, nurKarten, offeneKarten, pruefung } = pruefauftragArgumente(args);
+  const { rollen, datei, id, material, quellRef, kartenAb, nurKarten, offeneKarten, pruefung, grenzePruefen } = pruefauftragArgumente(args);
   const quellen = quellenFuer(quellRef, vorgabe, wurzel);
   if (quellen === null) return { ok: false, fehler: "commit-unbekannt", commit: quellRef };
   const rahmen = {};
@@ -1004,23 +1024,32 @@ export async function issueReviewPruefauftrag(args, { config = loadConfig(), boa
     config, board, id, material, lies, blobQuellen: quellen, bereich: { wurzel, von: kartenAb, bis: quellRef, nur: nurKarten, pruefung }, rollen, offeneKarten,
   });
   if (fehler) return fehler;
+  werte.GRENZE = neueGrenze();
 
   const materialAmEnde = rollen.length > 1 && material;
   const teile = [];
   for (const name of rollen) {
-    const eigen = materialAmEnde ? rahmen[name].replace(MATERIAL_ABSCHNITT, "") : rahmen[name];
+    const eigen = materialAmEnde ? normalisiereZeilenenden(rahmen[name]).replace(MATERIAL_ABSCHNITT, "") : rahmen[name];
     const teil = auftragDerRolle(name, eigen, werte, lies, quellRef);
     if (teil.offen) return { ok: false, fehler: "platzhalter-offen", rolle: name, platzhalter: teil.offen };
     teile.push(rollen.length === 1 ? teil.auftrag : `--- ROLLE ${name} ---\n${mitZeilenende(teil.auftrag)}`);
   }
-  if (materialAmEnde) teile.push(`--- REVIEW-MATERIAL ---\n${werte.REVIEW_MATERIAL}`);
+  if (materialAmEnde) teile.push(materialAbschnitt(rollen.map((name) => rahmen[name]), werte));
   const auftrag = teile.join("");
+  const zuGross = grenzePruefen ? await ueberDerGrenze(auftrag.length) : null;
+  return zuGross ?? auftragAblegen(datei, auftrag, rollen, { ...blobFelder({ blobsGekuerzt, blobsErhalten }), ...karten });
+}
 
+/** Schreibt den fertigen Auftrag nach `datei`; die Antwort nennt eine Rolle als `rolle`, mehrere als `rollen`. */
+function auftragAblegen(datei, auftrag, rollen, felder) {
   writeFileSync(datei, auftrag);
-  const gekuerzt = blobFelder({ blobsGekuerzt, blobsErhalten });
-  return rollen.length === 1
-    ? { ok: true, rolle, datei, zeichen: auftrag.length, ...gekuerzt, ...karten }
-    : { ok: true, rollen, datei, zeichen: auftrag.length, ...gekuerzt, ...karten };
+  return { ok: true, ...(rollen.length === 1 ? { rolle: rollen[0] } : { rollen }), datei, zeichen: auftrag.length, ...felder };
+}
+
+/** Die Antwort zu einem Auftrag ueber der Grenze der Sicherheitspruefung, sonst `null` (Issue #3656). */
+async function ueberDerGrenze(zeichen) {
+  const { SICHERHEIT_MAX_ZEICHEN: grenze, ZU_VIEL_MATERIAL } = await import("./sicherheit.mjs");
+  return zeichen > grenze ? { ok: false, ursache: ZU_VIEL_MATERIAL, grund: t("zuVielMaterial"), zeichen, grenze } : null;
 }
 
 /**
@@ -1710,8 +1739,8 @@ export async function dispatchIssueReview(command, args, hilfe) {
     case "matrix": return out(issueReviewMatrix());
     // Die Auswertung der Sicherheitspruefung vor dem Push (Issue #1992, Plan #1988 E6, E7).
     case "security-result": {
-      const { securityResult } = await import("./sicherheit.mjs");
-      return antwortMitExit(() => ({ ok: true, ...securityResult(args, { config: loadConfig() }) }));
+      const { securityResult, sicherheitNachweisSchreiben } = await import("./sicherheit.mjs");
+      return antwortMitExit(() => ({ ok: true, ...sicherheitNachweisSchreiben(args, securityResult(args, { config: loadConfig() })) }));
     }
     // Die Auswertung des nachgeholten Reviews nach einem Hotfix (Issue #2055, Plan #2038 E3).
     case "review-result": {

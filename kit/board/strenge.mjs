@@ -174,7 +174,19 @@ function kommando(eintrag) {
   return istObjekt(eintrag) ? eintrag.cmd : undefined;
 }
 const pruefungen = (config) => (Array.isArray(config.buildChecks) ? config.buildChecks : []).filter((e) => typeof kommando(e) === "string");
-const marke = (block) => (istObjekt(block) && typeof block.marke === "number" ? block.marke : null);
+/** Das `kind` einer Pruefung unter seinem deutschen Namen `art`; ein bloßes Kommando hat keines. */
+const artVon = (eintrag) => (istObjekt(eintrag) ? eintrag.art : undefined);
+// SYNC: WERTE["buildChecks[].art"] in kit/board/config-namen.mjs — die Schreibweise der Art in der Datei.
+const ART_DATEI = Object.freeze({ hinweis: "hint", mutation: "mutation" });
+/** Die Art in der Schreibweise der Datei; keine Art ist `null`, eine unbekannte bleibt, wie sie ist. */
+const artDatei = (art) => (art === undefined ? null : (ART_DATEI[art] ?? art));
+/**
+ * Haelt eine Pruefung dieser Art das Veroeffentlichen an? Nur `hinweis` nicht: Die Laufzeit wertet
+ * einen Eintrag mit `art: "hinweis"` immer als bestanden (`bewerten` in kit/checks.mjs), gleich
+ * welche Art er vorher trug. Jede andere Art, auch `mutation` und keine, haelt an (Issue #3467).
+ */
+const haeltAn = (art) => art !== "hinweis";
+const marke = (block) =>(istObjekt(block) && typeof block.marke === "number" ? block.marke : null);
 
 /** Hat der Stand noch etwas, das vor der Auslieferung nachzuholen waere? */
 const nachzuholen = (v) => v.pushUmfang === "bereiche" || v.sicherheit === "vor-auslieferung" || v.mutation === "aus";
@@ -214,6 +226,13 @@ function pruefungsAbschwaechungen(altC, neuC) {
       liste.push({ feld: "buildChecks", alt: cmd, neu: null });
       continue;
     }
+    // Von „haelt an“ auf „gibt nur einen Hinweis“ (Issue #3384, Plan #3376 E8), aus jeder
+    // anhaltenden Art, auch aus `mutation` (Issue #3467): Die Oberflaeche verhindert diesen Wechsel,
+    // eine direkte Aenderung der Datei nicht. Der Rueckweg schwaecht nichts ab. Genannt in der
+    // Schreibweise der Datei.
+    if (haeltAn(artVon(eintrag)) && !haeltAn(artVon(nachher))) {
+      liste.push({ feld: "buildChecks[].kind", cmd, alt: artDatei(artVon(eintrag)), neu: artDatei(artVon(nachher)) });
+    }
     const vorher = marke(eintrag.guete);
     if (vorher === null) continue;
     const jetzt = marke(nachher.guete);
@@ -235,14 +254,68 @@ function mutationsAbschwaechungen(altC, neuC) {
   return liste;
 }
 
+const taktgeberVon = (c) => (istObjekt(c?.taktgeber) ? c.taktgeber : {});
+
 /**
- * Vergleicht zwei Stande der Config (A11): `richtung` (`steigt`, `sinkt` oder `gleich`, nach der
+ * Ob die Vorarbeit des Taktgebers im Projekt gilt (Issue #3591, Regel `R-pacer-preparation`), ueber
+ * der normalisierten Config: nur mit dem Tracker `toolbox`, und dann beim Anbieter
+ * (`hosting.mode: "provider"`) immer, sonst mit der Zustimmung `pacer.preparation`. Allein `true`
+ * ist eine Zustimmung. Ob der Pro-Teil geladen ist, fragt der Aufrufer.
+ */
+export function vorarbeitGilt(config) {
+  if (config?.issueTracker !== "toolbox") return false;
+  return config.fernbetrieb?.art === "provider" || taktgeberVon(config).vorarbeit === true;
+}
+
+/** Die Zustimmungen des Taktgebers, die nur ein Mensch erteilt. */
+const ZUSTIMMUNGEN = Object.freeze(["stufe3", "vorarbeit"]);
+
+/**
+ * Die Zustimmungen zum selbsttaetigen Umsetzen freigegebener Aufgaben (`pacer.stage3`, intern
+ * `taktgeber.stufe3`, Issue #3506) und zur Vorarbeit (`pacer.preparation`, intern
+ * `taktgeber.vorarbeit`, Issue #3591) gibt nur ein Mensch: Der Taktgeber nimmt allein `true` als
+ * Zustimmung. Ihr Einschalten zaehlt darum wie eine Abschwaechung — der Hook write-check und das
+ * Commit-Gate halten es an, die Einstellungen verlangen eine Bestaetigung. Das Ausschalten ist keine.
+ * Ebenso zaehlt jedes Vorverlegen des Zeitpunkts der Zustimmung (`vorverlegung`).
+ */
+function zustimmungsAbschwaechungen(altC, neuC) {
+  const alt = taktgeberVon(altC);
+  const neu = taktgeberVon(neuC);
+  return [
+    ...ZUSTIMMUNGEN.filter((z) => alt[z] !== true && neu[z] === true).map((z) => ({ feld: `taktgeber.${z}`, alt: false, neu: true })),
+    ...vorverlegung(alt, neu),
+  ];
+}
+
+/**
+ * Das Vorverlegen von `pacer.preparationSince` (Issue #3591, Plan #3581 E1, E17): Es machte aeltere
+ * Ideen zu neuen, die der Taktgeber von selbst klaert. Fehlt der bisherige Wert, gilt der erste
+ * Durchgang mit Zustimmung; ein nachgetragener Zeitpunkt liegt davor und zaehlt ebenso. Ausgenommen
+ * ist der Zeitpunkt, den das Einschalten selbst mitbringt: Dort steht schon die Zustimmung als
+ * Abschwaechung.
+ */
+function vorverlegung(alt, neu) {
+  const zeit = (t) => (typeof t.vorarbeitSeit === "string" ? Date.parse(t.vorarbeitSeit) : Number.NaN);
+  const vorher = zeit(alt);
+  const jetzt = zeit(neu);
+  if (Number.isNaN(jetzt) || jetzt >= vorher) return [];
+  const eingeschaltet = alt.vorarbeit !== true && neu.vorarbeit === true;
+  if (Number.isNaN(vorher) && eingeschaltet) return [];
+  return [{ feld: "taktgeber.vorarbeitSeit", alt: alt.vorarbeitSeit ?? null, neu: neu.vorarbeitSeit }];
+}
+
+/**
+ * Vergleicht zwei Stande der Config (A11):`richtung` (`steigt`, `sinkt` oder `gleich`, nach der
  * Strenge allein) und `abschwaechungen` — je Abschwaechung `{ feld, alt, neu }`, bei einem
  * Schalter dazu `quelle`. Abgeschwaecht sind eine gesunkene Strenge, ein milderer wirksamer
  * Schalter (gleich ob ueber die Strenge oder `strengeUebersteuerung`), eine Pruefstufe mit
  * weniger wirksamen Pruefern (`reviewStufen.<stufe>`, Plan #2593 E5), eine
  * gesenkte oder entfernte Marke (`buildChecks[].guete`, `mutationGuete`), ein entfernter
- * `mutationCommand` und jede entfernte Pruefung aus `buildChecks`.
+ * `mutationCommand`, jede entfernte Pruefung aus `buildChecks` und jede Pruefung, die von „haelt
+ * an“ — ohne `kind` oder mit `mutation` — auf „gibt nur einen Hinweis“ wechselt
+ * (`buildChecks[].kind`, Issue #3384, #3467), dazu das Einschalten der Zustimmung zum
+ * selbsttaetigen Umsetzen (`taktgeber.stufe3`, Issue #3506) oder zur Vorarbeit
+ * (`taktgeber.vorarbeit`) und das Vorverlegen ihres Zeitpunkts (`taktgeber.vorarbeitSeit`, Issue #3591).
  */
 export function strengeVergleich(alt, neu) {
   const altC = istObjekt(alt) ? alt : {};
@@ -259,6 +332,7 @@ export function strengeVergleich(alt, neu) {
     ...besetzungsAbschwaechungen(altC, neuC, vorher, nachher),
     ...pruefungsAbschwaechungen(altC, neuC),
     ...mutationsAbschwaechungen(altC, neuC),
+    ...zustimmungsAbschwaechungen(altC, neuC),
   ];
   return { richtung, abschwaechungen };
 }

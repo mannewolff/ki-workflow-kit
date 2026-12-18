@@ -458,6 +458,38 @@ function kartenpruefungAnstossen(hook) {
   }
 }
 
+// --- Die Meldung zur Aufgabentafel nach dem Commit (Issue #3451, Plan #3442 E6, E12) ----------
+//
+// Fachplan #2763, Kriterium 5: Das Festschreiben gelingt und zeigt die Meldung. Vor dem Commit darf
+// nichts aufhalten, was nicht zum Gate gehoert; darum erst hier. Der Vergleich liegt allein im Kit
+// (`tracker status`), das Gate ruft ihn als Kindprozess und traegt keinen eigenen Text.
+
+/** Die Frist fuer `tracker status`: lokal und ohne Netz, darf den Commit nicht spuerbar verzoegern. */
+const TAFEL_FRIST_MS = 3_000;
+
+/**
+ * Gibt `zeile` aus `node .claude/kit/board.mjs tracker status` unveraendert aus, wenn sie nicht leer
+ * ist. Nur die installierte Kopie, wie bei der Kartenpruefung. Fehlt sie, kennt sie die Achse
+ * `tracker` nicht (aeltere Kopie neben neuem `.githooks/`), endet sie ungleich 0, ueberschreitet sie
+ * die Frist oder antwortet sie unlesbar, bleibt der Hook still. Nicht ohne Aufsicht.
+ */
+function tafelMeldungZeigen() {
+  if (typeof process.env.KIT_AGENT_MODEL === "string" && process.env.KIT_AGENT_MODEL.trim() !== "") return;
+  const board = join(process.cwd(), ".claude", "kit", "board.mjs");
+  if (!existsSync(board)) return;
+  const res = spawnSync(process.execPath, [board, "tracker", "status"], {
+    cwd: process.cwd(), env: ohneRepoBindung(process.env), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8", timeout: TAFEL_FRIST_MS,
+  });
+  if (res.error || res.status !== 0) return;
+  let zeile;
+  try {
+    zeile = JSON.parse(res.stdout)?.zeile;
+  } catch {
+    return; // unlesbare Ausgabe: still
+  }
+  if (typeof zeile === "string" && zeile !== "") process.stderr.write(`${zeile}\n`);
+}
+
 /**
  * Laedt ein anderes Programm diese Datei als Modul (der Test der Texttabelle), laeuft das
  * Gate nicht. Im Zweifel laeuft es: Ein Gate, das still nichts tut, liesse jeden Commit durch.
@@ -475,6 +507,7 @@ if (!alsModulGeladen()) {
   const [befehl] = process.argv.slice(2);
   if (befehl === "post-commit" || befehl === "post-merge") {
     kartenpruefungAnstossen(befehl);
+    if (befehl === "post-commit") tafelMeldungZeigen();
     process.exit(0);
   }
   if (befehl === "commit-msg") {
