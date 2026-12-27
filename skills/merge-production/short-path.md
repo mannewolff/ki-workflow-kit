@@ -50,9 +50,7 @@ sie mit; `n` ist die Zahl der Schritte dieses Wegs.
    Ein roter Lauf hält an wie in Schritt 6: kein Commit, kein Push, kein PR, weiter mit
    Schritt 8; die abweichenden Dateien stehen im Grund. Nach einem Wackler gelten der
    Eintrag ohne Frage und die Reparaturkandidaten aus Schritt 6 unverändert. Das Nachholen vor der
-   Auslieferung entfällt, denn `auslieferungNachholen` ist hier `false`, und eine eigene
-   Sicherheitsprüfung fährt der Weg nicht: Das Urteil des geprüften Stands gilt, weil
-   Release-Änderungen keinen Code bringen, den sie beurteilt (A10).
+   Auslieferung entfällt, denn `auslieferungNachholen` ist hier `false`.
 5. **Der eine Commit.** Er trägt die beiden Zeilen, aus denen der Build-Dienst den Beleg
    wiederholt:
 
@@ -63,7 +61,9 @@ sie mit; `n` ist die Zahl der Schritte dieses Wegs.
 
    `add -A` stellt genau den Baum bereit, den der Beleg verglichen hat. Den Hash merkt sich
    der Skill wie in Schritt 7, und die Nachweiszeile nennt diesen Lauf.
-6. **Push** über den Prüfzweig wie in Schritt 7: Der Weg über den Build-Dienst gilt hier
+6. **Push** über den Prüfzweig wie in Schritt 7, davor die Sicherheitsprüfung über den
+   Release-Commit nach dem Absatz „Davor die Sicherheitsprüfung“ in Schritt 7 (Issue #3724, A10
+   gilt insoweit nicht mehr). Der Weg über den Build-Dienst gilt hier
    immer. Am Release-Commit fährt der Build-Dienst nur den Kurzweg, den Beleg über
    dem grünen Eltern-Commit, und am Änderungsvorschlag nur den Vergleich der Bäume.
 

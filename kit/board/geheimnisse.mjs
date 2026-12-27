@@ -41,13 +41,13 @@ const FORMEN = Object.freeze([
   /(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA|ANVA|AIPA)[A-Z0-9]{16}/g,
   /gh[pousr]_[A-Za-z0-9]{30,}/g,
   /github_pat_\w{20,}/g,
-  /glpat-[A-Za-z0-9_-]{20,}/g,
+  /glpat-[\w-]{20,}/g,
   /xox[abposr]-[A-Za-z0-9-]{10,}/g,
   /[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/g,
-  /AIza[0-9A-Za-z_-]{35}/g,
-  /sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g,
+  /AIza[\w-]{35}/g,
+  /sk-(?:ant-|proj-)?[\w-]{20,}/g,
   /npm_[A-Za-z0-9]{36}/g,
-  /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,}/g,
 ]);
 const RAND_VOR = "(?<![A-Za-z0-9_-])";
 const RAND_NACH = "(?![A-Za-z0-9_-])";
@@ -64,13 +64,14 @@ const NAMEN_ENDEN = [
  * oder ohne sie bis zum Ende der Zeile, einem Komma, Semikolon oder Kommentar.
  */
 const ZUWEISUNG = new RegExp(
+  // eslint-disable-next-line regexp/no-super-linear-move -- quadratisch nur an langen Folgen aus `-` und `.`; ein engerer Anfang liesse Namen in Anfuehrungszeichen ungeschwaerzt
   String.raw`(?<![\p{L}\p{N}_])(?<kopf>(?<anf>["']?)[\p{L}\p{N}_.-]*?(?:${NAMEN_ENDEN})\k<anf>\s*(?<![=!<>:])(?:=>|:=|=|:)(?![=>])\s*)` +
     String.raw`(?:(?<q>["'\x60])(?<inhalt>(?:\\.|(?!\k<q>)[^\\\n])+)\k<q>|(?<bar>[^\s"'\x60$(){}\[\];,<>#]+)(?=[ \t]*(?:[#;,]|$)))`,
   "gimu",
 );
 
 /** Eine Folge, die eine Zufallsfolge sein kann. */
-const KANDIDAT = /(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,3}(?![A-Za-z0-9+/_=-])/g;
+const KANDIDAT = /(?<![\w+/-])[\w+/-]{32,}={0,3}(?![\w+/=-])/g;
 const HEX = /^(?:[0-9a-f]+|[0-9A-F]+)$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 

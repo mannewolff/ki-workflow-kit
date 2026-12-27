@@ -42,8 +42,9 @@
  * `.claude/` ist genau der Teil, den ein Skill nicht nebenbei nachbaut. Einen Pfad unter
  * `night/` importiert sie nicht: `push main` und `merge production` laufen ohne den Runner.
  * Die vorbereitete Veroeffentlichung (`record-preparation`, `check-preparation`) gehoert dem
- * Runner, seit Issue #2012 ein Community-Nachbar (Plan #2008 A1); sie kommt ueber einen
- * abgefangenen `import()` von `night.mjs`. Fehlt er, hat ihn auch niemand vorbereitet:
+ * Pro-Teil `runner` (Issue #3912, Plan #3905 A5). Ihn und den Teil `card-check` laedt diese Datei
+ * nur, wenn die Ausgabe der Installation sie erlaubt: In einem Community-Projekt kann ein altes
+ * `night/` liegen geblieben sein. Ohne den Runner hat auch niemand vorbereitet:
  * `check-preparation` meldet keine Vorbereitung, und `record-preparation` haelt nichts fest.
  * `clean-check-branch` dagegen
  * braucht den Runner nicht (Plan #1965, E8, E13): Es liest `.claude/pruefzweig-offen.json`
@@ -80,7 +81,7 @@ const { strengeVorgaben = () => ({}) } =
 
 import {
   worktreeAnlegen, worktreeEntfernen, worktreesAufraeumen, befundeZurueck, nachziehenPruefen, ohneVorbereitung,
-  configVonPlatte, pruefzweigOffenLesen, PRUEFZWEIG_OFFEN_DATEI, gitIm, installiereIn as installiereInArbeitskopie,
+  configVonPlatte, pruefzweigOffenLesen, PRUEFZWEIG_OFFEN_DATEI, gitIm, gitReste, installiereIn as installiereInArbeitskopie,
 } from "./board/arbeitskopie.mjs";
 import { versuchLesen } from "./board/auslieferung.mjs";
 import { codeReviewFristMs } from "./board/config-arten.mjs";
@@ -92,7 +93,7 @@ import { TEXTE } from "./texte/worktree.mjs";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.6.0";
+const KIT_VERSION = "6.7.0";
 
 // Die Texttabelle liegt im Teil texte/ (Issue #1524); exportiert bleibt sie unter ihrem Namen.
 export { TEXTE };
@@ -334,11 +335,22 @@ function flagWerte(cliArgs, name) {
   return werte;
 }
 
+/** Der Lader der Pro-Teile, `null`, wenn kit/board/pro.mjs neben worktree.mjs fehlt. */
+const proLader = () => import(new URL("./board/pro.mjs", import.meta.url).href).catch(() => null);
+
+/** Darf der Pro-Teil `teil` in der Installation unter `repoRoot` wirken? In Community nie, gleich welche Datei liegt. */
+async function proTeilVerfuegbar(teil, repoRoot) {
+  return (await proLader())?.proVerfuegbar(teil, undefined, repoRoot) ?? false;
+}
+
 /**
- * Der Runner als Community-Nachbar (Issue #2012, Plan #2008 A1), `null`, wenn `night.mjs` fehlt
- * oder sich nicht laden laesst.
+ * Der Pro-Teil `runner` (Issue #3912, Plan #3905 A5) fuer die Installation unter `repoRoot`, `null`
+ * in Community, ohne `night.mjs` oder wenn es sich nicht laden laesst.
  */
-const runnerLaden = () => import(new URL("./night.mjs", import.meta.url)).catch(() => null);
+async function runnerLaden(repoRoot) {
+  const pro = await proLader();
+  return pro ? pro.proLaden("runner", undefined, repoRoot).catch(() => null) : null;
+}
 
 /**
  * Der Pro-Teil `card-check` (Issue #2154, Plan #2145, E12) fuer die Installation unter `repoRoot`,
@@ -347,7 +359,7 @@ const runnerLaden = () => import(new URL("./night.mjs", import.meta.url)).catch(
  * erlaubt, kaputt sein nicht.
  */
 async function kartenpruefungLaden(repoRoot) {
-  const pro = await import(new URL("./board/pro.mjs", import.meta.url).href).catch(() => null);
+  const pro = await proLader();
   return pro ? pro.proLaden("card-check", undefined, repoRoot) : null;
 }
 
@@ -366,7 +378,7 @@ async function vorbereitungFesthaltenAufruf(repoRoot, cliArgs) {
   if (sicherheit !== null && !SICHERHEIT_WERTE.includes(sicherheit)) {
     throw new Error(t("unbekannterWert", { option: "--security", wert: sicherheit, werte: SICHERHEIT_WERTE.join(", ") }));
   }
-  const runner = await runnerLaden();
+  const runner = await runnerLaden(repoRoot);
   if (!runner) return { ok: true, festgehalten: false };
   return { ok: true, ...runner.vorbereitungFesthalten({ repoRoot, pfad, ergebnis, offen: flagWerte(cliArgs, "--open"), fetch, sicherheit }) };
 }
@@ -387,7 +399,9 @@ const PO_ANLAUF = Object.freeze({
  * `push main` fest, eine Zeile je Aufruf in `.claude/veroeffentlichungen.tsv` der Hauptkopie —
  * Zeitpunkt, Basis, Kennung, Ausgang, Grund. Die Basis ist der Stand des Hauptzweigs am Server,
  * auf den die Veroeffentlichung zielt; Anlaeufe mit derselben Basis zaehlt kit/effort.mjs zu
- * einer Veroeffentlichung zusammen. Angehaengt, nie ersetzt: Die Datei ist Buchhaltung.
+ * einer Veroeffentlichung zusammen. Angehaengt, nie ersetzt: Die Datei ist Buchhaltung. Nur diese
+ * Auswertung liest sie, ein Pro-Teil: In Community entsteht keine Zeile, `datei` ist `null`, alles
+ * andere bleibt gleich (Issue #3913).
  */
 export async function anlaufFesthalten(repoRoot, cliArgs, umgebung = {}) {
   const werte = Object.keys(ANLAUF_WERTE).join("|");
@@ -398,13 +412,16 @@ export async function anlaufFesthalten(repoRoot, cliArgs, umgebung = {}) {
   const ausgang = internerWert(ANLAUF_WERTE, "--result", getippt);
   const grund = flagWert(cliArgs, "--reason") ?? "";
   const zeitpunkt = new Date().toISOString();
-  const datei = pfadIn(repoRoot, VEROEFFENTLICHUNGEN);
-  mkdirSync(dirname(datei), { recursive: true });
-  appendFileSync(datei, `${[zeitpunkt, basis, kennung, ausgang, grund].map(tsvFeld).join("\t")}\n`, "utf-8");
+  const festhalten = (await proLader())?.ausgabe({ wurzel: repoRoot }) !== "community";
+  if (festhalten) {
+    const datei = pfadIn(repoRoot, VEROEFFENTLICHUNGEN);
+    mkdirSync(dirname(datei), { recursive: true });
+    appendFileSync(datei, `${[zeitpunkt, basis, kennung, ausgang, grund].map(tsvFeld).join("\t")}\n`, "utf-8");
+  }
   const meldung = Object.hasOwn(PO_ANLAUF, ausgang)
     ? poMeldung({ ...PO_ANLAUF[ausgang], einzelheiten: [t("anlaufEinzelStand", { commit: kurz(kennung) }), grund].filter(Boolean).join("\n") })
     : null;
-  const ergebnis = { ok: true, datei: VEROEFFENTLICHUNGEN, zeitpunkt, basis, commit: kennung, ausgang, grund, meldung };
+  const ergebnis = { ok: true, datei: festhalten ? VEROEFFENTLICHUNGEN : null, zeitpunkt, basis, commit: kennung, ausgang, grund, meldung };
   if (ausgang !== ANLAUF_WERTE.pushed) return ergebnis;
   const hinweise = await messungNachVeroeffentlichung(repoRoot, { basis, commit: kennung, zeitpunkt }, umgebung);
   return hinweise.length > 0 ? { ...ergebnis, hinweise } : ergebnis;
@@ -441,6 +458,7 @@ async function trackerFuer(config) {
 /**
  * `karteHatCommit(karte, von, bis)` fuer die Messung (E5): Nennt ein Commit zwischen `von` und `bis`
  * die Karte (`(Issue #N)` im Betreff oder `Refs #N`)? Die Antwort je Bereich wird einmal gelesen.
+ * Nur mit dem Pro-Teil `card-check` erreicht, darum laedt der Import ungefragt.
  */
 async function kartenZwischen(repoRoot) {
   const { kartenJeCommit } = await import(new URL("./night/integration.mjs", import.meta.url).href);
@@ -460,7 +478,7 @@ async function kartenZwischen(repoRoot) {
  * Werten (nie-geprueft, stand-geaendert, rot, laeuft) und dem Satz dazu in `detail` (Issue #2134,
  * Plan #2131, E3). Ohne den Runner (Issue #1858) gibt es
  * keine Vorbereitung: dasselbe Urteil wie ohne `.claude/push-vorbereitung.json`, und
- * `--discard` findet weder Datei noch Referenz. Community und Pro urteilen gleich (Issue #2012).
+ * `--discard` findet weder Datei noch Referenz. Community und Pro ohne Vorbereitung urteilen gleich.
  *
  * Das Feld `buildDienst` ist `null`, in Community wie in Pro (Issue #2154, Plan #2145, E14): In
  * Pro liest `push main` den geprueften Stand aus `publish-state`, das Urteil einer Vorbereitung
@@ -468,7 +486,7 @@ async function kartenZwischen(repoRoot) {
  * `build-verdict` (Issue #1976, #2017).
  */
 async function vorbereitungPruefenAufruf(repoRoot, verwerfen) {
-  const runner = await runnerLaden();
+  const runner = await runnerLaden(repoRoot);
   if (verwerfen) {
     return runner ? { ok: true, ...runner.vorbereitungPruefen({ repoRoot, verwerfen }) } : { ok: true, verworfen: { datei: false, referenz: false } };
   }
@@ -552,6 +570,7 @@ function fehlendePatches(repoRoot, teil, oben, ref, aus = new Set()) {
  * E7). Das Board wird nur beim Abruf `pflicht` gelesen, einmal; die Anzeige (`nurStatus`), ein
  * anderer Abruf, ein Projekt ohne Board und ein Board, das nicht antwortet, nehmen die Liste
  * `herausgenommen` der Statusdatei, die die Pruefung je Karte nach jedem Board-Abruf schreibt.
+ * Am Board zaehlt nur eine belegte Herausnahme (`belegteFunde`, Issue #3953).
  * Rueckgabe ein `Set` der Commits.
  */
 async function ausgelasseneCommits({ repoRoot, config, teil, basis, mainBranch, u, status }) {
@@ -573,7 +592,11 @@ async function ausgelasseneCommits({ repoRoot, config, teil, basis, mainBranch, 
   if (vomBoard) {
     try {
       const board = await u.tracker(config);
-      if (board) liste = await h.herausgenommenLesen(board, [...new Set([...h.kartenJeCommit(repoRoot, kandidaten).values()].flat())]);
+      if (board) {
+        const { alleGemerktenHerausnahmen } = await import(new URL("./night/herausnahmen.mjs", import.meta.url).href);
+        const karten = [...new Set([...h.kartenJeCommit(repoRoot, kandidaten).values()].flat())];
+        liste = await h.herausgenommenLesen(board, karten, { gemerkt: alleGemerktenHerausnahmen(repoRoot) });
+      }
     } catch {
       liste = null;
     }
@@ -885,8 +908,12 @@ function gespeicherteFelder(s) {
     ...(s.vermerkSuche ? { vermerkSuche: s.vermerkSuche } : {}),
     // Die Messung der Funde vor der Buchung (Issue #3257, Plan #3219 E16).
     ...(s.messung ? { messung: s.messung } : {}),
+    ...fundzaehlungFeld(s),
   };
 }
+
+/** `{ fundzaehlung }` aus `quelle`, wenn die Zaehlung der Funde dort steht, sonst `{}` (Issue #3775, Plan #3768 E7). */
+const fundzaehlungFeld = (quelle) => (quelle.fundzaehlung && typeof quelle.fundzaehlung === "object" ? { fundzaehlung: quelle.fundzaehlung } : {});
 
 /** `{ [feld]: liste }`, wenn `quelle[feld]` eine nicht leere Liste ist, sonst `{}`. */
 const nichtLeereListe = (quelle, feld) => (Array.isArray(quelle[feld]) && quelle[feld].length > 0 ? { [feld]: quelle[feld] } : {});
@@ -895,12 +922,13 @@ const nichtLeereListe = (quelle, feld) => (Array.isArray(quelle[feld]) && quelle
  * Das Sicherheitsurteil der Statusdatei fuer `commit`, oder `null`. Ein `entfallen` gilt nur, solange
  * die Strenge die Pruefung weiter vor die Auslieferung legt, wie in der Vorbereitung (Issue #2534).
  * `kitBefunde` nennt Befunde zu unveraenderten Teilen des Kits; sie halten nichts an (Issue #3658).
+ * `fundzaehlung` ist die Zaehlung ihrer Funde, wie bei `codeReviewFeld` (Issue #3775).
  */
-function sicherheitFuer(status, commit, config) {
+export function sicherheitFuer(status, commit, config) {
   const s = status.sicherheit;
   if (s?.commit !== commit) return null;
   if (s.ergebnis === "entfallen" && strengeVorgaben(config ?? {}).sicherheit !== "vor-auslieferung") return null;
-  return { ergebnis: s.ergebnis, ursache: s.ursache ?? null, befunde: s.befunde ?? [], ...(s.strenge ? { strenge: s.strenge } : {}), ...nichtLeereListe(s, "kitBefunde") };
+  return { ergebnis: s.ergebnis, ursache: s.ursache ?? null, befunde: s.befunde ?? [], ...(s.strenge ? { strenge: s.strenge } : {}), ...nichtLeereListe(s, "kitBefunde"), ...fundzaehlungFeld(s) };
 }
 
 // Der Satz fuer den PO zu den Ergebnissen ohne eigene Unterscheidung (Issue #2300).
@@ -1229,7 +1257,7 @@ async function veroeffentlichungsStandAufruf(repoRoot, cliArgs = []) {
       ursache: null, naechsterSchritt: t("poCommunity"), meldung: null,
     };
   }
-  const runner = await runnerLaden();
+  const runner = await runnerLaden(repoRoot);
   const stand = await veroeffentlichungsStand({ repoRoot, config: configMitPersoenlichem(repoRoot), teil, kit: runner, umgebung });
   if (stand.kitStand?.zeile) process.stdout.write(`${stand.kitStand.zeile}\n`);
   return stand;
@@ -1368,7 +1396,8 @@ async function codeReviewUmgebung(teil, umgebung) {
  */
 export async function codeReviewAnlauf({ repoRoot, config, commit, voll = false, mitJa = false, umgebung = {} }) {
   const u = await codeReviewUmgebung(null, umgebung);
-  // Ein Pro-Teil: Fehlt er, gibt es kein Code-Review, wie in Community (test/kit-ohne-pro-importe.test.mjs).
+  // Ein Pro-Teil: In Community und ohne ihn gibt es kein Code-Review (test/kit-ohne-pro-importe.test.mjs).
+  if (!(await proTeilVerfuegbar("card-check", repoRoot))) return { ok: true, codeReview: null };
   const pro = await import(new URL("./night/codereview.mjs", import.meta.url).href).catch(() => null);
   if (!pro) return { ok: true, codeReview: null };
   const { codeReviewPruefen } = pro;
@@ -1523,6 +1552,7 @@ const laufZeilen = (lauf) => [
 async function anKartenMelden({ repoRoot, config, commit, basisCommit, ablage, codeReview, u, mitJa = null }) {
   const fehler = [];
   const kommentiert = [];
+  if (!(await proTeilVerfuegbar("card-check", repoRoot))) return { kommentiert, kommentarFehler: fehler };
   const teil = await import(new URL("./night/kartenpruefung.mjs", import.meta.url).href).catch(() => null);
   if (!teil) return { kommentiert, kommentarFehler: fehler };
   let karten;
@@ -1588,7 +1618,7 @@ export async function codeReviewAnlaufAufruf(repoRoot, cliArgs, ersatz = {}) {
 async function letzterLaufLesen(repoRoot, stand) {
   if (stand.ergebnis !== "gruen" || !stand.commit) return null;
   try {
-    return (await laufLaden())?.laufOhneVeroeffentlichung(repoRoot, { commit: stand.commit, zeitpunkt: stand.status?.pruefung?.zeitpunkt ?? null }) ?? null;
+    return (await laufLaden(repoRoot))?.laufOhneVeroeffentlichung(repoRoot, { commit: stand.commit, zeitpunkt: stand.status?.pruefung?.zeitpunkt ?? null }) ?? null;
   } catch {
     return null;
   }
@@ -1674,7 +1704,7 @@ export function gleicherGepruefterStand(repoRoot, geprueft, commit) {
  */
 async function taktgeberZeileAufruf() {
   const repoRoot = repoWurzel();
-  const pro = await import(new URL("./board/pro.mjs", import.meta.url).href).catch(() => null);
+  const pro = await proLader();
   const teil = pro ? await pro.proLaden("pacer", undefined, repoRoot) : null;
   const { anzeige, kontext } = teil ? teil.sitzungszeilen(repoRoot) : { anzeige: null, kontext: null };
   return { ok: true, zeile: anzeige, kontext };
@@ -2164,7 +2194,7 @@ export async function nachweisErmitteln({ repoRoot, cwd, cfg, commit, umgebung =
   const karte = await kartenpruefungFuer({ repoRoot, cfg, commit, teil, u });
   if (karte?.gruen && frei(karte.sicherheit)) return mitReview("kartenpruefung");
 
-  const runner = u.runner === undefined ? await runnerLaden() : u.runner;
+  const runner = u.runner === undefined ? await runnerLaden(repoRoot) : u.runner;
   const vorbereitung = runner?.vorbereitungPruefen({ repoRoot });
   if (vorbereitung?.uebernehmen === true && vorbereitung.commit === commit) return mitReview("vorbereitung");
 
@@ -2319,8 +2349,11 @@ async function pruefzweigBereinigen(repoRoot) {
 /** Die Werte von `ergebnis` in `publish-run`. */
 export const PUBLISH_RUN_ERGEBNISSE = Object.freeze(["veroeffentlicht", "nicht-gruen", "kein-fast-forward", "abgewiesen"]);
 
-/** Der Veroeffentlichungslauf als Nachbar (Zustand, Modell des Laufs); `null`, wenn er fehlt. */
-const laufLaden = () => import(new URL("./night/veroeffentlichungslauf.mjs", import.meta.url).href).catch(() => null);
+/** Der Veroeffentlichungslauf (Zustand, Modell des Laufs) aus dem Pro-Teil `runner`; `null` in Community oder wenn er fehlt. */
+async function laufLaden(repoRoot) {
+  if (!(await proTeilVerfuegbar("runner", repoRoot))) return null;
+  return import(new URL("./night/veroeffentlichungslauf.mjs", import.meta.url).href).catch(() => null);
+}
 
 /** Startet ein Kit-Werkzeug neben dieser Datei in `repoRoot`; Rueckgabe `{ ok, zeile }` mit der letzten Ausgabezeile. */
 function kitKommando(repoRoot, skript, args) {
@@ -2332,9 +2365,10 @@ function kitKommando(repoRoot, skript, args) {
 /**
  * Zieht die Hauptkopie des laufenden Rechners nach, nur wenn `catch-up-check` es erlaubt (A4): holen,
  * dann `git rebase origin/<mainBranch>` wie in publish-state.md; ein gescheitertes Rebase wird
- * abgebrochen. Rueckgabe `{ nachgezogen, grund }`.
+ * abgebrochen. Rueckgabe `{ nachgezogen, grund }`. Vor jeder Umsetzung ruft es `hauptzweigPruefen`
+ * (Issue #3806, Plan #3796, E20; Issue #3955).
  */
-function hauptkopieNachziehen(repoRoot, mainBranch, pruefen) {
+export function hauptkopieNachziehen(repoRoot, mainBranch, pruefen) {
   const erlaubt = pruefen(repoRoot);
   if (!erlaubt.nachziehen) return { nachgezogen: false, grund: erlaubt.grund ?? null };
   try {
@@ -2346,6 +2380,92 @@ function hauptkopieNachziehen(repoRoot, mainBranch, pruefen) {
   if (res.status === 0) return { nachgezogen: true, grund: null };
   gitIm(repoRoot, ["rebase", "--abort"]);
   return { nachgezogen: false, grund: t("prRebaseRot", { haupt: mainBranch, meldung: (res.stderr || res.stdout || "").trim().split("\n")[0] }) };
+}
+
+/**
+ * Wie viele Commits von `origin/<mainBranch>` dem lokalen `<mainBranch>` fehlen (Issue #3955): der zuletzt
+ * geholte Stand, ohne Netz. `null`, wenn einer der beiden Zweige fehlt — ein unbekannter Rueckstand.
+ */
+export function hauptzweigRueckstand(repoRoot, mainBranch) {
+  const res = gitIm(repoRoot, ["rev-list", "--count", `refs/heads/${mainBranch}..refs/remotes/origin/${mainBranch}`]);
+  return res.status === 0 ? Number(String(res.stdout).trim()) : null;
+}
+
+/** Holt `origin/<mainBranch>`, ohne die Hauptkopie zu beruehren; Rueckgabe der Fehlertext oder `null`. */
+function hauptzweigHolen(repoRoot, mainBranch) {
+  try {
+    netzGit(repoRoot, ["fetch", "-q", "origin", `refs/heads/${mainBranch}:refs/remotes/origin/${mainBranch}`]);
+    return null;
+  } catch (err) {
+    return err.message;
+  }
+}
+
+/** Die offenen Dateien der Hauptkopie; nicht lesbar gilt als keine, der Grund steht dann beim Nachziehen. */
+function offeneDateien(repoRoot) {
+  try {
+    return gitReste(repoRoot, configVonPlatte(repoRoot), { pfade: true });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Die Pruefung vor jedem Umsetzungslauf (Issue #3955, Regel `R-main-branch-current`), gemeinsam fuer
+ * Taktgeber, Start von Hand und Kette: die Hauptkopie mit `hauptkopieNachziehen` nachziehen, dann den
+ * Rueckstand messen. Auf einem anderen Zweig wird nicht nachgezogen, aber gemessen. Lehnt `pruefen` das
+ * Nachziehen ab, wird `origin/<mainBranch>` trotzdem geholt: Sonst bliebe ein Rueckstand unbemerkt, der
+ * seit dem letzten Abruf entstand. Offene Dateien bewegt das Kit nie. Ohne `origin` geschieht nichts.
+ *
+ * Mit `nurMessen` (Trockenlauf) wird nichts geholt und nichts bewegt, mit `nurBeiRueckstand` (ein Lauf,
+ * den der Taktgeber gestartet hat) nur, wenn schon einer bekannt ist.
+ *
+ * Rueckgabe `{ rueckstand, grund, dateien }`: `rueckstand` die fehlenden Commits oder `null`, wenn
+ * unbekannt, `grund` warum das Nachziehen nicht gelang, `dateien` die offenen Dateien bei Rueckstand.
+ */
+export function hauptzweigPruefen(repoRoot, mainBranch, pruefen = nachziehenPruefen, { nurMessen = false, nurBeiRueckstand = false } = {}) {
+  const messen = (grund) => {
+    const rueckstand = hauptzweigRueckstand(repoRoot, mainBranch);
+    return { rueckstand, grund, dateien: rueckstand > 0 ? offeneDateien(repoRoot) : [] };
+  };
+  if (nurMessen || gitIm(repoRoot, ["remote", "get-url", "origin"]).status !== 0) return messen(null);
+  if (nurBeiRueckstand && (hauptzweigRueckstand(repoRoot, mainBranch) ?? 0) === 0) return messen(null);
+  if (String(gitIm(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]).stdout ?? "").trim() !== mainBranch) {
+    const fehler = hauptzweigHolen(repoRoot, mainBranch);
+    return messen([t("hauptzweigAndererZweig", { haupt: mainBranch }), fehler].filter(Boolean).join(" "));
+  }
+  let abgelehnt = false;
+  const { nachgezogen, grund } = hauptkopieNachziehen(repoRoot, mainBranch, (root) => {
+    const urteil = pruefen(root);
+    abgelehnt = !urteil.nachziehen;
+    return urteil;
+  });
+  const fehler = abgelehnt ? hauptzweigHolen(repoRoot, mainBranch) : null;
+  return messen(nachgezogen ? null : [grund, fehler].filter(Boolean).join(" "));
+}
+
+/**
+ * Der Halt zum Ergebnis von `hauptzweigPruefen`, `null` ohne bekannten Rueckstand: `meldung` ist der
+ * Eintrag der Sammelmeldung mit festem Schluessel, damit derselbe Rueckstand nur einmal gemeldet wird
+ * (Dateien und Befehl stehen in seinem Bericht), `karte` der gleichbleibende Satz fuer eine wartende
+ * Karte und `zeile` die eine Zeile fuer Protokoll und Abbruch.
+ */
+export function hauptzweigHalt(mainBranch, { rueckstand, grund, dateien = [] }) {
+  if ((rueckstand ?? 0) === 0) return null;
+  const einzeilig = String(grund ?? "").replaceAll(/\s+/g, " ").trim();
+  const zeilen = [
+    t("hauptzweigFehlen", { anzahl: rueckstand, haupt: mainBranch }),
+    ...(einzeilig ? [t("hauptzweigGrund", { grund: einzeilig })] : []),
+    ...(dateien.length > 0 ? [t("hauptzweigDateien", { dateien: dateien.join(", ") })] : []),
+  ];
+  return {
+    meldung: {
+      regel: "hauptzweig-rueckstand", gegenstand: t("hauptzweigGegenstand"), text: t("poHauptzweigRueckstand"),
+      bericht: [...zeilen, t("hauptzweigSchritt", { haupt: mainBranch })].join("\n"),
+    },
+    karte: t("poHauptzweigKarte"),
+    zeile: `${t("hauptzweigHalt")} ${zeilen.join(" ")}`,
+  };
 }
 
 /** Loescht den eigenen Pruefzweig mit Lease auf `commit`; ein Scheitern ist ein Grund, kein Abbruch. */
@@ -2378,7 +2498,7 @@ async function eigenenPruefzweigFreigeben({ repoRoot, config, mainBranch, commit
  */
 export async function laufVeroeffentlichen({ repoRoot, config, id, teil, lauf = null, umgebung = {} }) {
   const u = { kommando: (skript, args) => kitKommando(repoRoot, skript, args), nachziehenPruefen, ...umgebung };
-  const l = lauf ?? await laufLaden();
+  const l = lauf ?? await laufLaden(repoRoot);
   if (!l) throw new Error(t("prOhneLauf"));
   const zustand = l.zustandLesen(repoRoot);
   if (!id || zustand.auftrag?.id !== id) {

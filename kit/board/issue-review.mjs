@@ -2,8 +2,8 @@
 /**
  * board/issue-review.mjs — Issue-Review-Achse des Board-Werkzeugs (Issue #1221, Plan #1199, E17):
  * Reviewer-Auswahl, Pruefstufen, Verfuegbarkeit mit Probelauf und die Befehle
- * `issue-review reviewers | code-reviewer | roles | matrix | check | review-brief | start |
- * security-result | review-result | fidelity-result`.
+ * `issue-review reviewers | code-reviewer | roles | matrix | kinds | check | review-brief | start |
+ * security-state | security-result | review-result | fidelity-result`.
  *
  * Community und Pro pruefen gleich: mehrere Modelle mit Paarungen und Pruefstufen (Issue #2013,
  * Plan #2008 A4); kein Befehl dieser Achse fragt nach der Ausgabe.
@@ -26,15 +26,17 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { BoardError, fail, out, loadConfig, findeImPath, umgebungsWert, configWurzel } from "./grundlagen.mjs";
+import { BoardError, fail, out, loadConfig, configWurzel } from "./grundlagen.mjs";
 import { auftragGeschwister, auftragKommentare, umgesetztePakete, istFachlich, istPlan, herkunftNummern, normalisiereZeilenenden, bodyHash, pruefrundenNachweise, nachweisWurzel } from "./dokumente.mjs";
 import { resolveTracker } from "./adapter.mjs";
-import { EINGABEWERTE, erkenneLabel, internerWert, leseMarker, markerWerte, prozessSprache, text, ueberschriftName, ueberschriftZeile } from "./namen.mjs";
+import { EINGABEWERTE, erkenneLabel, internerWert, istFundkarte, leseMarker, markerWerte, prozessSprache, text, ueberschriftName, ueberschriftZeile } from "./namen.mjs";
+import { WEGE, abweisung, nummerVon, verbleibAsync } from "./konsolidierung-verbleib.mjs";
 import { vorgeschichteAktiv, vorgeschichteSuchen } from "./vorgeschichte.mjs";
 import { repoNamen } from "./vertraege.mjs";
 import { arten } from "./arten.mjs";
 import { strengeVorgaben } from "./strenge.mjs";
-import { familieVon, LESESCHUTZ, MODELLVORGABE } from "./config-arten.mjs";
+import { familieVon, MODELLVORGABE } from "./config-arten.mjs";
+import { STAENDE, ausfallEintrag, ausfallNichtGemeldet, kommandoVerfuegbar, lesegrenzeVon, prueferStand, woerter } from "./pruefer-erlaubnis.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-issue-review.mjs (Issue #1526).
 import { TEXTE } from "../texte/board-issue-review.mjs";
@@ -50,7 +52,9 @@ function vergleicheText(a, b) {
   return a > b ? 1 : 0;
 }
 
-export { TEXTE };
+// Lesegrenze und Programmsuche stehen seit Issue #3692 (Plan #3687 E1) neben dem Vergleich, der sie
+// braucht; ihre Namen bleiben hier erreichbar.
+export { TEXTE, kommandoVerfuegbar, lesegrenzeVon };
 
 /** Ein Text dieses Teils in der Projektsprache (Issue #1481, E13). */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
@@ -458,21 +462,11 @@ export function issueReviewCodeReviewer(args, config = loadConfig()) {
 // Ein fremder Pruefer darf nur lesen. Die Grenze setzt das Kit, nicht die Bitte im Auftrag:
 // Es haengt die Argumente der Lesegrenze als letzte an die Kommandozeile. Das Kit kennt
 // fremde Werkzeuge nicht, darum zwei Quellen — eine kleine Tabelle fuer bekannte Werkzeuge
-// und das Feld `lesegrenze` (bzw. `reviewLesegrenze` fuer reviewCommand), das sie schlaegt.
-
-// Die Tabelle steht im Katalog, damit der Installer dieselbe liest (Issue #2607, Plan #2593 E7).
-const LESEGRENZE_TABELLE = LESESCHUTZ;
+// und das Feld `lesegrenze` (bzw. `reviewLesegrenze` fuer reviewCommand), das sie schlaegt. Beide
+// wertet `lesegrenzeVon` aus board/pruefer-erlaubnis.mjs aus.
 
 // Die Lesegrenze eines Claude-Pruefers ist der Leser-Agent mit der Positivliste Read, Grep, Glob.
 const CLAUDE_LESEGRENZE = "kit-pruefer";
-
-const woerter = (text) => text.trim().split(/\s+/).filter(Boolean);
-
-/** Argumente der Lesegrenze, `null` heisst: keine bekannt. Ein leeres Feld ist keine Grenze. */
-export function lesegrenzeVon({ command, lesegrenze }) {
-  if (typeof lesegrenze === "string" && lesegrenze.trim()) return woerter(lesegrenze);
-  return LESEGRENZE_TABELLE[basename(woerter(command)[0] ?? "")] ?? null;
-}
 
 // Schalter, die die Grenze aufheben oder ueberschreiben koennen (A6, Review-Fund 7). Erkannt
 // werden auch die Formen mit `=` und mit angehaengtem Wert (`-sX`, `-cX`, `-pX`).
@@ -501,26 +495,16 @@ function aufhebenderSchalter(argumente) {
 }
 
 /**
- * Argumente fuer den Start ohne Shell: Kommandozeile ohne erstes Wort, dahinter die
- * Lesegrenze. Antwort `{ argumente, lesegrenze }` oder `{ fehler, grund[, schalter] }`.
+ * Prueft die Argumente fuer den Start ohne Shell: Kommandozeile ohne erstes Wort, dahinter die
+ * Lesegrenze. Antwort `{ lesegrenze }` oder `{ fehler, grund[, schalter] }`.
  */
-function startArgumente(command, lesegrenze) {
+function startPruefen(command, lesegrenze) {
   const grenze = lesegrenzeVon({ command, lesegrenze });
   if (grenze === null) return { fehler: "keine-lesegrenze", grund: t("keineLesegrenze") };
   const argumente = [...woerter(command).slice(1), ...grenze];
   const schalter = aufhebenderSchalter(argumente);
   if (schalter !== null) return { fehler: "lesegrenze-aufgehoben", schalter, grund: t("lesegrenzeAufgehoben", { schalter }) };
-  return { argumente, lesegrenze: grenze.join(" ") };
-}
-
-// Verfuegbarkeit eines Kommandos: Das erste Wort muss als startbare Datei auffindbar
-// sein — eine Dateisystem-Pruefung statt `command -v`, das eine Shell braucht (Issue #196).
-// Liefert zusaetzlich den aufgeloesten Pfad — der Probelauf unten startet damit, statt
-// noch einmal zu suchen. Umgebung und Dateisystem sind injizierbar wie bei `findeImPath`.
-export function kommandoVerfuegbar(kommandozeile, { env = process.env, existiert, ausfuehrbar } = {}) {
-  const datei = kommandozeile.trim().split(/\s+/)[0];
-  const pfad = findeImPath(datei, { path: umgebungsWert(env, "PATH"), existiert, ausfuehrbar });
-  return { datei, ok: pfad !== null, pfad };
+  return { lesegrenze: grenze.join(" ") };
 }
 
 // Ein Prompt, der nichts verlangt: Der Probelauf startet ein frei konfiguriertes
@@ -536,6 +520,22 @@ const PROBE_PROMPT = process.env.KIT_PROBE_PROMPT || "Antworte nur mit dem Wort 
 // dasselbe Problem wie ein fehlender, und ohne Limit haengt der Vorflug mit.
 // KIT_PROBE_TIMEOUT_MS ist ein Test-Hook (dasselbe Muster wie NIGHT_TIMEOUT_MS).
 const PROBE_TIMEOUT_MS = Number(process.env.KIT_PROBE_TIMEOUT_MS) || 60_000;
+
+// ============================================================
+// Erlaubnis des Menschen (Issue #3695, Plan #3687 E1, E10, E13)
+// ============================================================
+//
+// Ein fremdes Pruefprogramm startet nur, wenn der Mensch genau diesen Aufruf auf diesem Rechner
+// erlaubt hat. Gefragt wird allein hier, unmittelbar vor dem `spawn`, und gestartet wird der Aufruf,
+// den der Baustein geprueft hat: So kann kein Aufrufer daran vorbei.
+
+/**
+ * Der Stand der Erlaubnis fuer den Start von `pfad` im Arbeitsverzeichnis dieses Prozesses. `stand`
+ * ersetzt nur ein Test im selben Prozess, `wurzel` nennt das Projekt, wenn es nicht das der Einstellungen ist.
+ */
+function erlaubnisStand(pruefer, pfad, { env, wurzel = configWurzel(), stand = prueferStand }) {
+  return stand({ pruefer, wurzel, arbeitsverzeichnis: process.cwd(), env, programm: pfad });
+}
 
 /**
  * Startet ein Reviewer-Kommando einmal mit einem harmlosen Prompt ueber stdin.
@@ -554,10 +554,25 @@ const PROBE_TIMEOUT_MS = Number(process.env.KIT_PROBE_TIMEOUT_MS) || 60_000;
  * `spawn`, Prompt, Zeitlimit und Umgebung sind injizierbar (Plan #1199, E6): Ein Test
  * reicht ein Ergebnis von spawnSync herein und belegt jeden Ausgang im selben Prozess,
  * ohne Attrappe, die haengt oder abstuerzt.
+ *
+ * Einen fremden Pruefer startet `check` wie `issue-review start`: mit den Angaben samt
+ * Lesegrenze, `env` aus `prueferUmgebung` (Issue #3689, Plan #3687 E13) und nur mit Erlaubnis
+ * (Issue #3695). `pruefer` ist sein Eintrag; jedes Kommando gilt als fremd, bis der Aufrufer
+ * `fremd: false` sagt. Bestanden ist nur Exit 0 mit einer Zeile `OK` auf stdout.
+ * `antwortNoetig: false` laesst Exit 0 genuegen. Mit beidem fragt `doctor` die Anmeldung des
+ * eigenen `claude` ab.
  */
-export function probelauf(kommandozeile, pfad, { spawn = spawnSync, prompt = PROBE_PROMPT, timeoutMs = PROBE_TIMEOUT_MS, env = process.env } = {}) {
-  const argumente = kommandozeile.trim().split(/\s+/).slice(1);
-  const res = spawn(pfad, argumente, { input: prompt, encoding: "utf-8", timeout: timeoutMs, env });
+export function probelauf(kommandozeile, pfad, {
+  pruefer = { name: woerter(kommandozeile)[0] ?? "", command: kommandozeile }, fremd = true, env = process.env, antwortNoetig = true,
+  spawn = spawnSync, prompt = PROBE_PROMPT, timeoutMs = PROBE_TIMEOUT_MS, wurzel, stand,
+} = {}) {
+  let aufruf = { programm: pfad, argumente: woerter(kommandozeile).slice(1) };
+  if (fremd) {
+    const erlaubnis = erlaubnisStand(pruefer, pfad, { env, wurzel, stand });
+    if (erlaubnis.stand !== STAENDE.ERLAUBT) return { ok: false, grund: erlaubnis.meldung };
+    aufruf = erlaubnis.aufruf;
+  }
+  const res = spawn(aufruf.programm, aufruf.argumente, { input: prompt, encoding: "utf-8", timeout: timeoutMs, env });
   if (res.error?.code === "ETIMEDOUT" || res.signal === "SIGTERM") {
     return { ok: false, grund: t("zeitlimit", { ms: timeoutMs }) };
   }
@@ -567,7 +582,10 @@ export function probelauf(kommandozeile, pfad, { spawn = spawnSync, prompt = PRO
   // gibt `spawnSync ... EPIPE` aus und wirft genau die Auskunft weg, fuer die es den
   // Probelauf gibt.
   if (res.status !== null) {
-    if (res.status === 0) return { ok: true };
+    if (res.status === 0) {
+      const geantwortet = (res.stdout ?? "").split("\n").some((zeile) => zeile.trim() === "OK");
+      return geantwortet || !antwortNoetig ? { ok: true } : { ok: false, grund: t("keineAntwortOk") };
+    }
     // Die Fehlermeldung des Werkzeugs ist die eigentliche Auskunft — sie sagt, ob ein
     // Modell fehlt, ein Token abgelaufen ist oder etwas ganz anderes klemmt.
     const letzte = (res.stderr || "").trim().split(/\r?\n/).findLast(Boolean);
@@ -689,21 +707,27 @@ const CHECK_UMGEBUNG = "runner";
 // Auskunft, kein Gate: Exit bleibt 0, auch wenn ein Reviewer fehlt. Wer daraus ein
 // Gate macht, ist der Skill — er kann den Menschen fragen, dieses Kommando nicht.
 // PATH-Suche und Probelauf sind injizierbar wie die Config (Plan #1199, E6).
-/** Verfuegbarkeit eines Reviewers: Lesegrenze, PATH-Suche und Probelauf (Issue #262, #1381). */
-function pruefeReviewer(r, { verfuegbar, probe, nurPfad }) {
+/**
+ * Verfuegbarkeit eines Reviewers: Lesegrenze, PATH-Suche, Erlaubnis und Probelauf (Issue #262, #1381,
+ * #3695). `erlaubnis` nennt bei jedem fremden Pruefer den Stand, auch wenn er an etwas anderem scheitert.
+ */
+function pruefeReviewer(r, { verfuegbar, probe, nurPfad, env, stand }) {
   const basis = { name: r.name, kind: r.kind, umgebung: CHECK_UMGEBUNG };
   if (r.kind === "claude") return { ...basis, lesegrenze: CLAUDE_LESEGRENZE, verfuegbar: true };
   // Ohne Lesegrenze startet `issue-review start` nicht (A6) — der Pruefer ist dann nicht
   // verfuegbar, gleich ob das Werkzeug liefe.
-  const start = startArgumente(r.command, r.lesegrenze);
+  const start = startPruefen(r.command, r.lesegrenze);
   if (start.fehler) {
-    return { ...basis, lesegrenze: start.fehler === "keine-lesegrenze" ? null : lesegrenzeVon(r).join(" "), verfuegbar: false, geprueft: "lesegrenze", grund: start.grund };
+    const erlaubnis = erlaubnisStand(r, null, { env, stand }).stand;
+    return { ...basis, lesegrenze: start.fehler === "keine-lesegrenze" ? null : lesegrenzeVon(r).join(" "), erlaubnis, verfuegbar: false, geprueft: "lesegrenze", grund: start.grund };
   }
-  Object.assign(basis, { lesegrenze: start.lesegrenze });
   const { datei, ok, pfad } = verfuegbar(r.command);
+  const erlaubnis = erlaubnisStand(r, pfad, { env, stand });
+  Object.assign(basis, { lesegrenze: start.lesegrenze, erlaubnis: erlaubnis.stand });
   if (!ok) return { ...basis, verfuegbar: false, geprueft: "pfad", grund: t("nichtImPath", { datei }) };
+  if (erlaubnis.stand !== STAENDE.ERLAUBT) return { ...basis, verfuegbar: false, geprueft: "erlaubnis", grund: erlaubnis.meldung };
   if (nurPfad) return { ...basis, verfuegbar: true, geprueft: "pfad" };
-  const lauf = probe(r.command, pfad);
+  const lauf = probe(r.command, pfad, { pruefer: r, env: prueferUmgebung(env, eintragFamilie(r), r.env), stand });
   return lauf.ok
     ? { ...basis, verfuegbar: true, geprueft: "probelauf" }
     : { ...basis, verfuegbar: false, geprueft: "probelauf", grund: lauf.grund };
@@ -720,13 +744,24 @@ function fehlendeRollen(stufen) {
     rollenDateien(namen).filter((r) => !r.rolleVorhanden).map(({ rolle, pfad }) => ({ stufe, rolle, pfad })));
 }
 
-export function issueReviewCheck(args = {}, { config = loadConfig(), verfuegbar = kommandoVerfuegbar, probe = probelauf } = {}) {
+/** Die Eintraege, die `check` prueft: alle, mit `--reviewer <name>` nur dieser (Issue #3689). */
+function zuPruefende(reviewers, name) {
+  if (name === undefined) return reviewers;
+  const fehler = (meldung) => new BoardError(t("checkFehler", { meldung }));
+  if (name === true || name === "") throw fehler(t("optionOhneWert", { name: "reviewer" }));
+  const reviewer = reviewers.find((r) => r.name === name);
+  if (!reviewer) throw fehler(t("reviewerUnbekannt", { name }));
+  return [reviewer];
+}
+
+export function issueReviewCheck(args = {}, { config = loadConfig(), verfuegbar = kommandoVerfuegbar, probe = probelauf, env = process.env, stand } = {}) {
   // `--nur-pfad` faellt auf das Verhalten vor Issue #262 zurueck, fuer den Fall, dass
   // ein Probelauf zu teuer oder unerwuenscht ist. Das Feld `geprueft` macht in beiden
   // Faellen sichtbar, worauf sich die Aussage stuetzt.
   const nurPfad = args["path-only"] === true;
-  const pruefen = (r) => pruefeReviewer(r, { verfuegbar, probe, nurPfad });
-  const { reviewers, reviewStufen } = issueReviewConfig(config);
+  const pruefen = (r) => pruefeReviewer(r, { verfuegbar, probe, nurPfad, env, stand });
+  const { reviewers: alle, reviewStufen } = issueReviewConfig(config);
+  const reviewers = zuPruefende(alle, args.reviewer);
   // Fehlende Rollendateien aller Stufen (Issue #1381): Ein Pruefer ohne Rolle faellt im
   // Review aus — hier steht es vorher, auch wenn kein Reviewer konfiguriert ist.
   const rollen = fehlendeRollen(besetzungen(config, reviewStufen));
@@ -798,7 +833,7 @@ function materialAbschnitt(rahmen, werte) {
 const mitZeilenende = (text) => (text.endsWith("\n") ? text : `${text}\n`);
 
 // `Vorlage: <Pfad> — verbindlich | Anregung` (Issue #683); der Pfad darf in Backticks stehen.
-// Zeilenweise statt eines `^…$`-Ausdrucks mit m-Flag (sonarjs/slow-regex).
+// Zeilenweise statt eines `^…$`-Ausdrucks mit m-Flag (S5852).
 function vorlagePfad(...bodies) {
   for (const body of bodies) {
     if (body === null) continue;
@@ -1333,19 +1368,58 @@ function kartenStellen(body) {
   return stellen.length > 0 ? stellen.join(", ") : "?";
 }
 
-/** Der Grund der juengsten Abweisung (`Abgewiesen: <grund>`) an einer Karte, in einer Zeile; ohne Abweisung `null`. */
-function abweisungsGrund(kommentare) {
-  const gefunden = (kommentare ?? []).map((c) => leseMarker(c?.body)).findLast((m) => m?.sache === "abgewiesen");
-  if (!gefunden) return null;
-  const grund = gefunden.rest.replace(/^[\s:]+/, "").replaceAll(/\s+/g, " ").trim() || "?";
+/** Der Grund der belegten Abweisung (`Abgewiesen: <grund>`, Issue #3943) an einer Karte, in einer Zeile; ohne Abweisung `null`. */
+function abweisungsGrund(kommentare, body) {
+  const rest = abweisung(kommentare, body);
+  if (rest === null) return null;
+  const grund = rest.replace(/^[\s:]+/, "").replaceAll(/\s+/g, " ").trim() || "?";
   return grund.length <= GRUND_LAENGE ? grund : `${grund.slice(0, GRUND_LAENGE - 1).trimEnd()}…`;
+}
+
+const VERBLEIB_TEXT = Object.freeze({
+  [WEGE.behoben]: "verbleibBehoben", [WEGE.entfallen]: "verbleibEntfallen", [WEGE.abgedeckt]: "verbleibAbgedeckt", [WEGE.zusammenfuehren]: "verbleibZusammen",
+});
+
+/** Der Verbleib einer vom Kit aufgeraeumten Aufgabe in Worten. */
+function verbleibText({ weg, ziel, offen }) {
+  if (weg === null) return t("verbleibUnlesbar");
+  return t(VERBLEIB_TEXT[weg], { ziel: ziel ?? "?", lage: t(offen ? "verbleibOffen" : "verbleibErledigt") });
+}
+
+/**
+ * Liest die Zielaufgaben eines Verbleibs, jede einmal, mit der Spalte aus den Spaltenlisten: GitHub nennt sie
+ * an der Karte nicht, und eine archivierte Karte steht in keiner Liste. Was sich nicht lesen laesst, ist `null`.
+ */
+function zielLeser(board, spalten) {
+  const gelesen = new Map();
+  return async (nummer) => {
+    if (!gelesen.has(nummer)) {
+      const karte = await board.getIssue(nummer).catch(() => null);
+      gelesen.set(nummer, karte && { ...karte, id: nummer, status: spalten.get(nummer) ?? null });
+    }
+    return gelesen.get(nummer);
+  };
+}
+
+/** Die Zeile einer erledigten Fundkarte: abgewiesen vom Menschen oder aufgeraeumt vom Kit (Issue #3745); sonst `null`. */
+async function erledigteZeile(karte, voll, lesen) {
+  const angaben = { nummer: karte.id, titel: ohneArtPraefix(karte.title), fundstelle: kartenStellen(voll?.body ?? karte.body) };
+  // Kommentar-Herkunft: geprueft in abweisungsGrund -- abweisung dahinter nimmt ueber nurVomKit nur Kommentare, die die Tafel dem Kit zuschreibt
+  const grund = abweisungsGrund(voll?.comments, voll?.body);
+  if (grund !== null) return t("fundkarteAbgewiesen", { ...angaben, grund });
+  // Kommentar-Herkunft: geprueft in verbleibAsync -- schrittLesen dahinter nimmt nur Kommentare, die vonKiBelegt dem Kit zuschreibt
+  const stand = await verbleibAsync({ id: karte.id, status: "done", comments: voll?.comments }, lesen);
+  return stand === null ? null : t("fundkarteAufgeraeumt", { ...angaben, verbleib: verbleibText(stand) });
 }
 
 /**
  * Die Fundkarten fuer den Auftrag von `code-review` und `auftragstreue` (Issue #2842, Plan #2837 E6, E9):
- * `{{FUNDKARTEN}}` nennt die offenen Karten mit `kit:review-finding` (Backlog, Ready, In progress,
- * In review) und die abgewiesenen in Done mit `kit:review-finding` oder `kit:repair`, je mit Nummer,
- * Titel, Fundstelle und bei der Abweisung ihrem Grund. `{{VERMERKTE_FUNDE}}` traegt hier `Keine.`;
+ * `{{FUNDKARTEN}}` nennt die offenen Fundkarten mit `kit:review-finding` oder `kit:fidelity-finding`
+ * (Backlog, Ready, In progress, In review; `istFundkarte`, Issue #3785) und die abgewiesenen in Done
+ * mit einem der beiden oder `kit:repair`, je mit Nummer,
+ * Titel, Fundstelle und bei der Abweisung ihrem Grund. Eine Aufgabe in Done mit einem der beiden Labels,
+ * die das Kit selbst aufgeraeumt hat, steht mit ihrem Verbleib da und nie als abgewiesen (Issue #3745,
+ * Plan #3737 E14): Die Buchung loest ihre Nummer zur offenen Zielaufgabe auf. `{{VERMERKTE_FUNDE}}` traegt hier `Keine.`;
  * mit `--open-cards` fuellt `vermerkteFundeWerte` die Nachpruefung der Vermerke (Plan #2669 A12, #2993). Den Vermerk selbst legt die
  * Kartenanlage an (kit/board/sicherheit.mjs, Issue #2992). Ein Board, das sich nicht lesen laesst, ist
  * `fundkarten-nicht-lesbar`: Ohne die Liste erkennt der Pruefer keinen bekannten Fund, und jede Karte
@@ -1353,20 +1427,22 @@ function abweisungsGrund(kommentare) {
  */
 async function fundkartenWerte(board) {
   const zeilen = [];
+  const spalten = new Map();
   try {
     for (const spalte of OFFENE_SPALTEN) {
       for (const karte of await board.listIssues(spalte)) {  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
-        if (!traegtLabel(karte, "reviewFinding")) continue;
+        if (karte.status === undefined || karte.status === spalte) spalten.set(nummerVon(karte.id), spalte);
+        if (!istFundkarte(karte)) continue;
         const body = karte.body ?? (await board.getIssue(String(karte.id)))?.body;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: ein Body fehlt nur bei manchen Trackern
         zeilen.push(t("fundkarteOffen", { nummer: karte.id, titel: ohneArtPraefix(karte.title), spalte, fundstelle: kartenStellen(body) }));
       }
     }
-    const erledigt = (await board.listIssues("done")).filter((k) => traegtLabel(k, "reviewFinding") || traegtLabel(k, "repair"));
+    const erledigt = (await board.listIssues("done")).filter((k) => istFundkarte(k) || traegtLabel(k, "repair"));
+    const lesen = zielLeser(board, spalten);
     for (const karte of erledigt) {
       const voll = await board.getIssue(String(karte.id));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
-      const grund = abweisungsGrund(voll?.comments);
-      if (grund === null) continue;
-      zeilen.push(t("fundkarteAbgewiesen", { nummer: karte.id, titel: ohneArtPraefix(karte.title), fundstelle: kartenStellen(voll?.body ?? karte.body), grund }));
+      const zeile = await erledigteZeile(karte, voll, lesen);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
+      if (zeile !== null) zeilen.push(zeile);
     }
   } catch (e) {
     return { fehler: { ok: false, fehler: "fundkarten-nicht-lesbar", grund: e.message } };
@@ -1430,6 +1506,7 @@ async function vermerkteFundeWerte(board, karten, { rollen, ref, wurzel }) {
   for (const k of fertig) {
     let kommentare;
     try {
+      // Kommentar-Herkunft: geprueft in vermerkeLesen -- ein Vermerk zaehlt nur mit dem Nachweis der Pruefrunde
       kommentare = await auftragKommentare(board, k.id, await board.getIssue(k.id));  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Board-Lesezugriffe nacheinander, die API drosselt
     } catch (e) {
       return { fehler: { ok: false, fehler: "vermerke-nicht-lesbar", id: k.id, grund: e.message } };
@@ -1487,7 +1564,8 @@ function startPruefer(args, config) {
   if (codeReview === Boolean(name)) fehlerStart(t("reviewerOderCodeReview"));
   if (codeReview) {
     if (!config.reviewCommand) fehlerStart(t("codeReviewOhneKommando"));
-    const pruefer = { name: "reviewCommand", kind: "command", command: config.reviewCommand, lesegrenze: config.reviewLesegrenze, env: config.reviewEnv };
+    const pruefer = { name: "reviewCommand", kind: "command", command: config.reviewCommand, lesegrenze: config.reviewLesegrenze, env: config.reviewEnv,
+      family: config.reviewFamily, model: config.reviewModel };
     return { ...pruefer, familie: prueferFamilie(config), felder: FELDER_EINGESTELLT };
   }
   const { reviewers } = issueReviewConfig(config);
@@ -1551,9 +1629,12 @@ function ausfallGrund(res) {
  * Mit `--timeout-min <n>` beendet das Kit den Pruefer nach n Minuten und meldet `zeitgrenze`,
  * ebenfalls ohne Ausgabedatei (Issue #1991, Plan #1988, E3). Der Pruefer laeuft mit der knappen
  * Umgebung aus `prueferUmgebung`, ohne die Zugangsschluessel des Aufrufers (Issue #2744); was der
- * Eintrag in `env` nennt, kommt hinzu (Issue #2760).
+ * Eintrag in `env` nennt, kommt hinzu (Issue #2760). Ohne Erlaubnis des Menschen fuer genau diesen
+ * Aufruf startet nichts: `fehler: "nicht-erlaubt"` mit dem Grund aus dem Baustein (Issue #3695).
  */
-export function issueReviewStart(args, { config = loadConfig(), spawn = spawnSync, verfuegbar = kommandoVerfuegbar, env = process.env } = {}) {
+export function issueReviewStart(args, {
+  config = loadConfig(), spawn = spawnSync, verfuegbar = kommandoVerfuegbar, env = process.env, wurzel, stand,
+} = {}) {
   const pruefer = startPruefer(args, config);
   const auftrag = pflichtwert(args, "brief");
   const ausgabe = pflichtwert(args, "output");
@@ -1563,7 +1644,7 @@ export function issueReviewStart(args, { config = loadConfig(), spawn = spawnSyn
   // Ohne bestimmbare Familie oder Leseschutz startet nichts, und die Antwort nennt das Feld (Issue #2602).
   const fehlt = fehlendeAngabe(pruefer, pruefer.felder);
   if (fehlt) return { ok: false, reviewer, ...fehlt };
-  const start = startArgumente(pruefer.command, pruefer.lesegrenze);
+  const start = startPruefen(pruefer.command, pruefer.lesegrenze);
   if (start.fehler) return { ok: false, reviewer, ...start };
   const prompt = liesDatei(auftrag);
   if (prompt === null) return { ok: false, reviewer, fehler: "auftrag-fehlt", pfad: auftrag };
@@ -1572,7 +1653,9 @@ export function issueReviewStart(args, { config = loadConfig(), spawn = spawnSyn
 
   const optionen = { input: prompt, encoding: "utf-8", env: prueferUmgebung(env, pruefer.familie, pruefer.env), maxBuffer: START_PUFFER };
   if (timeout !== undefined) optionen.timeout = timeout;
-  const res = spawn(pfad, start.argumente, optionen);
+  const erlaubnis = erlaubnisStand(pruefer, pfad, { env, wurzel, stand });
+  if (erlaubnis.stand !== STAENDE.ERLAUBT) return { ok: false, reviewer, fehler: "nicht-erlaubt", grund: erlaubnis.meldung };
+  const res = spawn(erlaubnis.aufruf.programm, erlaubnis.aufruf.argumente, optionen);
   if (timeout !== undefined && (res.error?.code === "ETIMEDOUT" || (res.status === null && res.signal === "SIGTERM"))) {
     return { ok: false, reviewer, fehler: "zeitgrenze", grund: t("zeitgrenze", { minuten: timeout / 60_000 }) };
   }
@@ -1638,6 +1721,7 @@ const tagVon = (zeit) => /^\d{4}-\d{2}-\d{2}/.exec(String(zeit ?? ""))?.[0] ?? n
  * passenden Nachweis — fremd, nachtraeglich geaendert oder eine weitere Kopie eines echten — setzt
  * nichts fort; ohne `nachweise` ist keiner nachgewiesen.
  */
+// Kommentar-Herkunft: geprueft in nachgewiesen -- eine Runde zaehlt nur mit Nachweis; eine fremde Einarbeitung kann nur anhalten
 export function liegengebliebeneRunde({ body = "", comments = [], bodyGeaendertAm = null, nachweise = [] } = {}) {
   const kommentare = Array.isArray(comments) ? comments : [];
   const index = kommentare.findLastIndex((k) => Object.hasOwn(RUNDEN_KOEPFE, rundenKopf(k)?.sache ?? ""));
@@ -1697,6 +1781,7 @@ export async function issueReviewResume(args, { tracker = null, nachweise = (id)
   if (!id) throw new BoardError(t("resumeOhneId"));
   const board = tracker ?? resolveTracker(loadConfig());
   const karte = await board.getIssue(String(id));
+  // Kommentar-Herkunft: geprueft in liegengebliebeneRunde -- sie nimmt eine Runde nur mit Nachweis
   return {
     id: String(id),
     ...liegengebliebeneRunde({
@@ -1705,9 +1790,26 @@ export async function issueReviewResume(args, { tracker = null, nachweise = (id)
   };
 }
 
+/**
+ * Traegt den Ausfall eines nicht erlaubten Pruefers in die Sammelmeldung des Laufs ein (Issue #3698,
+ * Plan #3687 E11) und gibt `antwort` unveraendert zurueck. Nur in einem Lauf (`KIT_NIGHT_RUN`); die
+ * Ablage ist die der Hauptkopie, auch aus einem Worktree. Ein Fehlschlag steht auf stderr.
+ */
+async function ausfallEintragen(antwort) {
+  const lauf = (process.env.KIT_NIGHT_RUN ?? "").trim();
+  if (antwort.fehler !== "nicht-erlaubt" || lauf === "") return antwort;
+  try {
+    const { eintragen } = await import("./sammelmeldung.mjs");
+    eintragen({ id: lauf, root: nachweisWurzel(configWurzel()) }, ausfallEintrag({ pruefer: antwort.reviewer, grund: antwort.grund }));
+  } catch (err) {
+    process.stderr.write(`${ausfallNichtGemeldet(antwort.reviewer, err)}\n`);
+  }
+  return antwort;
+}
+
 // `pruefauftrag` und `start`: Ein Aufruffehler wirft und wird zu fail, eine Antwort mit
 // `ok: false` gibt der Befehl aus und endet mit Exit 1.
-async function antwortMitExit(befehl) {
+async function antwortMitExit(befehl, { immerNull = false } = {}) {
   let antwort;
   try {
     antwort = await befehl();
@@ -1716,14 +1818,14 @@ async function antwortMitExit(befehl) {
     throw err;
   }
   out(antwort);
-  if (!antwort.ok) process.exitCode = 1;
+  if (!immerNull && !antwort.ok) process.exitCode = 1;
 }
 
 // Die Hilfe kommt vom Einstieg herein: Sie steht dort, und ein Import von dort waere ein Zyklus.
 export async function dispatchIssueReview(command, args, hilfe) {
   switch (command) {
     case "review-brief": return antwortMitExit(() => issueReviewPruefauftrag(args));
-    case "start": return antwortMitExit(() => issueReviewStart(args));
+    case "start": return antwortMitExit(() => ausfallEintragen(issueReviewStart(args)));
     case "reviewers": return out(issueReviewReviewers(args));
     // Der Pruefer des selbsttaetigen Code-Reviews (Issue #2538, Plan #2533 E2).
     case "code-reviewer":
@@ -1733,14 +1835,26 @@ export async function dispatchIssueReview(command, args, hilfe) {
         if (err instanceof BoardError) return fail(err.message);
         throw err;
       }
-    case "check": return out(issueReviewCheck(args));
+    // Eine Auskunft: Exit 1 gibt es nur beim Aufruffehler, etwa einem unbekannten --reviewer (Issue #3689).
+    case "check": return antwortMitExit(() => issueReviewCheck(args), { immerNull: true });
     // Die liegengebliebene Pruefrunde (Issue #2666, Plan #2658 E7).
     case "resume": return antwortMitExit(async () => ({ ok: true, ...(await issueReviewResume(args)) }));
     case "matrix": return out(issueReviewMatrix());
+    // Die Artenliste, die jedes Review braucht, in beiden Ausgaben (Issue #3913, Plan #3905 E5).
+    case "kinds": return out(arten());
+    // Der unveraenderliche Stand, den Material, Urteil und Nachweis nennen (Issue #3713).
+    case "security-state": {
+      const { pruefstandBilden } = await import("./sicherheit.mjs");
+      return antwortMitExit(() => ({ ok: true, ...pruefstandBilden() }));
+    }
     // Die Auswertung der Sicherheitspruefung vor dem Push (Issue #1992, Plan #1988 E6, E7).
     case "security-result": {
       const { securityResult, sicherheitNachweisSchreiben } = await import("./sicherheit.mjs");
-      return antwortMitExit(() => ({ ok: true, ...sicherheitNachweisSchreiben(args, securityResult(args, { config: loadConfig() })) }));
+      return antwortMitExit(() => {
+        const urteil = securityResult(args, { config: loadConfig() });
+        // Das Urteil ueber einen Teil des Materials bescheinigt keinen Stand (Issue #3714).
+        return { ok: true, ...(args["without-proof"] === undefined ? sicherheitNachweisSchreiben(args, urteil) : urteil) };
+      });
     }
     // Die Auswertung des nachgeholten Reviews nach einem Hotfix (Issue #2055, Plan #2038 E3).
     case "review-result": {

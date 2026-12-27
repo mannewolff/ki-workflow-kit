@@ -34,7 +34,7 @@ ist der Absatz zu seinem Schritt.
 - `publish-run.md` — in Pro mit gesetztem `KIT_PUBLISH_RUN`, Abschnitt „Im Veröffentlichungslauf“, vor Schritt 1.
 - `return-point.md` — in Pro in Schritt 3, nach dem Vorab-Halt.
 - `short-path.md` — in Pro nach Schritt 3, Abschnitt „Der kurze Weg“, vor dem Worktree.
-- `catch-up.md` — in Schritt 5, vor Schritt 6.
+- `catch-up.md` — in Schritt 5, vor Schritt 6, und in Schritt 7 mit Build-Dienst.
 - `flaky.md` — in Schritt 6, nach dem grünen Lauf.
 
 ## Ablauf
@@ -85,7 +85,7 @@ node .claude/kit/board.mjs code delivery end --base <sha origin/<productionBranc
 
 `<sha origin/<mainBranch>>` ist der Stand aus Schritt 3, der veröffentlicht werden sollte; ab dem
 Release-Commit in Schritt 7 steht dort dessen Hash. `<Modell der Sitzung>` ist die Modellkennung der
-laufenden Sitzung, etwa `claude-opus-5-5`. Scheitert einer dieser Aufrufe, steht das als eine Zeile
+laufenden Sitzung, etwa `claude-opus-5-6`. Scheitert einer dieser Aufrufe, steht das als eine Zeile
 im Bericht und hält nichts auf.
 
 ### 3. CI-Status prüfen (Gate — vor dem Release)
@@ -339,6 +339,14 @@ dort und wird hier nicht wiederholt. Jedes Ende dieses Ablaufs ohne Push auf
 `<mainBranch>` — Rot, Fristablauf, abgewiesener Push — endet hier ohne PR, weiter mit
 Schritt 8. Ohne `pushCheck` im Build-Dienst bleibt es beim direkten Push oben.
 
+**Davor die Sicherheitsprüfung** (Issue #3724): Nach dem Release-Commit und vor dem Push auf den
+Prüfzweig fährt der Skill `.claude/skills/push-main/sicherheit.md` mit dem Anker
+`origin/<mainBranch>`; ohne Urteil für diesen Baum weist der Push auf `<mainBranch>` ab.
+`gruen`: weiter mit dem Push. `kritisch`: kein Push, kein PR, weiter mit Schritt 8. `ausfall`:
+Der Skill fragt wie dort; nur nach einem ausdrücklichen `ja` trägt der Push auf `<mainBranch>`
+`--with-human-word`, und Schritt 12 nennt das mit dem Grund. Jede andere Antwort endet wie
+`kritisch`. Den Bericht und den Fall nach dem Nachholen beschreibt `catch-up.md`, „Zu Schritt 7“.
+
 **Keine eigene Meldung für diesen Push** (Plan #1831, E11).
 Der Push des Release-Commits wird nicht zusätzlich als Übertragung gemeldet, auf keinem der beiden
 Wege: Der Release-Commit trägt kein `(Issue #N)`, und mehr geht hier nicht hinaus. Die Meldung aus
@@ -472,7 +480,7 @@ und den Tag setzt er ebenfalls selbst.
 Davor nennt die Rückmeldung jede `Gewackelt:`-Zeile des Prüflaufs unverändert und die Karte
 der Sammelmeldung aus `flaky.md`. Ohne sie und ohne Reparaturkandidaten entfällt der Absatz.
 
-Dazu nennt sie jede Zeile `Reparaturkandidat:` aus
+**Pro.** Dazu nennt sie jede Zeile `Reparaturkandidat:` aus
 `pro run effectiveness -- candidates` (Schritt 6).
 
 Sie nennt die Strenge in der Zeile `zeile` aus `config strictness` (vor Schritt 6). Lief das

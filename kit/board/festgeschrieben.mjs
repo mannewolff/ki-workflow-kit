@@ -256,9 +256,9 @@ const SCHLIESSEND = new Set([")", "]", "}"]);
 const istZeichen = (token, wert) => token?.art === "zeichen" && token.wert === wert;
 
 /** Ueberspringt einen Ausdruck bis zum naechsten `,` oder zur schliessenden Klammer auf seiner Ebene. */
-function ueberspringen(liste, i) {
+function ueberspringen(liste, ab) {
   let tiefe = 0;
-  for (; i < liste.length; i += 1) {
+  for (let i = ab; i < liste.length; i += 1) {
     const token = liste[i];
     if (token.art !== "zeichen") continue;
     if (tiefe === 0 && (token.wert === "," || SCHLIESSEND.has(token.wert))) return { wert: UNLESBAR, weiter: i };

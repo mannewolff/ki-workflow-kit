@@ -194,11 +194,11 @@ const spracheJetzt = () => (namen ? namen.prozessSprache() : "de");
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.6.0";
+const KIT_VERSION = "6.7.0";
 
 // Die Variablen, die der Runner seinen Sessions setzt (Issue #1282), aus dem Blatt-Modul
-// neben session.mjs. Fehlt der Nachbar, bleibt die Umgebung, wie sie ist.
-const { ohneLaufVariablen = (env) => ({ ...env }) } = await import("./night/laufvariablen.mjs").catch(() => ({}));
+// kit/board/laufvariablen.mjs. Fehlt der Nachbar, bleibt die Umgebung, wie sie ist.
+const { ohneLaufVariablen = (env) => ({ ...env }) } = await import("./board/laufvariablen.mjs").catch(() => ({}));
 
 // Die feste Liste der fehlenden Ausstattung (Issue #3132, Plan #3123, E8). Fehlt der Nachbar, erkennt
 // der Lauf keine Zeile `Fehlende Ausstattung:`, und jede rote Testdatei bleibt Ursache.
@@ -1612,7 +1612,7 @@ function hilfe() {
     fullChecksVorgabe: 3,
     fullChecksDirEnv: "KIT_FULL_CHECKS_DIR",
     // Aus Segmenten wie TEMP_ORTE: Die Hilfe nennt den Ort nur, sie beschreibt ihn nicht.
-    fullChecksOrt: `${posix.join("/tmp", "claude-<uid>", "kit-prueflaeufe")}, on Windows <tmpdir>/kit-prueflaeufe`,
+    fullChecksOrt: `${posix.join("/tmp", "claude-<uid>", "kit-prueflaeufe")}, on Windows <tmpdir>/kit-prueflaeufe`,  // eslint-disable-line no-restricted-syntax -- S5443: die Hilfe nennt den Ort nur
     fullChecksTaktS: 2,
     fullChecksHeldEnv: "KIT_FULL_CHECKS_HELD",
     ohnePlaetze: OHNE_PLAETZE.art,
@@ -4820,25 +4820,30 @@ export function blobHashes(pfade, root = wurzel()) {
  * Der Baum, den ein Commit des Arbeitsverzeichnisses unter `root` haette (Issue #3661, Plan #3649, E10):
  * Der Release-Commit entsteht erst nach Prueflauf und Sicherheitspruefung, und `push --to main`
  * vergleicht seinen Baum mit diesem. Gerechnet wird ueber einen eigenen Index, der echte bleibt
- * unberuehrt: jede versionierte Datei, wie sie auf der Platte liegt, dazu jede unversionierte, nicht
- * ignorierte gewoehnliche Datei ausserhalb von `.claude/` — dort legt das Kit seine Laufzeitdateien ab,
- * auch in einem Projekt, das sie nicht ignoriert. Scheitert ein Schritt, `null`: kein Nachweis.
+ * unberuehrt: jede versionierte Datei, wie sie auf der Platte liegt, auch eine neue, die im echten Index
+ * schon gestagt ist (Issue #3719), dazu jede unversionierte, nicht ignorierte gewoehnliche Datei ausserhalb
+ * von `.claude/` — dort legt das Kit seine Laufzeitdateien ab, auch in einem Projekt, das sie nicht
+ * ignoriert. Scheitert ein Schritt, `null`: kein Nachweis.
  */
 export function arbeitsbaumHash(root = wurzel()) {
   let ordner = null;
   try {
     ordner = mkdtempSync(join(systemTmp(), "kit-baum-"));
     const env = { ...umgebungsVariablen(), GIT_INDEX_FILE: join(ordner, "index") };
-    const gitMit = (cwd, args, input) => {
-      const res = gitSpawn(args, { cwd, encoding: "utf-8", env, maxBuffer: 1024 * 1024 * 1024, ...(input === undefined ? {} : { input }) });
+    const gitMit = (cwd, args, input, umgebungGit = env) => {
+      const res = gitSpawn(args, { cwd, encoding: "utf-8", env: umgebungGit, maxBuffer: 1024 * 1024 * 1024, ...(input === undefined ? {} : { input }) });
       if (res?.status !== 0) throw new Error(`git ${args[0]}: ${(res?.stderr ?? "").trim()}`);
       return res.stdout;
     };
     const oben = gitMit(root, ["rev-parse", "--show-toplevel"]).trim();
     gitMit(oben, ["read-tree", "HEAD"]);
     gitMit(oben, ["add", "-u"]);
-    const neu = gitMit(oben, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((pfad) => {
-      if (pfad === "" || /(^|\/)\.claude\//.test(pfad)) return false;
+    // Gegen den echten Index; ohne `--no-renames` fehlte eine nach `.claude/` umbenannte Datei.
+    const gestagt = gitMit(oben, ["diff", "--cached", "--no-renames", "--diff-filter=A", "--name-only", "-z", "HEAD"], undefined, umgebungsVariablen())
+      .split("\0").filter((pfad) => pfad !== "" && lstatSync(join(oben, pfad), { throwIfNoEntry: false }) !== undefined);
+    const unversioniert = gitMit(oben, ["ls-files", "--others", "--exclude-standard", "-z"])
+      .split("\0").filter((pfad) => pfad !== "" && !/(^|\/)\.claude\//.test(pfad));
+    const neu = [...new Set([...gestagt, ...unversioniert])].filter((pfad) => {
       const st = lstatSync(join(oben, pfad));
       return st.isFile() || st.isSymbolicLink();
     });
@@ -7510,8 +7515,11 @@ async function ausfuehren(args) {
  * Eigene Funktion, damit `ausfuehren` zeigt, wo die Kommandos beginnen: Ein
  * uebernommenes Ergebnis endet vorher und faehrt keines.
  */
-async function kommandosFahren({ auswahl, args, env, zeitpunkt, hashes, baum, ohneBlobs = null, configHash, startNs, vorige, rote = null, behalten = null, bereichsabgleich = null, platz = null, plaetze = null }) {
+async function kommandosFahren({ auswahl, args, env, zeitpunkt: startZeitpunkt, hashes: startHashes, baum, ohneBlobs = null, configHash, startNs, vorige, rote = null, behalten = null, bereichsabgleich = null, platz = null, plaetze = null }) {
   const grenzeMs = pruefdauerObergrenzeMs();
+  // Beide ruecken nach einem Richtigstellen oder Nachformatieren auf den neuen Stand.
+  let zeitpunkt = startZeitpunkt;
+  let hashes = startHashes;
 
   // Woher die Zeilen dieses Laufs im Protokoll stammen (Issue #948). Einmal gebildet und
   // an jede Zeile gegeben, damit alle Zeilen EINES `run`-Aufrufs dieselbe Laufkennung
@@ -8243,7 +8251,7 @@ export function mitAbdeckung(cmd, ziel) {
 /**
  * Ob `text` eine verwertbare lcov-Datei ist: mindestens ein `SF:`-Block, und jeder schliesst mit
  * `end_of_record`. Eine abgeschnittene Datei — der Lauf brach beim Schreiben ab — zaehlt nicht.
- * Exportiert fuer `tools/abdeckung.mjs`, damit es genau eine Fassung der Regel gibt.
+ * SYNC: dieselbe Regel steckt in tools/codeanalyse/abdeckung.mjs, das nichts von hier laedt (Issue #4067).
  */
 export function lcovVerwertbar(text) {
   if (typeof text !== "string") return false;

@@ -12,7 +12,7 @@ Zusatz `(früherer Lauf vom …)` — sie steht für das Feld `gewackelt` an ein
 vorige Zusammenfassung. Dann, in dieser Reihenfolge:
 
 1. Die gewackelten Prüfungen mit Namen nennen, die `Gewackelt:`-Zeilen unverändert.
-2. Die Reparaturkandidaten holen und nennen (Plan #1395, E15):
+2. **Pro.** Die Reparaturkandidaten holen und nennen (Plan #1395, E15):
 
    ```bash
    node .claude/kit/board.mjs pro run effectiveness -- candidates
@@ -40,13 +40,12 @@ vorige Zusammenfassung. Dann, in dieser Reihenfolge:
 
 `checks.mjs run` endet in diesem Fall mit Exitcode 0.
 
-**Ohne Wackler** ruft der Skill `pro run effectiveness -- candidates` ebenfalls, an
+**Pro.** **Ohne Wackler** ruft der Skill `pro run effectiveness -- candidates` ebenfalls, an
 derselben Stelle: Reparaturkandidaten ohne Wackler werden genannt, halten aber nicht an.
 
-**Wirksamkeit nicht installiert.** Der Skill ruft die Wirksamkeit nur über
-`node .claude/kit/board.mjs pro run effectiveness -- …` (Plan #1853, E2; Plan #2008, E3).
-Fehlt sie, gibt das Kommando allein die Zeile `<Auswertung>: nicht installiert` aus und endet
-mit 0. Der Skill zeigt sie unverändert, und der Schritt läuft weiter, ohne Fehler — eine Zeile
-je Schritt und Auswertung, Reparaturkandidaten gibt es dann keine, und der Eintrag nach
-einem Wackler steht ohne sie. Die weiteren Aufrufe derselben Auswertung in diesem Schritt
-entfallen; ein Schritt ist hier der ganze Durchlauf von `/merge-production`.
+**Wirksamkeit in Community.** Der Aufruf `candidates` läuft auch in Community, gibt dort allein
+die Zeile zu Pro aus und endet mit 0. Der Skill zeigt sie unverändert, und der Schritt läuft
+weiter — eine Zeile je Schritt und Auswertung. Reparaturkandidaten gibt es dann keine, und der
+Eintrag nach einem Wackler steht ohne sie. Die weiteren Aufrufe derselben Auswertung in diesem
+Schritt entfallen; ein Schritt ist hier der ganze Durchlauf von `/merge-production`. Dasselbe
+gilt in Pro bei der Zeile `<Auswertung>: nicht installiert`, wenn die Datei fehlt.

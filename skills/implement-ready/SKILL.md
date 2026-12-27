@@ -7,10 +7,10 @@ user-invocable: true
 
 # Implement Ready
 
-Kapitel interaktiv: documents, implementation
+Kapitel interaktiv: documents, implementation, server
 Kapitel unbeaufsichtigt: documents, implementation, runner
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, implementation`, unbeaufsichtigt `Geladen: Kern, documents, implementation, runner`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, implementation, server`, unbeaufsichtigt `Geladen: Kern, documents, implementation, runner`.
 
 Schritt 5 des 8-Schritt-Prozesses: Die KI arbeitet die Ready-Issues sequenziell ab. Jedes Issue wird vollständig umgesetzt, lokal committet und nach In review verschoben, bevor das nächste beginnt.
 
@@ -43,6 +43,13 @@ Der Auftrag liefert in einem Zug das **Urteil** (`darf beginnen` oder `darf nich
 
 - **`beginnen`** — weiter mit Schritt 1.
 - **`bleibt`** — die Karte wird nicht bewegt und nicht kommentiert. Der Skill meldet den Grund aus dem Urteil, und der Lauf geht mit dem nächsten Issue weiter.
+- **`aufDemServer`** (Pro) — der Server ist der Rechner des Projekts, hier beginnt keine Umsetzung (Regel `R-server-start-request`). Für die Karte in Ready schreibt der Skill den Startauftrag; sie wird nicht bewegt und sonst nicht kommentiert:
+
+  ```bash
+  node .claude/kit/board.mjs issue start-request <id>
+  ```
+
+  Er nennt das Urteil mit dem Namen des Servers und geht mit dem nächsten Issue weiter, das ebenso seinen Auftrag und sein Urteil bekommt; nach dem letzten endet der Lauf, ohne etwas umgesetzt zu haben. Scheitert der Aufruf, nennt er dessen Grund dazu.
 - **`backlog`** — die Karte ist keine Umsetzungsaufgabe oder trägt eine offene Frage an einen Menschen. Der Kommentar, den der Auftrag unter „Kommentar fuer die Karte (woertlich)" liefert, geht unverändert ans Issue, danach zieht die Karte nach Backlog, und der Lauf geht mit dem nächsten Issue weiter:
 
   ```bash
@@ -104,8 +111,8 @@ Gelesen wird der Auftrag aus Schritt 0. Er trägt Aufgabe, Kommentare und Zusamm
 - Lang laufende Build-, Test- und Mutationstest-Kommandos (`mvn verify`, PIT, Testcontainers-ITs) mit explizit gesetztem, großzügigem Timeout aufrufen statt mit dem generischen Default — siehe die Timeout-Leitplanke in Regel `R-guardrail-generous-timeout`.
 - Einen im Hintergrund gestarteten Pflichtcheck vor Abschluss des Berichts immer aktiv abwarten — nie mit einer bloßen Ankündigung wie "ich melde mich, sobald der Lauf durch ist" enden, siehe die Leitplanke zum Hintergrund-Check in Regel `R-guardrail-waiting`.
 - Allgemeiner, und darum die Regel hinter der Zeile davor: **Keine Session endet mit laufender eigener Arbeit** — gleich welcher, nicht nur bei einem Pflichtcheck. Wer einen langen Lauf angestossen hat, wartet auf sein Ergebnis oder bricht ihn ab und meldet den Abbruch als Fehlschlag; eine Schlussmeldung, die nur sagt, dass noch gewartet wird, ist kein Abschluss, sondern der Fehlschlag selbst (Issue #754). Wer wartet, prueft dabei zweierlei: ob das Ergebnis da ist und ob der Lauf **noch existiert** — eine Warteschleife ohne die zweite Pruefung wartet im Fehlerfall ihre volle Laenge ab, und ein Lauf, den es nicht mehr gibt, ist ein Fehlschlag und wird als solcher gemeldet, nicht als Zeitablauf (Issue #983).
-- Ohne Aufsicht (gesetztes `KIT_AGENT_MODEL`) gibt es keine Hintergrundarbeit: Der Hook `bash-check` weist einen Bash-Aufruf mit `run_in_background` ab (Issue #1081) — den Befehl im Vordergrund aufrufen und auf ihn warten. Interaktiv bleibt Hintergrundarbeit erlaubt.
-- Meldet `checks.mjs run` `Pruefung festgefahren:` (Exitcode 3), endet die Sitzung ohne weitere Änderung: kein Fix, kein weiterer Lauf, kein Commit, kein Bericht. Die Bremse greift nur unbeaufsichtigt; den Rest — Stash, Vermerk `## Nachtlauf: an einer Pruefung festgefahren`, Backlog — übernimmt der Runner. Interaktiv meldet derselbe Lauf nur `Hinweis: festgefahren an …`, und der Mensch entscheidet.
+- **Pro.** Ohne Aufsicht (gesetztes `KIT_AGENT_MODEL`) gibt es keine Hintergrundarbeit: Der Hook `bash-check` weist einen Bash-Aufruf mit `run_in_background` ab (Issue #1081) — den Befehl im Vordergrund aufrufen und auf ihn warten. Interaktiv bleibt Hintergrundarbeit erlaubt.
+- **Pro.** Meldet `checks.mjs run` `Pruefung festgefahren:` (Exitcode 3), endet die Sitzung ohne weitere Änderung: kein Fix, kein weiterer Lauf, kein Commit, kein Bericht. Die Bremse greift nur unbeaufsichtigt; den Rest — Stash, Vermerk `## Nachtlauf: an einer Pruefung festgefahren`, Backlog — übernimmt der Runner. Interaktiv meldet derselbe Lauf nur `Hinweis: festgefahren an …`, und der Mensch entscheidet.
 
 **Nur die Tests des Pakets laufen lassen.** Die volle Suite ist der teuerste Einzelposten einer Session — sie mehrfach zu starten, kostet Minuten und bringt nichts dazu:
 

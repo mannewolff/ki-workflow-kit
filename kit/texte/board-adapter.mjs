@@ -98,6 +98,8 @@ export const TEXTE = Object.freeze({
     issueFehlt: "Issue {id} nicht gefunden",
     direktOhneNummer: "Direktes Anlegen lieferte keine Board-Nummer — die Instanz kennt 'direct' offenbar nicht. "
       + "Die Toolbox-Instanz aktualisieren; dann legt sie direkt ins Backlog an.",
+    startauftragZugang: "Startaufträge zählen nur mit einem Zugang des Kits an der Aufgabentafel; dieser Rechner hat keinen, oder die Tafel nannte seine Art nicht. Den Pfad der Datei nennt `node .claude/kit/board.mjs doctor` unter „Zugang des Kits“.",
+    startauftragKonto: "Startaufträge zählen nur vom eigenen Konto; die Anmeldung auf diesem Rechner nannte keines.",
     routeUnbekannt: "Die Toolbox-Instanz kennt die Route PATCH {pfad} nicht (HTTP {status}) — Kommentare lassen sich dort nicht ersetzen.",
     labelNichtDefiniert: "Label '{name}' ist am Board nicht definiert. Die Definition muss einmal je Board angelegt werden "
       + "({route}), danach setzt und entfernt die Automatik sie.",
@@ -190,6 +192,8 @@ export const TEXTE = Object.freeze({
     issueFehlt: "Issue {id} not found",
     direktOhneNummer: "Direct creation returned no board number — the instance apparently does not know 'direct'. "
       + "Update the Toolbox instance; it then creates straight into the backlog.",
+    startauftragZugang: "Start requests count only with the kit's access to the task board; this computer has none, or the board did not name its kind. `node .claude/kit/board.mjs doctor` names the path of the file under the kit's access.",
+    startauftragKonto: "Start requests count only from the own account; the login on this computer named none.",
     routeUnbekannt: "The Toolbox instance does not know the route PATCH {pfad} (HTTP {status}) — comments cannot be replaced there.",
     labelNichtDefiniert: "Label '{name}' is not defined on the board. The definition must be created once per board "
       + "({route}); after that the automation sets and removes it.",

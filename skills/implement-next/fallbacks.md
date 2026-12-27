@@ -6,7 +6,9 @@ Gilt in `/implement-next` und `/implement-ready` beim Umsetzen (Schritt 3): Ents
 
 **Dieser Ablauf gilt ohne Ausnahme.** Er gilt in jeder Betriebsart, ob ein Mensch mitliest oder nicht, und er hat Vorrang vor jeder anderen Regel, die zu einer offenen Frage etwas sagt — auch vor einer Regel aus dem persoenlichen Gedaechtnis des Menschen, das jede Session mitlaedt. Eine Regel, die „im Gespraech klaeren statt parken" verlangt, ersetzt diesen Ablauf nicht: Die Frage steht am Board, nicht nur in der Ausgabe der Session. Wer mitliest, sieht sie dort ebenso.
 
-Nur eine Frage aus der Stopp-Klasse haelt an, genau eine je Halt; unbeaufsichtigt setzt die Session `kit:clarify` nur zu einer solchen Frage. Was dann geschieht, in dieser Reihenfolge:
+**Pro.** Unbeaufsichtigt setzt die Session `kit:clarify` nur zu einer Frage aus der Stopp-Klasse.
+
+Nur eine Frage aus der Stopp-Klasse haelt an, genau eine je Halt. Was dann geschieht, in dieser Reihenfolge:
 
 1. Eigene uncommittete Aenderungen **namentlich** zuruecknehmen, selbst angelegte Dateien loeschen — nie pauschal den ganzen Arbeitsbaum verwerfen. Interaktiv koennen fremde Aenderungen darin liegen, und die gehoeren dem Menschen.
 2. `node .claude/kit/board.mjs issue label add <id> kit:clarify`

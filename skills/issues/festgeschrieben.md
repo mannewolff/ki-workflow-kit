@@ -26,7 +26,7 @@ node .claude/kit/board.mjs issue pinned-coverage <plan>
 Die Ausgabe nennt die Stellen, die noch kein Paket trägt.
 
 - **Interaktiv:** Gibt es Stellen ohne Treffer — keine Aufgabe nennt sie —, zeigt die Sitzung sie dem Menschen mit der vorgesehenen Zuordnung (ein Test an jedes Paket, eine Text- oder Verweis-Stelle an keines) und fragt, ob sie so vergeben werden oder ein bestimmtes Paket sie bekommt. Ein genanntes Paket bekommt die Stelle über `issue update`; danach vergibt `--fix` den Rest.
-- **Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): keine Rückfrage. Die Stellen ohne Treffer stehen je eine Zeile im Bericht der Stufe.
+- **Pro.** **Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): keine Rückfrage. Die Stellen ohne Treffer stehen je eine Zeile im Bericht der Stufe.
 
 Dann vergibt das Kommando die fehlenden Stellen selbst:
 

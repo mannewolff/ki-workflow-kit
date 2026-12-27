@@ -181,6 +181,12 @@ export const EINSTELLUNGEN_IN_BEREICHEN = Object.freeze({
   "pacer.stage3": tech("selbsttaetig", paar(
     "Ob der Taktgeber die Umsetzung freigegebener Aufgaben von selbst startet; freigeben, veröffentlichen und in die Produktion übertragen bleibt beim Menschen.",
     "Whether the pacer starts implementing approved tasks on its own; approving, publishing and transferring to production stay with the human.")),
+  "pacer.followUps": tech("selbsttaetig", paar(
+    "Ob die KI Nacharbeiten aus ihren eigenen Prüfungen selbst erledigt, ohne dass du jede einzeln freigibst; geht nur, wenn sie auch umsetzt.",
+    "Whether the AI takes care of follow-up work from its own checks itself, without you approving each one; only possible when it also implements.")),
+  "pacer.followUpsCostShare": tech("selbsttaetig", paar(
+    "Wie viel vom Kostenrahmen am Tag höchstens auf diese Nacharbeiten entfällt, in Prozent.",
+    "How much of the cost limit per day may go to this follow-up work at most, in percent.")),
   "pacer.preparation": tech("selbsttaetig", paar(
     "Ob der Taktgeber neue Ideen klärt, offene Fragen mit Empfehlung vorbereitet und Antworten einarbeitet, auch ohne Fernbetrieb; entscheiden bleibt beim Menschen.",
     "Whether the pacer clarifies new ideas, prepares open questions with a recommendation and works in answers, even without remote operation; deciding stays with the human.")),
@@ -199,6 +205,9 @@ export const EINSTELLUNGEN_IN_BEREICHEN = Object.freeze({
     "Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe.",
     "The computer the pacer runs on, the same for all computers of the project."),
   paar("Kein Rechner; der Taktgeber läuft nirgends.", "No computer; the pacer runs nowhere.")),
+  "pacer.projectMachine": tech("selbsttaetig", paar(
+    "Ob nur der Rechner des Taktgebers Aufgaben dieses Projekts umsetzt; jeder andere Rechner beginnt eine Umsetzung dann dort.",
+    "Whether only the computer of the pacer implements tasks of this project; every other computer then starts an implementation there.")),
   "night.chain.transitions.implementationPreparation": tech("selbsttaetig", paar(
     "Ob der automatische Durchlauf nach dem Umsetzen von selbst das Veröffentlichen vorbereitet; veröffentlicht wird dabei nichts.",
     "Whether the automatic run prepares publication on its own after implementing; nothing is published by this.")),

@@ -15,17 +15,17 @@ Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` u
 Schritt 2 des 8-Schritt-Prozesses: Die KI erstellt einen Plan. Der Plan wird zur Diskussion gestellt, nicht zur Implementierung.
 
 ## Unbeaufsichtigt
-Erkennungsmerkmal ist **gesetztes `KIT_AGENT_MODEL`** und ausdrücklich kein zweites Signal — dieselbe Bedingung wie in `/issue-review`, Abschnitt „Ablauf". Der Runner stellt dem Auftrag zwar einen Satz voran, der die Betriebsart benennt. **Maßgeblich bleibt allein `KIT_AGENT_MODEL`; der Hinweis im Prompt wiederholt es nur** — sein Fehlen ist keine Entwarnung.
+**Pro.** Erkennungsmerkmal ist **gesetztes `KIT_AGENT_MODEL`** und ausdrücklich kein zweites Signal — dieselbe Bedingung wie in `/issue-review`, Abschnitt „Ablauf". Der Runner stellt dem Auftrag zwar einen Satz voran, der die Betriebsart benennt. **Maßgeblich bleibt allein `KIT_AGENT_MODEL`; der Hinweis im Prompt wiederholt es nur** — sein Fehlen ist keine Entwarnung.
 
-Unbeaufsichtigt startet den Skill der Runner mit `node .claude/kit/night.mjs --chain`, je Fachplan mit dem Label `kit:night` eine frische Session mit `/techplan #N` gegen das `[Requirement]`-Issue — erste Stufe der Kette, die Prüfung des Plans und der Schnitt in Arbeitspakete folgen in derselben Kette.
+**Pro.** Unbeaufsichtigt startet den Skill der Runner mit `node .claude/kit/night.mjs --chain`, je Fachplan mit dem Label `kit:night` eine frische Session mit `/techplan #N` gegen das `[Requirement]`-Issue — erste Stufe der Kette, die Prüfung des Plans und der Schnitt in Arbeitspakete folgen in derselben Kette.
 
-**Unbeaufsichtigt wird nicht gefragt — in keiner Lage.** Das gilt für die Bahn (Schritt 0), für jede Unklarheit in der Anforderung (Schritt 1) und für die Diskussion des Plans (Schritt 4). Eine Session, die auf eine Antwort wartet, ist vom Runner nicht von einem Fehlschlag zu unterscheiden. Diese Regel gilt für **jeden unbeaufsichtigten Lauf**, nicht nur für diesen Runner — auch dann, wenn ein anderer Runner den Skill startet.
+**Pro.** **Unbeaufsichtigt wird nicht gefragt — in keiner Lage.** Das gilt für die Bahn (Schritt 0), für jede Unklarheit in der Anforderung (Schritt 1) und für die Diskussion des Plans (Schritt 4). Eine Session, die auf eine Antwort wartet, ist vom Runner nicht von einem Fehlschlag zu unterscheiden. Diese Regel gilt für **jeden unbeaufsichtigten Lauf**, nicht nur für diesen Runner — auch dann, wenn ein anderer Runner den Skill startet.
 
-**Offene Verträge unbeaufsichtigt.** Trägt der Plan einen offenen Vertrag (Schritt 3), entscheidet die Sitzung nur die eigene Seite (Regel `R-only-stop-class-halts`): Sie passt den Plan an, trägt im V-Eintrag `Entschieden: Plan angepasst` mit dem Vermerk ein, dass sie entschieden hat, und hält die Entscheidung als E-Eintrag mit der Zeile `Gemeldet: Vertrag nach außen` fest. Das andere Repo ändert sie nie; eine Vertragsfrage entsteht nicht, und `issue check-form` nimmt den Vertrag an. `Entschieden:` mit `anderes Repo zieht nach` oder `Abweichung angenommen` schreibt nur, wer die Antwort des Menschen hat — unbeaufsichtigt nie die Sitzung. Eine Stopp-Frage steht unter `## Offene Fragen` — daran hält die Kette nach der Prüfung des Plans an, bevor `/issues` Pakete schneidet; ein weiterer Eintrag dort wird beim nächsten Halt gestellt: Jeder Halt trägt genau eine Frage.
+**Pro.** **Offene Verträge unbeaufsichtigt.** Trägt der Plan einen offenen Vertrag (Schritt 3), entscheidet die Sitzung nur die eigene Seite (Regel `R-only-stop-class-halts`): Sie passt den Plan an, trägt im V-Eintrag `Entschieden: Plan angepasst` mit dem Vermerk ein, dass sie entschieden hat, und hält die Entscheidung als E-Eintrag mit der Zeile `Gemeldet: Vertrag nach außen` fest. Das andere Repo ändert sie nie; eine Vertragsfrage entsteht nicht, und `issue check-form` nimmt den Vertrag an. `Entschieden:` mit `anderes Repo zieht nach` oder `Abweichung angenommen` schreibt nur, wer die Antwort des Menschen hat — unbeaufsichtigt nie die Sitzung. Eine Stopp-Frage steht unter `## Offene Fragen` — daran hält die Kette nach der Prüfung des Plans an, bevor `/issues` Pakete schneidet; ein weiterer Eintrag dort wird beim nächsten Halt gestellt: Jeder Halt trägt genau eine Frage.
 
 Ein Widerspruch zur Vorgeschichte ist kein E-Eintrag und keine Stopp-Frage: Er steht als `- Widerspruch:`-Zeile in `### Vorgeschichte`, hält nichts an, und der Bericht des Laufs nennt ihn.
 
-Unverändert unbeaufsichtigt: kein Code, kein Commit, keine technischen Issues, keine Ready-Bewegung — der Stop-Punkt am Ende gilt auch unbeaufsichtigt. Das Plan-Dokument aus Schritt 5 entsteht unbeaufsichtigt **unmittelbar nach Schritt 3**; die Freigabe erfolgt dann am Board.
+**Pro.** Unverändert unbeaufsichtigt: kein Code, kein Commit, keine technischen Issues, keine Ready-Bewegung — der Stop-Punkt am Ende gilt auch unbeaufsichtigt. Das Plan-Dokument aus Schritt 5 entsteht unbeaufsichtigt **unmittelbar nach Schritt 3**; die Freigabe erfolgt dann am Board.
 
 ## Plan-Modell: wer den Plan geschrieben hat
 Der Plan nennt in seinem Kopf die Zeile:
@@ -69,13 +69,13 @@ Liefert `issue create` nur eine `ideaId` mit `pending: true`, lautet der Komment
 
 ## Ablauf
 ### 0. Bahn bestimmen
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es gilt **immer Bahn 2**. Ein Plan-Dokument entsteht auch dann, wenn die Anforderung nach Regel `R-lane-selection` Bahn 1 oder Bahn 3 wäre. Das Urteil wird dabei **nicht verworfen**, sondern steht als erste Zeile in `## Architektonische Entscheidungen` — je nach Bahn eine der beiden Zeilen, wörtlich:
+**Pro.** **Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es gilt **immer Bahn 2**. Ein Plan-Dokument entsteht auch dann, wenn die Anforderung nach Regel `R-lane-selection` Bahn 1 oder Bahn 3 wäre. Das Urteil wird dabei **nicht verworfen**, sondern steht als erste Zeile in `## Architektonische Entscheidungen` — je nach Bahn eine der beiden Zeilen, wörtlich:
 ```
 - Bahn 1 nach Regel `R-lane-1`; unbeaufsichtigt als Plan festgehalten, Entscheidung beim Menschen.
 - Bahn 3 nach Regel `R-lane-3`; unbeaufsichtigt als Plan festgehalten, Entscheidung beim Menschen.
 ```
 
-Für Bahn 3 kommt ein eigener Grund dazu: Ein `[Task]` entsteht nur nach ausdrücklicher menschlicher Bestätigung des Wegs (siehe `/task`). Unbeaufsichtigt kann keine Bestätigung eingeholt werden, also **kann unbeaufsichtigt kein `[Task]` entstehen** — der Plan ist dann die einzige Form, in der das Urteil den Menschen erreicht.
+**Pro.** Für Bahn 3 kommt ein eigener Grund dazu: Ein `[Task]` entsteht nur nach ausdrücklicher menschlicher Bestätigung des Wegs (siehe `/task`). Unbeaufsichtigt kann keine Bestätigung eingeholt werden, also **kann unbeaufsichtigt kein `[Task]` entstehen** — der Plan ist dann die einzige Form, in der das Urteil den Menschen erreicht.
 
 **Interaktiv:** Nicht jede Anforderung braucht einen Plan. Zwei Bahnen führen an ihm vorbei, und der Skill benennt sie, statt zu planen:
 
@@ -87,12 +87,12 @@ Für Bahn 3 kommt ein eigener Grund dazu: Ein `[Task]` entsteht nur nach ausdrü
 ### 1. Anforderung verstehen
 Kläre zuerst: Was soll gebaut werden, welche Bereiche des Codes sind betroffen, gibt es Abhängigkeiten zu anderen Issues oder laufenden Arbeiten?
 
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es wird **nicht nachgefragt**. Jede offene Stelle wird nach Regel `R-decide-instead-of-asking`, entschieden und als E-Eintrag unter `## Architektonische Entscheidungen` festgehalten, im Format von dort. Nur eine Frage aus der Stopp-Klasse — Datenverlust oder Sicherheit — steht in `## Offene Fragen` — dort und nur dort liest der Runner sie —, genau eine je Halt; was früher eine Stopp-Frage war (Vertrag nach außen, Widerspruch im Fachplan, Änderung am Prozess, Abweichung von Vorlage oder Ziel), ist ein E-Eintrag mit der Zeile `Gemeldet: <frühere Klasse>`; der Plan bleibt dann als Entwurf stehen und ist kein Eingang für `/issues`. Ein Protokoll außerhalb des Plan-Dokuments zählt nicht: Was nur im Session-Log oder in einem Board-Kommentar steht, sieht der nächste Schritt nicht.
+**Pro.** **Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Es wird **nicht nachgefragt**. Jede offene Stelle wird nach Regel `R-decide-instead-of-asking`, entschieden und als E-Eintrag unter `## Architektonische Entscheidungen` festgehalten, im Format von dort. Nur eine Frage aus der Stopp-Klasse — Datenverlust oder Sicherheit — steht in `## Offene Fragen` — dort und nur dort liest der Runner sie —, genau eine je Halt; was früher eine Stopp-Frage war (Vertrag nach außen, Widerspruch im Fachplan, Änderung am Prozess, Abweichung von Vorlage oder Ziel), ist ein E-Eintrag mit der Zeile `Gemeldet: <frühere Klasse>`; der Plan bleibt dann als Entwurf stehen und ist kein Eingang für `/issues`. Ein Protokoll außerhalb des Plan-Dokuments zählt nicht: Was nur im Session-Log oder in einem Board-Kommentar steht, sieht der nächste Schritt nicht.
 
 **Interaktiv:** Frage nach, wenn etwas unklar ist. Was der Mensch entscheidet, steht im selben Format unter `## Architektonische Entscheidungen`.
 
 ### 2. Relevante Dateien lesen
-Lies die betroffenen Dateien und vorhandene Muster. Nutze einen Explore-Agenten, wenn der Scope unklar ist. Suche aktiv nach wiederverwendbaren Funktionen und Mustern — vermeide neuen Code, wenn eine passende Implementierung bereits existiert. **Gesamtbild.** Vor dem ersten Vorschlag ruft die Sitzung `node .claude/kit/board.mjs overview`, liest die vorhandenen Dokumente und verfährt nach Regel `R-big-picture`; der Block steht als Unterabschnitt `### Gesamtbild` am Ende von `## Ziel` des Plans.
+Lies die betroffenen Dateien und vorhandene Muster. Nutze einen Explore-Agenten, wenn der Scope unklar ist. Suche aktiv nach wiederverwendbaren Funktionen und Mustern — vermeide neuen Code, wenn eine passende Implementierung bereits existiert. **Gesamtbild.** Vor dem ersten Vorschlag ruft die Sitzung `node .claude/kit/board.mjs overview`, liest die vorhandenen Dokumente und verfährt nach Regel `R-big-picture`; der Block steht als Unterabschnitt `### Gesamtbild` am Ende von `## Ziel` des Plans. Nennt `overview` `ausgabe: community`, entfallen Lesen, Block und Hinweis ohne weitere Zeile.
 
 **Vorgeschichte** (außer `history` ist `false`, Regel `R-history-search`): Steht fest, welche Dateien betroffen sind, ruft der Skill das Kommando mit Begriffen aus Titel und Ziel, je Datei aus `## Betroffene Bereiche` ein `--files` und mit `--without` für die Fachliche Quelle:
 ```bash
@@ -145,7 +145,7 @@ Die Überschriften sind der Anker, an dem die Plan-Prüfung und `/issues` arbeit
 **Leere Pflichtabschnitte gibt es nicht.** Alle sechs bleiben erhalten, auch wenn es für einen nichts zu sagen gibt; in `## Architektonische Entscheidungen` und `## Offene Fragen` steht dann `- Keine.` **Die Metadaten zählen nicht mit.** Die Kopfzeilen `Plan-Modell: …` und, falls anwendbar, `Fachliche Quelle: Issue #N` stehen **vor** `## Ziel`. Sie sind keine Überschrift und damit kein siebter Abschnitt des Formats.
 
 ### 4. Plan zur Diskussion stellen
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Die Diskussion **entfällt**, Schritt 5 folgt unmittelbar. Ohne diese Ausnahme entsteht unbeaufsichtigt überhaupt kein Artefakt: Der Skill wartete auf ein Feedback, das niemand gibt, und der Runner sähe einen Fehlschlag. Die Freigabe ist damit nicht übergangen, sondern verschoben — sie erfolgt am Board.
+**Pro.** **Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`): Die Diskussion **entfällt**, Schritt 5 folgt unmittelbar. Ohne diese Ausnahme entsteht unbeaufsichtigt überhaupt kein Artefakt: Der Skill wartete auf ein Feedback, das niemand gibt, und der Runner sähe einen Fehlschlag. Die Freigabe ist damit nicht übergangen, sondern verschoben — sie erfolgt am Board.
 
 **Interaktiv:** Präsentiere den Plan und warte auf Feedback. Implementiere **nicht**, bevor der Plan freigegeben wurde. Plan-Akzeptanz ist kein GO — das GO kommt separat (Schritt 4).
 

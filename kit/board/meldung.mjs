@@ -76,7 +76,8 @@ export function haltMeldungBauen({ kopf, worum, fragen, folgesatz, einzelheiten,
 }
 
 const EINZELHEITEN_NAMEN = new Set(Object.values(MARKER.einzelheiten).map((n) => n.toLowerCase()));
-const istTrennzeile = (zeile) => EINZELHEITEN_NAMEN.has(zeile.trim().replace(/^###\s+/, "").replace(/:$/, "").toLowerCase());
+/** Ob die Zeile den Teil fuer den PO von den Einzelheiten fuer den Support trennt, in beiden Sprachen und Formen. */
+export const istTrennzeile = (zeile) => EINZELHEITEN_NAMEN.has(zeile.trim().replace(/^###\s+/, "").replace(/:$/, "").toLowerCase());
 
 /** Die nichtleeren Zeilen des Teils fuer den PO, ohne Kopf: alles vor der Trennzeile. */
 export function obereZeilen(meldung) {
@@ -190,6 +191,9 @@ function frageFehler(eintrag, frage, sprache) {
     ...schlussFehler(eintrag ?? {}, frage, sprache),
   ];
 }
+
+/** Die Verstoesse einer einzelnen Frage gegen dieselbe Form, ohne `worum` (Issue #3892). */
+export const frageFormFehler = (frage, sprache = prozessSprache()) => frageFehler(frage, 1, sprache);
 
 /**
  * Die Verstoesse von `{ worum, fragen }` gegen die Form der Halt-Frage, je einer ein Satz; leer

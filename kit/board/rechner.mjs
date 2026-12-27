@@ -14,7 +14,10 @@
  * `uebertragungszweigName` (Plan #3219 E3), vorher im Pro-Teil kit/night/kartenpruefung.mjs:
  * `doctor` meldet Workflows am Uebertragungszweig und laedt nichts aus kit/night/ (Issue #1860).
  *
- * Dieser Teil importiert nur aus `node:*`.
+ * Seit Issue #3798 steht hier auch `rechnerDesProjekts` (Plan #3796 E1, E19, E21): ob der Rechner
+ * aus `pacer.machine` der Rechner des Projekts ist und ob die Sitzung auf ihm laeuft. Dafuer liest
+ * der Teil die Namensaufloesung aus `./config-namen.mjs`, sonst nur `node:*`; das Commit-Gate laedt
+ * die Funktion spaeter dynamisch, eine zweite Fassung von Rechnerkennung und Namen entsteht nicht.
  *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
@@ -23,6 +26,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
+
+import { mitEnglischenNamen } from "./config-namen.mjs";
 
 /** Die Datei der festen Rechnerkennung, unversioniert unter `.claude/` (Issue #2168). */
 export const RECHNER_DATEI = ".claude/rechner.json";
@@ -81,4 +86,19 @@ export const UEBERTRAGUNG_PRAEFIX = "transfer/";
 /** Der Uebertragungszweig `transfer/<zweig>-<rechner>` (Plan #3219 E3, E17). */
 export function uebertragungszweigName(zweig, rechner) {
   return `${UEBERTRAGUNG_PRAEFIX}${pruefzweigName(zweig, rechner)}`;
+}
+
+/**
+ * Der Rechner des Projekts (Issue #3798, Plan #3796 E1): Mit eingeschaltetem `pacer.projectMachine`
+ * (deutsch `taktgeber.rechnerDesProjekts`) ist der Rechner aus `pacer.machine` der Server, der allein
+ * die Aufgaben des Projekts umsetzt. `server` ist sein Name oder `null`, `hier`, ob dieser Rechner
+ * (`rechnerErmitteln`) es ist. Ausgeschaltet, ohne Config oder ohne Rechner in `pacer.machine` gibt
+ * es keinen: `{ server: null, hier: false }` — eine stille Annahme sperrte womoeglich den eigenen
+ * Rechner; die Einstellungen nennen den fehlenden Rechner als Hinweis.
+ */
+export function rechnerDesProjekts(config, repoRoot = process.cwd()) {
+  const pacer = mitEnglischenNamen(config ?? {})?.pacer;
+  const machine = typeof pacer?.machine === "string" ? pacer.machine.trim() : "";
+  if (pacer?.projectMachine !== true || machine === "") return { server: null, hier: false };
+  return { server: machine, hier: rechnerErmitteln({ repoRoot }) === machine };
 }

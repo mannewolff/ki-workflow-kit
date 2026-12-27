@@ -17,7 +17,8 @@
  * haelt ihn zurueck, und `kitZeilen` nennt sie.
  *
  * Das Kommando haelt das Urteil mit dem geprueften Baum in `.claude/sicherheit-nachweis.json` fest
- * (Issue #3661, Plan #3649, E10): `push --to main` verlangt es fuer den Baum des Commits.
+ * (Issue #3661, Plan #3649, E10): `push --to main` verlangt es fuer den Baum des Commits. Mit
+ * `--without-proof`, dem Urteil ueber einen Teil des Materials, bleibt die Datei, wie sie ist (Issue #3714).
  *
  * Daneben `issue-review review-result --file <antwort>` (Issue #2055, Plan #2038 E3): das
  * nachgeholte Review nach einem Hotfix, die Antwort der Rolle `code-review`. Die Zerlegung der
@@ -27,7 +28,15 @@
  * Derselbe Befund ist derselbe Titel `Sicherheit: <Angriffsklasse> in <Datei>`; Befunde
  * derselben Klasse in derselben Datei sind ein Befund, die Karte sammelt ihre Fundstellen.
  * Liegt die Karte noch offen, bekommt sie einen Kommentar statt einer zweiten. Keine Karte
- * geht nach Ready, und gebucht wird nichts (E10): Die Karte ist die Spur.
+ * geht nach Ready.
+ *
+ * Nach der Kartenbuchung zaehlen `securityResult`, `reviewResult` und `fidelityResult` mit `--cards`
+ * die Funde fuer die Frage nach einer maschinellen Pruefung (Issue #3774, Plan #3768 A2, A3): ueber
+ * `findings.mjs count-program` als Kindprozess, eingesetzt als `abhaengigkeiten.zaehlen`. Nur hier ist
+ * bekannt, ob ein Fund eine neue Karte wurde, als Kommentar an eine offene ging, vermerkt, abgewiesen oder
+ * widerlegt wurde. Das Ergebnis steht als `fundzaehlung` im Ergebnis; ein Fehler beim Zaehlen aendert
+ * weder Urteil noch Karten noch Exit-Code (E7). Befunde zum Kit zaehlen nicht (E6). Die Zaehlung gehoert
+ * zum Pro-Teil `findings`; in Community entfaellt sie still (Issue #3913).
  *
  * Dieselben Funktionen legen mit der Rolle als Parameter die Karten des selbsttaetigen
  * Code-Reviews an (Issue #2539, Plan #2533 E5 bis E7): `review-result --cards` je Fund KRITISCH
@@ -38,6 +47,11 @@
  * #N einen Kommentar statt einer neuen Karte, und hat der Mensch #N mit `Abgewiesen:` nach Done
  * gezogen, wird nichts gebucht, und der Fund gilt als abgewiesen. Ohne angenommene Zeile wird jeder
  * Fund eine eigene Karte; traegt sie den Titel einer anderen, steht die Fundstelle dahinter.
+ *
+ * Hat das Kit die fruehere Aufgabe eines Funds aufgeraeumt (Issue #3745, Plan #3737 E14), geht der Kommentar
+ * an die offene Aufgabe, zu der sie fuehrt; ist keine offen oder der Verbleib nicht lesbar, entsteht eine
+ * neue mit `Frühere Karte: #N`. Code-Review und Auftragstreue finden die fruehere ueber `Bekannt: #N`, die
+ * Sicherheitspruefung ueber den gleichen Titel. Aufgeraeumt durch das Kit heisst nie abgewiesen.
  *
  * Das Board erreicht dieses Modul allein ueber die Kommandozeile von board.mjs
  * (`issue list | search | check-form | create | comment`) — dieselben Gates wie fuer jede Karte, und
@@ -54,14 +68,16 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { BoardError } from "./grundlagen.mjs";
+import { BoardError, configWurzel } from "./grundlagen.mjs";
+import { ausgabe, wirksameEinstellungen } from "./ausgabe.mjs";
 import { BEFEHL_PRUEFER, meldungBauen, prueferFuerBoard } from "./meldung.mjs";
-import { MARKER, erkenneLabel, erkenneMarker, labelName, markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
+import { MARKER, erkenneLabel, erkenneMarker, istFundkarte, labelName, markerName, projektSprache, text, ueberschriftName } from "./namen.mjs";
 import { arbeitsbaumHash, kartenGruppen as kartenGruppenAusGit } from "../checks.mjs";
 import { auftragstreueAuswerten } from "./auftragstreue.mjs";
 import { bodyHash, nachweisWurzel, planHerkunft, pruefrundenNachweise } from "./dokumente.mjs";
 import { schwaerzen } from "./geheimnisse.mjs";
 import { KOPIE_PFADE, trifftGeschuetzt } from "./geschuetzt.mjs";
+import { abweisung, nummerVon, verbleib } from "./konsolidierung-verbleib.mjs";
 import { herkunft, inhaltHash, kitStelle, lieferstandLesen } from "./lieferstand.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-sicherheit.mjs.
@@ -275,13 +291,13 @@ function zaunEnde(zeilen, start) {
   const auf = ZAUN.exec(zeilen[start])[2];
   for (let i = start + 1; i < zeilen.length; i++) {
     const zu = /^\s*(`{3,}|~{3,})\s*$/.exec(zeilen[i])?.[1];
-    if (zu && zu[0] === auf[0] && zu.length >= auf.length) return i;
+    if (zu?.startsWith(auf[0]) && zu.length >= auf.length) return i;
   }
   return -1;
 }
 
 /** Je Zeile, ob sie zu einem geschlossenen Codeblock gehoert, Zaunzeilen eingeschlossen. Ein Zaun ohne Ende oeffnet keinen. */
-function imCodeblock(zeilen) {
+export function imCodeblock(zeilen) {
   const drin = zeilen.map(() => false);
   let i = 0;
   while (i < zeilen.length) {
@@ -494,7 +510,7 @@ const OFFENE_KARTEN_ABSCHNITT = "--- OFFENE KARTEN ---";
 // darunter und nennt keine Karte. SYNC: offeneKarteKopf in kit/texte/board-issue-review.mjs
 const OFFENE_KARTE_ZEILE = /^-\s*#(\d+)\b/;
 const AUFTRAG_ABSCHNITT = /^--- .+ ---\s*$/;
-// Eine Fundkarte im Abschnitt: `- #<nummer> …`. SYNC: fundkarteOffen, fundkarteAbgewiesen in kit/texte/board-issue-review.mjs
+// Eine Fundkarte im Abschnitt: `- #<nummer> …`. SYNC: fundkarteOffen, fundkarteAbgewiesen, fundkarteAufgeraeumt in kit/texte/board-issue-review.mjs
 const FUNDKARTE_ZEILE = /^\s*-\s*#(\d+)\b/;
 
 /**
@@ -810,7 +826,7 @@ function messungZeilen(befund) {
 }
 
 /** Der Body der Karte in den vier Abschnitten eines Arbeitspakets. */
-function kartenBody(gruppe, { verursacher, verursacherIds = [], ermittelt = { gruppen: [] }, config, env, sprache, rolle, pruefer }) {
+function kartenBody(gruppe, { verursacher, verursacherIds = [], ermittelt = { gruppen: [] }, config, env, sprache, rolle, pruefer, frueher = null }) {
   const h = (sache) => `## ${ueberschriftName(sache, sprache)}`;
   const stellen = [...new Set(gruppe.befunde.flatMap((b) => stellenZeilen(b, verursacherIds, ermittelt)))];
   const kriterien = gruppe.befunde.map((b) => `- ${rolle.kriterium(b)}`);
@@ -821,6 +837,8 @@ function kartenBody(gruppe, { verursacher, verursacherIds = [], ermittelt = { gr
     "",
     ...gruppe.befunde.flatMap((b) => [b.wortlaut, "", ...messungZeilen(b)]),
     verursacher,
+    // Die Aufgabe desselben Funds, die das Kit aufgeraeumt hatte (Issue #3745, Plan #3737 E14).
+    ...(frueher === null ? [] : [`${markerName("fruehereKarte", sprache)} #${frueher}`]),
     // Ein vermerkter Fund, der weiter besteht, verweist auf die bauende Karte (Issue #2993, Plan #2669 A12).
     ...gruppe.befunde.filter((b) => b.vermerktAn).map((b) => t("vermerkVerweis", b.vermerktAn)),
     // Ein Fund KRITISCH haelt das Veroeffentlichen an und zaehlt darum als Reparatur (Issue #2093, A6).
@@ -905,7 +923,9 @@ const ROLLEN = Object.freeze({
       abweichung: b.abweichung, karte: b.karte, anforderung: b.anforderung ?? "?", fundstelle: b.fundstelle ?? b.datei ?? "?", titel: b.titel,
     }),
     reparatur: null,
-    label: () => labelName("reviewFinding"),
+    // Ein eigenes Label: Die Auftragstreue stellt eine fachliche Frage und gehoert nicht zu den
+    // technischen Nacharbeiten (Issue #3785, Plan #3782, Anforderung #3421 Kriterium 2).
+    label: () => labelName("fidelityFinding"),
     abweisbar: true,
     // Ohne Fundstelle ist die Anforderung die Stelle eines Funds `fehlt` oder `unbelegt`.
     zusatz: (b) => b.fundstelle ?? b.anforderung ?? b.datei ?? "?",
@@ -1047,17 +1067,22 @@ function mitFunden(eintrag, befunde) {
   return Object.defineProperty(eintrag, FUNDE, { value: befunde, enumerable: false });
 }
 
-/** Die Karten einer Rolle aus `ROLLEN`, nach den Regeln von `sicherheitKarten`. */
+/**
+ * Die Karten einer Rolle aus `ROLLEN`, nach den Regeln von `sicherheitKarten`. `art` ist die Ausgabe
+ * der Installation: In Community gelten die Pro-Einstellungen wie nicht gesetzt (Issue #3910).
+ */
 function rollenKarten(name, befunde, {
   basis,
   board = boardAufruf,
   kartenGruppen = kartenGruppenAusGit,
-  config = {},
+  config: projektConfig = {},
+  art = ausgabe({ wurzel: configWurzel() }),
   env = process.env,
   cwd = process.cwd(),
   pruefer,
   plaene = new Set(),
 } = {}) {
+  const config = wirksameEinstellungen(projektConfig, art);
   const rolle = ROLLEN[name];
   const relevant = befunde.filter((b) => rolle.stufen.includes(b.schweregrad));
   if (relevant.length === 0) return [];
@@ -1066,16 +1091,14 @@ function rollenKarten(name, befunde, {
   const alle = board("issue", "list");
   if (rolle.vermerkbar) bautPruefen(relevant, { board, alle, plaene });
   const offen = alle.filter((k) => OFFEN.has(k.status));
-  // Abweisungen nur unter Karten in Done mit kit:repair oder kit:review-finding; die Kommentare
-  // liefert erst `issue get`.
-  const erledigt = rolle.abweisbar
-    ? board("issue", "list", "--status", "done").filter((k) => traegtLabel(k, "repair") || traegtLabel(k, "reviewFinding"))
-    : [];
-  const umgebung = { basis, board, ermittelt, alle, offen, erledigt, config, env, sprache, rolle, pruefer };
+  // Die Karten in Done: Die Kommentare einer Abweisung oder des Aufraeumens liefert erst `issue get`.
+  const erledigt = erledigteLesen(board, rolle);
+  const umgebung = { basis, board, ermittelt, alle, offen, erledigt, config, env, sprache, rolle, pruefer, frueher: new Map() };
   // Ein Fund mit angenommener Zeile `Bekannt: #N` geht an #N (Issue #2842); nur die Rollen mit Abweisung kennen sie.
   const bekannt = rolle.abweisbar ? relevant.filter((b) => b.bekannt != null) : [];
   const ergebnis = bekannteBuchen(bekannt, umgebung);
-  const neu = relevant.filter((b) => !bekannt.includes(b));
+  // Ein Fund, dessen aufgeraeumte Aufgabe zu keiner offenen fuehrt, steht in `frueher` und wird wieder eine Karte (Issue #3745).
+  const neu = relevant.filter((b) => !bekannt.includes(b) || umgebung.frueher.has(b));
   const { rest, ergebnisse: zusammengelegt } = rolle.zusammenlegen
     ? rolle.zusammenlegen(neu, { board, offen, basis })
     : { rest: neu, ergebnisse: [] };
@@ -1115,11 +1138,82 @@ function einzelGruppen(befunde, rolle, offen) {
   });
 }
 
-/** Ob an der Karte `id` aus `erledigt` ein Kommentar mit `Abgewiesen:` beginnt (E6). */
-function istAbgewiesen(id, { board, erledigt }) {
-  if (!erledigt.some((k) => String(k.id) === id)) return false;
-  const voll = board("issue", "get", id);
-  return (voll?.comments ?? []).some((c) => erkenneMarker(c?.body) === "abgewiesen");
+/**
+ * Die Karten in Done. Die Sicherheitspruefung braucht sie nur, um eine aufgeraeumte Aufgabe wiederzufinden
+ * (Issue #3745): Antwortet das Board darauf nicht, legt sie ihren Befund als neue Karte an.
+ */
+function erledigteLesen(board, rolle) {
+  try {
+    return board("issue", "list", "--status", "done");
+  } catch (err) {
+    if (rolle.abweisbar || !(err instanceof BoardError)) throw err;
+    return [];
+  }
+}
+
+/**
+ * Ob der Mensch die gelesene Karte abgewiesen hat (E6): `kit:repair` oder eine Fundkarte (`kit:review-finding`,
+ * `kit:fidelity-finding`, Issue #3785) und eine belegte Abweisung `Abgewiesen:` (Issue #3943).
+ */
+// Kommentar-Herkunft: geprueft in abweisung -- nurVomKit dahinter nimmt nur Kommentare, die die Tafel dem Kit zuschreibt
+const istAbgewiesen = (karte) => (traegtLabel(karte, "repair") || istFundkarte(karte))
+  && abweisung(karte.comments, karte.body) !== null;
+
+/**
+ * Die Spalte der Karte `nummer` aus den Listen des Boards: `issue get` nennt sie bei GitHub nicht, und die
+ * Gesamtliste ebenso wenig; dann entscheiden die Spaltenlisten. In keiner offenen Spalte und nicht in Done `null`.
+ */
+function spalteVon(nummer, { board, alle, erledigt }) {
+  const gleiche = (k) => nummerVon(k.id) === nummer;
+  if (erledigt.some(gleiche)) return "done";
+  const spalte = alle.find(gleiche)?.status;
+  if (spalte) return spalte;
+  return [...OFFEN].find((s) => board("issue", "list", "--status", s).some((k) => k.status === s && gleiche(k))) ?? null;
+}
+
+/** Die Karte `nummer` mit Text, Labels, Kommentaren und Spalte; laesst sie sich nicht lesen, `null`. */
+function karteLesen(nummer, umgebung) {
+  try {
+    return { ...umgebung.board("issue", "get", nummer), id: nummer, status: spalteVon(nummer, umgebung) };
+  } catch (err) {
+    if (!(err instanceof BoardError)) throw err;
+    return null;
+  }
+}
+
+/**
+ * Wohin ein Fund mit `Bekannt: #<id>` gebucht wird (Issue #3745, Plan #3737 E14): `{ ziel }` an diese Karte,
+ * `{ abgewiesen: true }` nirgends, weil der Mensch die Karte oder ihre Zielaufgabe abgewiesen hat, oder
+ * `{ neu: true }` als neue Aufgabe. Eine Karte, die nicht in Done liegt, ist selbst das Ziel.
+ */
+function bekannteLage(id, umgebung) {
+  const nummer = nummerVon(id);
+  if (!umgebung.erledigt.some((k) => nummerVon(k.id) === nummer)) return { ziel: id };
+  const karte = karteLesen(nummer, umgebung);
+  if (karte === null) return { neu: true };
+  if (istAbgewiesen(karte)) return { abgewiesen: true };
+  const stand = verbleib(karte, (nr) => karteLesen(nr, umgebung));
+  if (stand === null) return { ziel: id };
+  if (stand.offen) return { ziel: stand.ziel };
+  return stand.karte !== null && istAbgewiesen(stand.karte) ? { abgewiesen: true } : { neu: true };
+}
+
+/**
+ * Die aufgeraeumte Aufgabe zu einer Gruppe der Sicherheitspruefung (Issue #3745, Plan #3737 E14), die kein
+ * `Bekannt:` kennt: unter den Karten in Done mit demselben Titel, die juengste zuerst. `{ ziel }` ist die
+ * offene Sicherheitsaufgabe, zu der eine von ihnen fuehrt; sonst ist `frueher` die juengste aufgeraeumte.
+ */
+function aufgeraeumteSuchen(titel, umgebung) {
+  let frueher = null;
+  const gleiche = umgebung.erledigt.filter((k) => ohnePraefix(k.title) === titel).sort((a, b) => Number(b.id) - Number(a.id));
+  for (const { id } of gleiche) {
+    const karte = karteLesen(nummerVon(id), umgebung);
+    const stand = karte === null ? null : verbleib(karte, (nr) => karteLesen(nr, umgebung));
+    if (stand === null) continue;
+    if (stand.offen && traegtLabel(stand.karte, "securityFinding")) return { ziel: stand.karte, frueher: null };
+    frueher ??= karte.id;
+  }
+  return { ziel: null, frueher };
 }
 
 /** Die Zeile `Verursacher:` einer Gruppe und die Karten dahinter. */
@@ -1134,34 +1228,45 @@ function verursacherVon(gruppe, { basis, ermittelt, rolle }) {
 
 /**
  * Die Funde mit angenommener Zeile `Bekannt: #N` (Issue #2842, Plan #2837 E6), je Nummer eine
- * Gruppe: an einer abgewiesenen Karte nichts (`abgewiesen`), sonst ein Kommentar an #N
- * (`kommentiert`). Scheitert der Kommentar am Board, steht die Gruppe als `nicht angelegt` da.
+ * Gruppe: an einer abgewiesenen Karte nichts (`abgewiesen`), sonst ein Kommentar (`kommentiert`) an #N
+ * oder, wenn das Kit #N aufgeraeumt hat, an der offenen Aufgabe, zu der sie fuehrt (Issue #3745). Fuehrt
+ * sie zu keiner, stehen die Funde mit #N in `umgebung.frueher` und werden neue Karten. Scheitert der
+ * Kommentar am Board, steht die Gruppe als `nicht angelegt` da.
  */
 function bekannteBuchen(befunde, umgebung) {
-  const { basis, board, alle, rolle } = umgebung;
   const gruppen = new Map();
   for (const befund of befunde) {
     const id = String(befund.bekannt);
-    if (!gruppen.has(id)) gruppen.set(id, { id, titel: ohnePraefix(alle.find((k) => String(k.id) === id)?.title) || `#${id}`, befunde: [] });
+    if (!gruppen.has(id)) gruppen.set(id, { id, titel: titelAmBoard(id, umgebung), befunde: [] });
     gruppen.get(id).befunde.push(befund);
   }
   const ergebnis = [];
   for (const gruppe of gruppen.values()) {
     const kennung = gruppe.befunde[0].kennung;
     try {
-      if (istAbgewiesen(gruppe.id, umgebung)) {
-        ergebnis.push(mitFunden({ aktion: "abgewiesen", id: gruppe.id, titel: gruppe.titel, kennung }, gruppe.befunde));
-        continue;
-      }
-      const { zeile } = verursacherVon(gruppe, umgebung);
-      board("issue", "comment", gruppe.id, "--text", kommentarText(gruppe, basis, zeile, rolle));
-      ergebnis.push(mitFunden({ aktion: "kommentiert", id: gruppe.id, titel: gruppe.titel, kennung }, gruppe.befunde));
+      const eintrag = bekannteGruppeBuchen(gruppe, umgebung);
+      if (eintrag === null) for (const befund of gruppe.befunde) umgebung.frueher.set(befund, nummerVon(gruppe.id));
+      else ergebnis.push(mitFunden({ ...eintrag, kennung }, gruppe.befunde));
     } catch (err) {
       if (!(err instanceof BoardError)) throw err;
       ergebnis.push(mitFunden({ aktion: "nicht angelegt", titel: gruppe.titel, grund: err.message, kennung }, gruppe.befunde));
     }
   }
   return ergebnis;
+}
+
+/** Der Titel der Karte `id` ohne Praefix, ohne sie in der Liste `#<id>`. */
+const titelAmBoard = (id, { alle }) => ohnePraefix(alle.find((k) => String(k.id) === id)?.title) || `#${id}`;
+
+/** Eine Gruppe aus `bekannteBuchen` am Board; `null`, wenn ihre Funde neue Karten werden. */
+function bekannteGruppeBuchen(gruppe, umgebung) {
+  const { basis, board, rolle } = umgebung;
+  const lage = bekannteLage(gruppe.id, umgebung);
+  if (lage.neu) return null;
+  if (lage.abgewiesen) return { aktion: "abgewiesen", id: gruppe.id, titel: gruppe.titel };
+  const { zeile } = verursacherVon(gruppe, umgebung);
+  board("issue", "comment", lage.ziel, "--text", kommentarText(gruppe, basis, zeile, rolle));
+  return { aktion: "kommentiert", id: lage.ziel, titel: titelAmBoard(lage.ziel, umgebung) };
 }
 
 /**
@@ -1354,6 +1459,7 @@ function vermerkBuchen(name, v, eintrag, args, abhaengigkeiten) {
   const ziel = board("issue", "get", v.baut);
   if (!planHerkunft(ziel?.body ?? "").some((plan) => plaene.has(plan))) return { ...eintrag, ausgang: "offen", grund: t("vermerkAusserhalbPlan", { karte: v.baut }) };
   const nachweise = (abhaengigkeiten.nachweise ?? ((id) => pruefrundenNachweise(nachweisWurzel(), id)))(v.baut);
+  // Kommentar-Herkunft: geprueft in vermerkeLesen -- ein Vermerk zaehlt nur mit dem Nachweis der Pruefrunde
   const an = vermerkeLesen(ziel?.comments, v.baut, { nachweise }).filter((x) => x.vermerkId === v.vermerkId && x.rolle === name);
   if (an.length === 0) return { ...eintrag, ausgang: "offen", grund: t("vermerkNichtAnKarte", { karte: v.baut, vermerk: v.vermerkId }) };
   if (an.every((x) => x.ausgang !== null)) return { ...eintrag, ausgang: an.at(-1).ausgang };
@@ -1374,10 +1480,12 @@ function vermerkBuchen(name, v, eintrag, args, abhaengigkeiten) {
 
 /**
  * Eine Gruppe am Board: ein Vermerk an der bauenden Karte (Issue #2992), ein Kommentar an die offene
- * Karte desselben Titels (nur die Sicherheitspruefung, Issue #2842) oder eine neue Karte nach check-form.
+ * Karte desselben Titels oder an die, zu der eine aufgeraeumte fuehrt (nur die Sicherheitspruefung, Issue
+ * #2842, #3745), oder eine neue Karte nach check-form, mit `Frühere Karte:` nach einer aufgeraeumten.
  * Der Vermerk ist `{ aktion: "vermerkt", vermerkId, kennung, baut, fund }`; es entsteht keine Fundkarte.
  */
-function gruppeBuchen(gruppe, { basis, board, ermittelt, alle, offen, config, env, sprache, rolle, pruefer, datei }) {
+function gruppeBuchen(gruppe, { datei, ...umgebung }) {
+  const { basis, board, ermittelt, alle, offen, config, env, sprache, rolle, pruefer } = umgebung;
   const vermerkt = vermerkterFund(gruppe, rolle);
   if (vermerkt) {
     const kommentar = vermerkText(vermerkt, { basis, rolle, sprache });
@@ -1390,7 +1498,14 @@ function gruppeBuchen(gruppe, { basis, board, ermittelt, alle, offen, config, en
     board("issue", "comment", String(vorhanden.id), "--text", kommentarText(gruppe, basis, verursacher, rolle));
     return { aktion: "kommentiert", id: String(vorhanden.id), titel: gruppe.titel };
   }
-  writeFileSync(datei, kartenBody(gruppe, { verursacher, verursacherIds, ermittelt, config, env, sprache, rolle, pruefer }));
+  const { ziel, frueher } = rolle.abweisbar
+    ? { ziel: null, frueher: umgebung.frueher.get(gruppe.befunde[0]) ?? null }
+    : aufgeraeumteSuchen(gruppe.titel, umgebung);
+  if (ziel !== null) {
+    board("issue", "comment", ziel.id, "--text", kommentarText(gruppe, basis, verursacher, rolle));
+    return { aktion: "kommentiert", id: ziel.id, titel: ohnePraefix(ziel.title) };
+  }
+  writeFileSync(datei, kartenBody(gruppe, { verursacher, verursacherIds, ermittelt, config, env, sprache, rolle, pruefer, frueher }));
   const id = geprueftAnlegen(board, { titel: gruppe.titel, art: "task", datei });
   const label = rolle.label(verursacherIds, alle);
   if (label === null) return { aktion: "angelegt", id, titel: gruppe.titel, label };
@@ -1416,8 +1531,24 @@ function geprueftAnlegen(board, { titel, art, datei }) {
 // Die Angriffsklassen mit festem Satz `poKitKlasse_<klasse>`. SYNC: kit/rollen/sicherheit.md
 const KIT_KLASSEN = ["fremder-text-steuert", "befehl-aus-text", "oberflaeche-rechte", "zugangsschluessel", "auslieferung"];
 
+/** Der Wert einer Spalte ohne Angabe; SYNC: `OHNE` in kit/findings.mjs. */
+const OHNE_KLASSE = "-";
+
+/**
+ * Die Gruppe einer Angriffsklasse (Issue #3774, Plan #3768 E12): Kleinschreibung und erstes Wort, ohne
+ * Backticks; ohne Bezeichnung `-`. So bilden „oberflaeche-rechte (IPC)“ und „oberflaeche-rechte“ dieselbe Gruppe.
+ *
+ * SYNC: `klasseNormiert` in kit/findings.mjs — dupliziert nach dem Muster #440, weil findings.mjs ohne
+ * den Board-Teil laeuft.
+ */
+export function klasseNormiert(klasse) {
+  if (typeof klasse !== "string") return OHNE_KLASSE;
+  const wort = klasse.replaceAll("`", "").trim().toLowerCase().split(/[\s,;(]/)[0];
+  return wort === "" ? OHNE_KLASSE : wort;
+}
+
 /** Die Angriffsklasse eines Befunds zum Kit; eine andere als die der Rolle ist Freitext des Pruefers und heisst `sonstige`. */
-const kitKlasse = (befund) => KIT_KLASSEN.find((k) => k === befund.angriffsklasse?.toLowerCase().split(/[\s,;(]/)[0]) ?? "sonstige";
+const kitKlasse = (befund) => KIT_KLASSEN.find((k) => k === klasseNormiert(befund.angriffsklasse)) ?? "sonstige";
 
 /**
  * Die Befunde zum Kit je Titel (Issue #3659, Plan #3649 E6). Die Kennung aus Pfad, Angriffsklasse und
@@ -1574,6 +1705,110 @@ function boardAufruf(...args) {
   throw new BoardError(t("boardGescheitert", { befehl: args.slice(0, 2).join(" "), grund }));
 }
 
+// --- Zaehlschritt nach der Kartenbuchung (Issue #3774, Plan #3768 A2, A3, A8, E6, E7) ---------
+
+const FINDINGS = join(dirname(fileURLToPath(import.meta.url)), "..", "findings.mjs");
+
+/** Die Messausgaenge, mit denen ein Fund ohne Karte bleibt und trotzdem eine Zeile wird (A8). SYNC: MESSUNG_GILT_NICHT in kit/findings.mjs */
+const MESSUNG_OHNE_KARTE = new Set(["durchgefallen", "ungeklaert"]);
+
+/** Die Stelle eines Funds: Fundstelle, ohne sie die Anforderung (Auftragstreue) oder die Datei. */
+const fundStelle = (befund) => befund.fundstelle ?? befund.anforderung ?? befund.datei ?? null;
+
+/** Ein Fund des Auftrags von `count-program` (A8). */
+function auftragsFund(befund, name, { aktion, karte = null, bauendeKarte = null, stelle, bericht }) {
+  const art = typeof befund.art === "string" ? befund.art.replaceAll("`", "").trim() : "";
+  return {
+    rolle: name,
+    art: art || (name === "sicherheit" ? "sicherheit" : null),
+    schweregrad: befund.schweregrad,
+    angriffsklasse: klasseNormiert(befund.angriffsklasse),
+    stelle: stelle ?? fundStelle(befund),
+    aktion,
+    karte: karte == null ? null : String(karte),
+    messausgang: befund.messung?.ausgang ?? null,
+    bauendeKarte: bauendeKarte == null ? null : String(bauendeKarte),
+    bericht,
+  };
+}
+
+/**
+ * Der Auftrag fuer `count-program` (A8): je Eintrag der Buchung mit `FUNDE` seine Funde mit Aktion und
+ * Karte — bei der Sicherheitspruefung je Gruppe einer, mit allen Fundstellen der Gruppe (E2) —, dazu je
+ * HINWEIS und je widerlegtem oder ungeklaertem Fund eine Zeile ohne Karte. Ein Eintrag ohne `FUNDE`
+ * (Ersatzzweig, `nichtGebucht`) traegt keinen Fundtext und geht nicht in den Auftrag; Kit-Befunde
+ * stehen gar nicht in `befunde` (E6).
+ */
+function programmAuftrag(gebucht, befunde, name, bericht) {
+  const erfasst = new Set();
+  const funde = gebucht.flatMap((eintrag) => eintragFunde(eintrag, name, bericht, erfasst));
+  const ohneKarte = befunde.filter((b) => !erfasst.has(b) && (b.schweregrad === "HINWEIS" || MESSUNG_OHNE_KARTE.has(b.messung?.ausgang)));
+  funde.push(...ohneKarte.map((befund) => auftragsFund(befund, name, { aktion: "nicht angelegt", bericht })));
+  return { rolle: name, funde };
+}
+
+/** Die Funde eines Eintrags der Buchung fuer den Auftrag; jeder steht danach in `erfasst`. Ohne `FUNDE` keine. */
+function eintragFunde(eintrag, name, bericht, erfasst) {
+  const eigene = eintrag[FUNDE];
+  if (!Array.isArray(eigene) || eigene.length === 0) return [];
+  for (const befund of eigene) erfasst.add(befund);
+  const vermerkt = eintrag.aktion === "vermerkt";
+  const werte = { aktion: eintrag.aktion, karte: vermerkt ? null : eintrag.id, bauendeKarte: vermerkt ? eintrag.baut : null, bericht };
+  if (name !== "sicherheit") return eigene.map((befund) => auftragsFund(befund, name, werte));
+  const stelle = [...new Set(eigene.map(fundStelle).filter(Boolean))].join(", ") || null;
+  return [auftragsFund(eigene[0], name, { ...werte, stelle })];
+}
+
+/**
+ * `findings.mjs count-program` als Kindprozess (A3) mit dem Auftrag in einer Datei ausserhalb des
+ * Projekts; Rueckgabe die Antwort. Endet er nicht mit `ok: true`, wirft der Aufruf mit seinem Grund.
+ */
+function zaehlenImKindprozess(auftrag, { cwd }) {
+  const ablage = mkdtempSync(join(tmpdir(), "fundzaehlung-"));
+  try {
+    const datei = join(ablage, "auftrag.json");
+    writeFileSync(datei, JSON.stringify(auftrag), "utf-8");
+    const res = spawnSync(process.execPath, [FINDINGS, "count-program", "--file", datei], { cwd, encoding: "utf-8", maxBuffer: BOARD_PUFFER });
+    let antwort;
+    try {
+      antwort = JSON.parse(res.stdout);
+    } catch {
+      antwort = undefined;
+    }
+    if (res.status === 0 && antwort?.ok === true) return antwort;
+    throw new Error(String(antwort?.fehler || res.stderr || res.error?.message || "").trim() || `exit ${res.status}`);
+  } finally {
+    rmSync(ablage, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Zaehlt die Funde einer Auswertung nach der Kartenbuchung (Issue #3774, Plan #3768 A2, A3, E7): baut den
+ * Auftrag aus `gebucht` und `befunde` und reicht ihn an `abhaengigkeiten.zaehlen`, ohne diese an den
+ * Kindprozess `count-program`; `abhaengigkeiten.bericht` nennt den Bericht eines Funds ohne Karte. Ist `abhaengigkeiten.board` ersetzt und `zaehlen` nicht, zaehlt die Vorgabe
+ * nicht: Das eingesetzte Board reicht nicht in den Kindprozess. Rueckgabe das Feld `fundzaehlung`:
+ * `{ ok: true, geschrieben, gezaehlt, ideen }`, `{ ok: true, uebersprungen }` — auch in Community, der die
+ * Auswertung `findings` fehlt (Issue #3913) — oder bei jedem Fehler
+ * `{ ok: false, grund }` — Urteil, Karten und Exit-Code der Auswertung beruehrt es nie.
+ */
+export function programmfundeZaehlen(gebucht, befunde, rolle, abhaengigkeiten = {}) {
+  try {
+    if (abhaengigkeiten.zaehlen === undefined && abhaengigkeiten.board !== undefined) return { ok: true, uebersprungen: "board-ersetzt" };
+    if (abhaengigkeiten.zaehlen === undefined && ausgabe({ wurzel: configWurzel() }) === "community") return { ok: true, uebersprungen: "community" };
+    const zaehlen = abhaengigkeiten.zaehlen ?? zaehlenImKindprozess;
+    const auftrag = programmAuftrag(gebucht, befunde, rolle, abhaengigkeiten.bericht ?? null);
+    const antwort = zaehlen(auftrag, { cwd: abhaengigkeiten.cwd ?? process.cwd() });
+    if (antwort?.ok !== true) return { ok: false, grund: String(antwort?.grund ?? antwort?.fehler ?? "?") };
+    const { geschrieben = 0, gezaehlt = 0, ideen = [] } = antwort;
+    return { ok: true, geschrieben, gezaehlt, ideen };
+  } catch (err) {
+    return { ok: false, grund: err?.message ?? String(err) };
+  }
+}
+
+/** Der Bericht, in dem ein Fund ohne Karte steht: die Pruefung und ihr Stand. */
+const berichtVon = (name, args) => `${name} ${args.commit ?? args.base ?? "HEAD"}`;
+
 /**
  * `issue-review security-result --file <antwort> --base <anker> [--commit <sha>] [--cards]`: Ergebnis und
  * Befunde als Objekt, mit `--cards` dazu `karten` und `nichtAngelegt` (je Karte Titel und
@@ -1620,7 +1855,35 @@ export function securityResult(args, abhaengigkeiten = {}) {
   }
   const nichtAngelegt = gebucht.filter((k) => k.aktion === "nicht angelegt").map(({ titel, grund }) => ({ titel, grund }));
   const kit = kitKarten(auswertung.kitBefunde, { commit, ort, ...abhaengigkeiten });
-  return { ...auswertung, ...kit, karten: gebucht.filter((k) => k.aktion !== "nicht angelegt"), nichtAngelegt };
+  // Nach der Kartenbuchung; die Befunde zum Kit stehen nicht in `befunde` und zaehlen nicht (Issue #3774, E6).
+  const fundzaehlung = programmfundeZaehlen(gebucht, auswertung.befunde, "sicherheit", { ...abhaengigkeiten, bericht: berichtVon("sicherheit", args) });
+  return { ...auswertung, ...kit, karten: gebucht.filter((k) => k.aktion !== "nicht angelegt"), nichtAngelegt, fundzaehlung };
+}
+
+// `commit-tree` verlangt einen Namen; der Stand wird nie veroeffentlicht und traegt darum den des Kits.
+const STAND_AUTOR = Object.freeze({
+  GIT_AUTHOR_NAME: "kit", GIT_AUTHOR_EMAIL: "kit@localhost", GIT_COMMITTER_NAME: "kit", GIT_COMMITTER_EMAIL: "kit@localhost",
+});
+
+/**
+ * `issue-review security-state`: haelt den Stand des Arbeitsverzeichnisses, aus dem der Release-Commit
+ * entsteht, als unveraenderlichen Commit fest (Issue #3713): `{ commit, baum }`. Material, Urteil und
+ * Nachweis nennen diesen Commit, und `push --to main` vergleicht seinen Baum mit dem des
+ * Release-Commits; eine Aenderung dazwischen hat so keinen Nachweis. Ohne offene Aenderung ist es `HEAD`,
+ * sonst ein Commit auf `HEAD`, auf den kein Zweig zeigt; `HEAD`, Index und Dateien bleiben, wie sie sind.
+ */
+export function pruefstandBilden(cwd = process.cwd()) {
+  const git = (...a) => {
+    const res = spawnSync("git", a, { cwd, encoding: "utf-8", env: { ...process.env, ...STAND_AUTOR } });
+    if (res.status !== 0) throw new BoardError(t("standGescheitert", { grund: (res.stderr || res.error?.message || "").trim() }));
+    return res.stdout.trim();
+  };
+  const oben = git("rev-parse", "--show-toplevel");
+  const kopf = git("rev-parse", "--verify", "HEAD^{commit}");
+  const baum = arbeitsbaumHash(oben);
+  if (!baum) throw new BoardError(t("standGescheitert", { grund: t("standOhneBaum") }));
+  const commit = git("rev-parse", `${kopf}^{tree}`) === baum ? kopf : git("commit-tree", baum, "-p", kopf, "-m", "Stand der Sicherheitspruefung");
+  return { commit, baum };
 }
 
 /** Der Nachweis der Sicherheitspruefung; SYNC: SICHERHEIT_NACHWEIS in kit/worktree.mjs. */
@@ -1628,12 +1891,14 @@ const SICHERHEIT_NACHWEIS = "sicherheit-nachweis.json";
 
 /**
  * Haelt das Urteil aus `securityResult` mit dem geprueften Baum fest (Issue #3661, Plan #3649, E10) und
- * gibt es unveraendert zurueck. Ohne `--commit` und mit `HEAD` zaehlt der Baum des Arbeitsverzeichnisses,
- * aus dem der Release-Commit erst noch entsteht, mit einem anderen Commit dessen Baum. Auch `kritisch`
+ * gibt es unveraendert zurueck. Es zaehlt allein der Baum des Commits aus `--commit`, ohne die Option der
+ * von `HEAD`, nie das Arbeitsverzeichnis: Was dort nach dem Material geaendert wurde, hat niemand geprueft
+ * (Issue #3713). Den Stand vor dem Release-Commit haelt `pruefstandBilden` fest. Auch `kritisch`
  * und `ausfall` werden geschrieben, damit kein frueheres `gruen` stehen bleibt; ohne feststellbaren Baum
  * ist `baum` `null` und gilt fuer keinen Commit. Ausserhalb eines Repositories entsteht keine Datei.
- * Nur das Kommando ruft dies, nicht `securityResult` selbst: Wer das Urteil im selben Prozess bildet,
- * legt keinen Nachweis in fremde Arbeitskopien.
+ * Nicht `securityResult` selbst ruft dies: Wer das Urteil im selben Prozess bildet, legt keinen Nachweis
+ * in fremde Arbeitskopien. Es rufen das Kommando und die Pruefung je Karte; diese wertet ihre Stuecke mit
+ * `--without-proof` aus und schreibt den Nachweis einmal aus dem Gesamturteil (Issue #3714).
  */
 export function sicherheitNachweisSchreiben(args, urteil, cwd = process.cwd()) {
   const git = (...a) => {
@@ -1642,8 +1907,7 @@ export function sicherheitNachweisSchreiben(args, urteil, cwd = process.cwd()) {
   };
   const oben = git("rev-parse", "--show-toplevel");
   if (!oben) return urteil;
-  const commit = args.commit ?? "HEAD";
-  const baum = commit === "HEAD" ? arbeitsbaumHash(oben) : git("rev-parse", "--verify", "-q", "--end-of-options", `${commit}^{tree}`);
+  const baum = git("rev-parse", "--verify", "-q", "--end-of-options", `${args.commit ?? "HEAD"}^{tree}`);
   mkdirSync(join(oben, ".claude"), { recursive: true });
   writeFileSync(join(oben, ".claude", SICHERHEIT_NACHWEIS), `${JSON.stringify({ baum, ergebnis: urteil.ergebnis, zeitpunkt: new Date().toISOString() }, null, 2)}\n`, "utf-8");
   return urteil;
@@ -1689,7 +1953,8 @@ export async function reviewResult(args, abhaengigkeiten = {}) {
     gebucht = nichtGebucht(zuBuchen, ROLLEN["code-review"], err);
   }
   const gemessen = { ...auswertung, befunde };
-  return mitVermerken(mitGemessen(kartenAntwort(gemessen, gebucht), befunde, gebucht), "code-review", ohneRollenTeil(antwort, AUFTRAGSTREUE), args, true, { ...abhaengigkeiten, wurzeln });
+  const ergebnis = mitVermerken(mitGemessen(kartenAntwort(gemessen, gebucht), befunde, gebucht), "code-review", ohneRollenTeil(antwort, AUFTRAGSTREUE), args, true, { ...abhaengigkeiten, wurzeln });
+  return { ...ergebnis, fundzaehlung: programmfundeZaehlen(gebucht, befunde, "code-review", { ...abhaengigkeiten, bericht: berichtVon("code-review", args) }) };
 }
 
 /** Die Ausgaenge einer Messung, mit denen ein Fund in die Buchung geht (Plan #3219 E8, E9). */
@@ -1817,5 +2082,6 @@ export async function fidelityResult(args, abhaengigkeiten = {}) {
     gebucht = nichtGebucht(zuBuchen, ROLLEN.auftragstreue, err);
   }
   const gemessen = { ...auswertung, befunde };
-  return mitVermerken(mitGemessen(kartenAntwort(gemessen, gebucht), befunde, gebucht), AUFTRAGSTREUE, teil, args, true, { ...abhaengigkeiten, wurzeln });
+  const ergebnis = mitVermerken(mitGemessen(kartenAntwort(gemessen, gebucht), befunde, gebucht), AUFTRAGSTREUE, teil, args, true, { ...abhaengigkeiten, wurzeln });
+  return { ...ergebnis, fundzaehlung: programmfundeZaehlen(gebucht, befunde, AUFTRAGSTREUE, { ...abhaengigkeiten, bericht: berichtVon(AUFTRAGSTREUE, args) }) };
 }

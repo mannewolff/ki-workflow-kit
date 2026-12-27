@@ -47,7 +47,7 @@ Whatever is not marked as Pro belongs to Community.
 ---
 
 ## Completion report format
-<!-- de: 8796fd403dcf -->
+<!-- de: ee5e653c00d7 -->
 
 <!-- rule: R-report-format -->
 
@@ -67,7 +67,23 @@ Whatever is not marked as Pro belongs to Community.
 
 <!-- rule: R-report-decisions -->
 
-`### Decisions` is dropped if there was nothing to decide; otherwise the block carries the entries in the format from "Decide instead of asking". The last line `Report-Run: <stamp>` is set by the kit (`issue report`), not by the session: it marks the report of a run, so that a repetition replaces it instead of creating a second one. `issue report` only moves the card if a commit of this run names `Issue #N`; otherwise it rejects and leaves card, report and pieces untouched. `[Human]` cards are exempt, and `--without-commit '<reason>'` exists only for work without a change in the repo — the reason then stands in the report.
+`### Decisions` is dropped if there was nothing to decide; otherwise the block carries the entries in the format from "Decide instead of asking". The last line `Report-Run: <stamp>` is set by the kit (`issue report`), not by the session: it marks the report of a run, so that a repetition replaces it instead of creating a second one (rule `R-own-comment`). `issue report` only moves the card if a commit of this run names `Issue #N`; otherwise it rejects and leaves card, report and pieces untouched. `[Human]` cards are exempt, and `--without-commit '<reason>'` exists only for work without a change in the repo — the reason then stands in the report.
+
+<!-- rule: R-own-comment -->
+
+**The kit recognises as its own only a comment that the board attributes to it (`vonKi`).** Only that one does it replace or extend, and only because of it does it refrain from writing another; a foreign comment with the same wording does not count and stays untouched. GitHub, GitLab and local cards do not name the origin: there every repetition creates a new comment, and the latest one counts. The pacer's "skipped" is the exception: it names the same reason only once there. A note `## Approved version` binds only when it comes from the kit or from an authorised person (rule `R-board-dialog`); a foreign one holds up neither the approval nor the start. It is proven as in rule `R-server-start-request`; on local cards every note counts. Without a valid note of its own, on GitHub and GitLab any note for another version holds up the start, because it may come from another computer; if the kit cannot read its own account, it also refuses the approval until a human has deleted the note.
+
+Runner and pacer likewise evaluate a `## Run status` only if the board attributes it to the kit: a foreign one occupies no card, releases none and lets no stage be skipped. Where the origin is not named, only the journal under `.claude/lauf/` on this machine counts; two machines do not recognise each other's run there.
+
+Likewise the completion report, the deferral and the missing evidence of a package count in the runner only if the board attributes the comment to the kit. Where the origin is not named, a file in the working copy proves the report, every deferral counts as the first, and a note about missing evidence does not count.
+
+The chain likewise evaluates the review state of a plan (`## Pruefstand der Kette`) only if the board attributes it to the kit. Where the origin is not named, only what the journal under `.claude/lauf/` recorded on this machine counts.
+
+The report of the chain, the collective report, notes on findings left behind and the figures on reviewers and avoidable rework take in only what stands in a comment that the board attributes to the kit. Where the origin is not named, this content is missing; for decisions, the report and the collective report refer to the card with a fixed sentence.
+
+A removal (`Removed:`, rule `R-publish-run-withdraw`) leaves out commits only if the board attributes the comment to the kit or this machine recorded it itself when taking the card out (run ID, card and patch ID). Where the origin is not named, it therefore applies only on the machine that made it.
+
+The approval of technical follow-ups (rule `R-pacer-follow-ups`) likewise follows `Removed:`, `## Follow-up approved`, `## Needs support` and `## Follow-ups paused` only from a proven comment of the kit; in the text of the card `Removed:` still counts. The proof is the one in rule `R-server-start-request`, so on GitHub and GitLab the own account; with local cards every comment counts. If the account cannot be read, the kit does not approve a card with such a note.
 
 ---
 
@@ -97,8 +113,8 @@ The fourth, waiting for one's own running work, stands in rule `R-no-session-end
 ---
 
 ## Own work still running
-<!-- de: 986f3924ec04 -->
+<!-- de: 0b89d2f61648 -->
 
 <!-- rule: R-no-session-ends-with-running-work -->
 
-**No session ends with its own work still running.** A session, attended or not, does not end its work as long as a long piece of work it started is still running — it waits for the result or aborts the long work and reports the abort as a failure. Interactively, background work explicitly remains allowed; the only thing not permitted is stopping while it still runs. Whoever waits checks two things: whether the result is there and whether the run **still exists**. A waiting loop that only polls the output waits its full length in the error case — and the most frequent error case is that the run never started. A run that no longer exists is a failure and is reported as such, not as a timeout (issue #983). Without supervision (with `KIT_AGENT_MODEL` set) there is no background work: the hook `bash-check` rejects a Bash call with `run_in_background` (issue #1081) — call the command in the foreground and wait for it. If an unattended session nevertheless ends with work still running, the runner names the case with a reason of its own, counts it as a quantity of its own and attaches a note `## Night run: waiting session` to the work package; the package is not done with that.
+**No session ends with its own work still running.** A session, attended or not, does not end its work as long as a long piece of work it started is still running — it waits for the result or aborts the long work and reports the abort as a failure. Interactively, background work explicitly remains allowed; the only thing not permitted is stopping while it still runs. Whoever waits checks two things: whether the result is there and whether the run **still exists**. A waiting loop that only polls the output waits its full length in the error case — and the most frequent error case is that the run never started. A run that no longer exists is a failure and is reported as such, not as a timeout (issue #983). Without supervision (with `KIT_AGENT_MODEL` set) there is no background work: the hook `bash-check` rejects a Bash call with `run_in_background` (issue #1081) — call the command in the foreground and wait for it. The same applies to helper agents: the hook `agent-check` rejects a helper with `run_in_background` and every fork, which always runs in the background (issue #3832) — do the work yourself or call the helper in the foreground, which remains allowed. If an unattended session nevertheless ends with work still running, the runner names the case with a reason of its own, counts it as a quantity of its own and attaches a note `## Night run: waiting session` to the work package; the package is not done with that.

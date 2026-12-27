@@ -110,13 +110,20 @@ function gelesen(lesen) {
 // GitHub-Adapter
 // ============================================================
 
+// `gh issue list` blaettert selbst, bis `--limit` erreicht ist, und kennt keinen Wert fuer „alle“: die
+// groesste 32-Bit-Zahl liegt ueber jedem Bestand (Issue #3720).
+const GITHUB_ALLE = "2147483647";
+// Alle Karten mit Body sprengen die 1 MiB, die Node ohne `maxBuffer` puffert (Issue #3720).
+const GITHUB_LISTE_PUFFER = 256 * 1024 * 1024;
+
 export class GitHubIssueTracker {
+  _repoName = null;
+  _projectId = null;
+  _statusField = null; // { id, options: { [status]: optionId } }
+  _projectNumberCache = null;
+
   constructor(config) {
     this._cfg = config;
-    this._repoName = null;
-    this._projectId = null;
-    this._statusField = null; // { id, options: { [status]: optionId } }
-    this._projectNumberCache = null;
   }
 
   _repo() {
@@ -447,8 +454,7 @@ export class GitHubIssueTracker {
     }
 
     this._ensureProjectMeta();
-    const owner = this._owner();
-    const items = execJSON("gh", ["project", "item-list", String(num), "--owner", owner, "--format", "json", "--limit", "1000"]);
+    const items = this._eigeneProjectItems(num);
 
     const optionId = this._statusField.options[status];
     if (!optionId) throw new BoardError(t("statusOhneOption", { status }));
@@ -456,11 +462,11 @@ export class GitHubIssueTracker {
     const wantedStatus = githubStatusName(status, this._cfg).toLowerCase();
     // Kein ID-Re-Sort: gh project item-list liefert die manuelle Projekt-Reihenfolge,
     // gefiltert auf eine Spalte ist das die Board-Reihenfolge (oben zuerst, #128).
-    const gefiltert = (items.items || [])
+    const gefiltert = items
       .filter((i) => (i.status || "").toLowerCase() === wantedStatus)
       .map((i) => ({
-        id: String(i.content?.number),
-        title: i.content?.title,
+        id: String(i.content.number),
+        title: i.content.title,
         body: null,
         status,
         labels: [],
@@ -470,12 +476,44 @@ export class GitHubIssueTracker {
   }
 
   /**
+   * Die Eintraege des Projects, die zu Issues dieses Repositorys gehoeren, in Board-Reihenfolge (Issue #3926).
+   * Ein Project darf Karten mehrerer Repositories tragen, und eine Nummer ist nur je Repository eindeutig:
+   * Ohne diesen Filter gaelte der Status einer fremden Karte fuer die eigene gleicher Nummer. Ein Eintrag
+   * ohne Nummer (Entwurf) oder ohne Herkunft zaehlt nicht als eigener. Auch ein Pull Request ist keine Karte
+   * (Issue #3927): Er traegt eine Nummer, fehlt aber in `gh issue list` und kaeme darum ohne seine Labels an.
+   */
+  _eigeneProjectItems(num) {
+    const repo = this._repo().toLowerCase();
+    const liste = execJSON("gh", ["project", "item-list", String(num), "--owner", this._owner(), "--format", "json", "--limit", "1000"]);
+    return (liste.items || []).filter((i) => i.content?.number != null && i.content.type !== "PullRequest"
+      && String(i.content.repository ?? "").toLowerCase() === repo);
+  }
+
+  /**
+   * Alle Karten des Projects mit Spalte, Body und Labels in Board-Reihenfolge (Issue #3865).
+   * `listIssues()` kennt die Spalte nicht, und `listIssues(status)` je Spalte laedt jedes Mal das
+   * ganze Project; das ueberstiege im kurzen Durchgang des Taktgebers das Kontingent der API.
+   * Streng: Ohne Project oder Labels wirft es, denn an den Labels haengen die Sperren einer Karte.
+   */
+  async listIssuesMitSpalte() {
+    const num = this._projectNumber();
+    const spalten = new Map(VALID_STATUSES.map((s) => [githubStatusName(s, this._cfg).toLowerCase(), s]));
+    const karten = this._eigeneProjectItems(num)
+      .filter((i) => spalten.has((i.status || "").toLowerCase()))
+      .map((i) => ({
+        id: String(i.content.number), title: i.content.title, body: i.content.body ?? null, status: spalten.get(i.status.toLowerCase()), labels: [],
+      }));
+    return karten.length === 0 ? karten : this._labelsDazu(karten, this._repo());
+  }
+
+  /**
    * Alle Issues jedes Zustands mit Body, ohne Spalte (Issue #1024). `listIssues()` liefert
    * nur offene, `listIssues(status)` keinen Body — `issue auftrag` braucht fuer die
    * Geschwister eines Plans beides und legt die Spalte selbst aus den Spaltenlisten daneben.
+   * Die Liste ist vollstaendig: `issue search` schliesst aus ihr, dass es eine Karte nicht gibt (Issue #3720).
    */
   async listAlleMitBody() {
-    const items = execJSON("gh", ["issue", "list", "--repo", this._repo(), "--state", "all", "--json", "number,title,body", "--limit", "1000"]);
+    const items = execJSON("gh", ["issue", "list", "--repo", this._repo(), "--state", "all", "--json", "number,title,body", "--limit", GITHUB_ALLE], { maxBuffer: GITHUB_LISTE_PUFFER });
     return (Array.isArray(items) ? items : []).map((i) => ({ id: String(i.number), title: i.title, body: i.body ?? "" }));
   }
 
@@ -485,12 +523,16 @@ export class GitHubIssueTracker {
   _mitLabels(items, repo) {
     if (items.length === 0) return items;
     try {
-      const raw = execJSON("gh", ["issue", "list", "--repo", repo, "--state", "all", "--json", "number,labels", "--limit", "1000"]);
-      return withLabels(items, labelMapFrom(raw));
+      return this._labelsDazu(items, repo);
     } catch (e) {
       process.stderr.write(`${t("labelsNichtNachgeschlagen", { grund: e.message })}\n`);
       return items;
     }
+  }
+
+  _labelsDazu(items, repo) {
+    const raw = execJSON("gh", ["issue", "list", "--repo", repo, "--state", "all", "--json", "number,labels", "--limit", "1000"]);
+    return withLabels(items, labelMapFrom(raw));
   }
 
   async moveIssue(id, to) {
@@ -533,6 +575,11 @@ export class GitHubIssueTracker {
     const repo = this._repo();
     exec("gh", ["issue", "comment", String(id), "--repo", repo, "--body", text]);
     return null; // Die Kennung des Kommentars liefert nur der Toolbox-Tracker (Issue #2526).
+  }
+
+  /** Der Herkunftsnachweis fuer Startauftraege (Issue #3860), eine Funktion je Kommentar: geschrieben vom eigenen Konto. */
+  async startauftragHerkunft() {
+    return vomKonto(execJSON("gh", ["api", "user"])?.login);
   }
 
   // Strenges Lesen fuer `issue report` (Issue #1021): Ein Fehler von gh wirft. Hier
@@ -1117,12 +1164,16 @@ const ANSI = new RegExp(
 // Test beitraegt oder eine Abhaengigkeit kompromittiert. Darum zaehlen sie nur aus dem Schritt (gh)
 // bzw. Job (GitLab) mit einem dieser Namen; aus jedem anderen sind sie Daten (Issue #2677,
 // fremder-text-steuert).
+// Dazu die Zeile `Analyse:` einer eigenen Analyse (Issue #4044, Plan #4040, E8), in derselben Herkunft:
+// Aus einem anderen Schritt koennte ein Test die Herkunft des Urteils vortaeuschen.
+const ANALYSE_ZEILE = String.raw`^(?:Analyse: own, seit|Analysis: own, since) \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$`;
 const CODEANALYSE_HERKUNFT = new Set(["Verletzte Gate-Bedingungen nennen", "Name violated gate conditions"]);
 const CODEANALYSE_ZEILE = new RegExp([
   String.raw`^(?:Gate verletzt|Gate violated): \S.*$`,
   String.raw`^(?:Befund|Finding): \S+:(?:\d+|-) \S+ \S+(?: \S+)? — \S.*$`,
   String.raw`^(?:Befunde unvollständig|Findings incomplete): \S.*$`,
   "^WARNUNG: Gate-Status nicht abrufbar$",
+  ANALYSE_ZEILE,
 ].join("|"));
 
 /**
@@ -1267,6 +1318,7 @@ const MESSUNG_ZEILE = new RegExp([
   String.raw`^(?:Befund|Finding): \S+:(?:\d+|-) \S+ \S+(?: \S+)? — \S.*$`,
   String.raw`^(?:Befunde unvollständig|Findings incomplete): \S.*$`,
   String.raw`^(?:Geänderte Zeilen|Changed lines): \d+$`,
+  ANALYSE_ZEILE,
 ].join("|"));
 
 /** Die Zeilen des Messschritts eines Protokolls, ohne Praefix; nur aus einer Herkunft in `MESSUNG_HERKUNFT`. */
@@ -1609,8 +1661,16 @@ class GitLabIssueTracker {
     return null; // Die Kennung des Kommentars liefert nur der Toolbox-Tracker (Issue #2526).
   }
 
+  // GitLab nennt den juengsten zuerst, jeder Leser im Kit erwartet ihn zuletzt. Das zaehlt, seit das Kit hier
+  // seinen Kommentar nicht ersetzt, sondern einen weiteren anlegt (Issue #3944).
   _notesStreng(id) {
-    return normalizeComments(execJSON("glab", ["api", `projects/:id/issues/${id}/notes`]));
+    const zeit = (k) => Date.parse(k.createdAt) || 0;
+    return normalizeComments(execJSON("glab", ["api", `projects/:id/issues/${id}/notes`])).sort((a, b) => zeit(a) - zeit(b));
+  }
+
+  /** Der Herkunftsnachweis fuer Startauftraege (Issue #3860), eine Funktion je Kommentar: geschrieben vom eigenen Konto. */
+  async startauftragHerkunft() {
+    return vomKonto(execJSON("glab", ["api", "user"])?.username);
   }
 
   // Strenges Lesen fuer `issue report` (Issue #1021): Anders als `_notes` wirft ein
@@ -2070,6 +2130,12 @@ class LocalIssueTracker {
       .filter((i) => i.type !== "epic" && (!status || i.status === status));
   }
 
+  /** Der Text einer Karte aus `listIssues` ohne die Kommentarbloecke, die dort im Body stehen: derselbe wie aus `getIssue` (Issue #3817). */
+  textAusListe(body) {
+    const [erster] = this._kommentarBloecke(body);
+    return erster ? body.slice(0, erster.kopf) : body;
+  }
+
   async listEpics() {
     const all = this._alleItems();
     return all
@@ -2084,6 +2150,21 @@ class LocalIssueTracker {
     const { meta, body, rest } = this._teile(kartenLesen(p));
     meta.status = to;
     kartenSchreiben(p, serializeFrontmatter(meta, body + rest));
+  }
+
+  /**
+   * Zieht die Karte nur, wenn `erfuellt(karte)` fuer den gelesenen Stand gilt; liefert, ob gezogen wurde
+   * (Issue #3716). Geschrieben wird genau der verglichene Text: Aendert ihn ein anderer Prozess
+   * dazwischen, steht in der neuen Spalte trotzdem nur die verglichene Fassung.
+   */
+  async moveIssueWenn(id, to, erfuellt) {
+    const p = this._filePath(id);
+    if (!existsSync(p)) throw new BoardError(t("issueDateiFehlt", { id, pfad: p }));
+    const { meta, body, rest } = this._teile(kartenLesen(p));
+    if (!erfuellt({ title: meta.title || "", body, status: meta.status || "backlog", labels: labelsAusFrontmatter(meta) })) return false;
+    meta.status = to;
+    kartenSchreiben(p, serializeFrontmatter(meta, body + rest));
+    return true;
   }
 
   async commentIssue(id, text) {
@@ -2117,6 +2198,11 @@ class LocalIssueTracker {
       start: m.index + m[0].length,
       ende: i + 1 < koepfe.length ? koepfe[i + 1].index : raw.length,
     }));
+  }
+
+  /** Der Herkunftsnachweis fuer Startauftraege (Issue #3860), eine Funktion je Kommentar: Wer die Datei schreibt, darf auch das Projekt aendern; fremde Kommentare gibt es hier nicht. */
+  async startauftragHerkunft() {
+    return () => true;
   }
 
   async kommentareStreng(id) {
@@ -2995,16 +3081,17 @@ export class ToolboxIssueTracker {
     }
   }
 
-  async updateIssue(number, { body }) {
+  // `title` benennt die Karte um (Issue #3958); ohne ihn bleibt ihr Titel.
+  async updateIssue(number, { title, body }) {
     // Frisch gelesen, nicht aus der Zuordnung: Deren Titel kann seit dem ersten Zugriff
     // veraltet sein, und das PUT schriebe ihn zurueck (Issue #1668).
     const { item } = await this._karte(number);
     await this._fetch(`/api/kanban/items/${item.id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      // Der Titel wird mitgeschickt, obwohl er sich nicht aendert: Behandelt das
+      // Der Titel wird mitgeschickt, auch wenn er sich nicht aendert: Behandelt das
       // Backend das PUT als Vollersatz, ginge er sonst verloren.
-      body: JSON.stringify({ title: item.title, body }),
+      body: JSON.stringify({ title: title ?? item.title, body }),
     });
   }
 
@@ -3166,6 +3253,17 @@ export class ToolboxIssueTracker {
     }
   }
 
+  /**
+   * Der Herkunftsnachweis fuer Startauftraege (Issue #3860), eine Funktion je Kommentar: Die Tafel schreibt
+   * ihn mit `vonKi: true` dem Zugang des Kits zu. Ist der eigene Zugang keiner der Art `KIT`, wirft es:
+   * Auftrag oder Antwort dieses Rechners waeren selbst nicht belegt, und eine Antwort schloesse nichts.
+   */
+  async startauftragHerkunft() {
+    this._zugang ??= await this.zugangArt();
+    if (this._zugang !== "KIT") throw new BoardError(t("startauftragZugang"));
+    return (kommentar) => kommentar?.vonKi === true;
+  }
+
   /** Legt den Eintrag des Auftrags an (V2) und sendet genau die sechs Felder des Vertrags; liefert `{ id }`. */
   async auftragAnlegen(felder) {
     const rumpf = Object.fromEntries(AUFTRAG_FELDER.map((name) => [name, felder?.[name]]));
@@ -3213,6 +3311,12 @@ export class ToolboxIssueTracker {
       throw auftragFehler(e, methode, pfad);
     }
   }
+}
+
+/** Ob ein Kommentar vom Konto `konto` stammt (Issue #3860); ohne lesbares Konto wirft es, statt jeden gelten zu lassen. */
+function vomKonto(konto) {
+  if (typeof konto !== "string" || konto === "") throw new BoardError(t("startauftragKonto"));
+  return (kommentar) => kommentar?.author === konto;
 }
 
 /** Die Arten des Zugangs, die V1 kennt (Plan #3293, E8). */

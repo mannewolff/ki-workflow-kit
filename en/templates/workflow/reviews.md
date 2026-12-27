@@ -5,11 +5,11 @@
 Whatever is not marked as Pro belongs to Community.
 
 ## Review of requirement and plan
-<!-- de: 13c5fb80b054 -->
+<!-- de: c27f9668254a -->
 
 <!-- rule: R-reviewed-documents -->
 
-What gets checked are the requirement and the plan document: `/issue-review` has them read by models that did not write them; how many, says `reviewStages`. A work package is not checked by default — whoever wants it calls `/issue-review #N`. The switch `issueReview.requiredBeforeReady` remains for projects that want the gate; switched off is the rule. With `issueReview.requiredBeforeReady` set, the runner puts unchecked Ready issues back.
+What gets checked are the requirement and the plan document: `/issue-review` has them read by models that did not write them; how many, says `reviewStages`. A work package is not checked by default — whoever wants it calls `/issue-review #N`. The switch `issueReview.requiredBeforeReady` remains for projects that want the gate; switched off is the rule. With `issueReview.requiredBeforeReady` set, in Pro the runner puts unchecked Ready issues back.
 
 <!-- rule: R-issue-review-call -->
 
@@ -23,7 +23,7 @@ The label remains a trace of the check and does not release the content; the cha
 ---
 
 ## Findings of the model reviews
-<!-- de: 8ee4c4b4eff7 -->
+<!-- de: 5ef92e709e7f -->
 
 <!-- rule: R-finding-structure -->
 
@@ -31,7 +31,7 @@ The label remains a trace of the check and does not release the content; the cha
 
 <!-- rule: R-finding-kinds -->
 
-**The list of kinds has exactly one wording:** `node .claude/kit/findings.mjs kinds`. This section does not list the kinds itself but refers to the command — two places drift apart as soon as a kind is added or changes its name. A project adds no kinds of its own.
+**The list of kinds has exactly one wording:** `node .claude/kit/board.mjs issue-review kinds`. This section does not list the kinds itself but refers to the command — two places drift apart as soon as a kind is added or changes its name. A project adds no kinds of its own.
 
 <!-- rule: R-finding-form-no-gate -->
 
@@ -39,11 +39,15 @@ The label remains a trace of the check and does not release the content; the cha
 
 <!-- rule: R-finding-terms -->
 
-Four terms carry the evaluation: a **finding** is a reported objection of a model review; the **counter-check** is the observation that would refute the finding, together with its status; the **kind** is the classification from the fixed list; an **occurrence** is a taken-over finding with a confirmed counter-check — unchecked, incomplete and rejected findings are no occurrences.
+Four terms carry the findings and in Pro their evaluation: a **finding** is a reported objection of a model review; the **counter-check** is the observation that would refute the finding, together with its status; the **kind** is the classification from the fixed list; an **occurrence** is a taken-over finding with a confirmed counter-check — unchecked, incomplete and rejected findings are no occurrences.
 
 <!-- rule: R-finding-measurement-limits -->
 
-Two measurement limits belong to the picture here as well: findings written before the introduction of this form do not count and are not classified retroactively. And bookings made in the worktree of a crashed run are lost — `worktreesAufraeumen` in `kit/night.mjs` clears leftover worktrees at the next start, together with everything still waiting unsaved in them.
+**Pro.** Two measurement limits belong to the picture here as well: findings written before the introduction of this form do not count and are not classified retroactively. And bookings made in the worktree of a crashed run are lost — `worktreesAufraeumen` in `kit/night.mjs` clears leftover worktrees at the next start, together with everything still waiting unsaved in them.
+
+<!-- rule: R-finding-question-program -->
+
+Findings stand completely on the card in both editions. **Pro.** **Only the finished program counts for the question about a check.** For the kinds `sicherheit` and `konvention` (field `nurProgramm` in `node .claude/kit/board.mjs issue-review kinds`), only findings in the finished program count for the question about an automated check: from the security check, the code review and the check for faithfulness to the assignment before publishing, both at a manual `push main` and in the publish run, and from a manually started code review. Security counts per attack type; a finding counts once per new task or per task reported again for the first time. At most one idea with this question is open per attack type; it is answered in Done or with a comment of the kit `Fortsetzung:` or `Abgewiesen:`. Findings from requirement, plan and task stay in the evaluation. Counting holds nothing up; if it fails, one sentence appears in the report.
 
 ---
 

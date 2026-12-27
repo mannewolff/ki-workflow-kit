@@ -216,6 +216,32 @@ function bisherigeEinstellungen(datei) {
   return daten;
 }
 
+/** Legt `ordner` an, wenn er fehlt, und gibt ihm die Rechte 0700. */
+export function ordnerAbschirmen(ordner) {
+  mkdirSync(ordner, { recursive: true, mode: 0o700 });
+  chmodSync(ordner, 0o700);
+}
+
+/**
+ * Schreibt `daten` als JSON nach `ordner/dateiname`, ueber eine Zwischendatei mit Umbenennen, Datei
+ * 0600, Ordner 0700, und gibt den Pfad zurueck. Auch die Ablage der erlaubten Pruefprogramme
+ * (board/pruefer-erlaubnis.mjs, Issue #3690) schreibt hierueber.
+ */
+export function schreibeAbgeschirmt({ ordner, dateiname, daten }) {
+  ordnerAbschirmen(ordner);
+  const datei = join(ordner, dateiname);
+  const zwischen = join(ordner, `${dateiname}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(zwischen, `${JSON.stringify(daten, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(zwischen, 0o600);
+    renameSync(zwischen, datei);
+  } catch (e) {
+    rmSync(zwischen, { force: true });
+    throw e;
+  }
+  return datei;
+}
+
 /**
  * Haelt `adresse` als bestaetigte Tafel fest (E4, E5): Die uebrigen Felder der config.json bleiben,
  * nur `host` wird gesetzt, ueber eine Zwischendatei mit Umbenennen, Datei 0600, Ordner 0700. Eine
@@ -225,36 +251,26 @@ function bisherigeEinstellungen(datei) {
 export function bestaetigeTafel({ adresse, env = process.env } = {}) {
   const host = zulaessigeAdresse(adresse);
   const ordner = anmeldeOrdner(env);
-  const datei = join(ordner, "config.json");
-  mkdirSync(ordner, { recursive: true, mode: 0o700 });
-  chmodSync(ordner, 0o700);
-  const daten = { ...bisherigeEinstellungen(datei), host };
-  const zwischen = join(ordner, `config.json.${process.pid}.${randomUUID()}.tmp`);
-  try {
-    writeFileSync(zwischen, `${JSON.stringify(daten, null, 2)}\n`, { mode: 0o600 });
-    chmodSync(zwischen, 0o600);
-    renameSync(zwischen, datei);
-  } catch (e) {
-    rmSync(zwischen, { force: true });
-    throw e;
-  }
+  ordnerAbschirmen(ordner);
+  const daten = { ...bisherigeEinstellungen(join(ordner, "config.json")), host };
+  const datei = schreibeAbgeschirmt({ ordner, dateiname: "config.json", daten });
   return { datei, host };
 }
 
 /** Ob die Antwort ein Ja ist: nur ja, j, yes oder y, ohne Ruecksicht auf Gross- und Kleinschreibung. */
-function istJa(antwort) {
+export function istJa(antwort) {
   return ["ja", "j", "yes", "y"].includes(String(antwort ?? "").trim().toLowerCase());
 }
 
 const gesetzt = (wert) => typeof wert === "string" && wert.trim() !== "";
 
 /** Terminal fuer Ein- und Ausgabe des Menschen. */
-function terminalDa() {
+export function terminalDa() {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
 }
 
 /** Liest eine Zeile vom Terminal; ein Ende der Eingabe gilt als leere Antwort. */
-async function frageAmTerminal(frage) {
+export async function frageAmTerminal(frage) {
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {

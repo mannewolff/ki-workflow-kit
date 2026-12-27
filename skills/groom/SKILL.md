@@ -8,9 +8,9 @@ user-invocable: true
 # Groom
 
 Kapitel interaktiv: documents, reviews
-Kapitel unbeaufsichtigt: documents, reviews, remote-operation
+Kapitel unbeaufsichtigt: documents, reviews, remote-operation, app-comments
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`, unbeaufsichtigt `Geladen: Kern, documents, reviews, remote-operation`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, reviews`, unbeaufsichtigt `Geladen: Kern, documents, reviews, remote-operation, app-comments`.
 
 Ein Fachplan, den Modelle geprüft haben, trägt oft noch offene Fragen an den PO, ein geprüfter Umsetzungsplan ebenso. Dieser Skill führt durch sie: Er legt alle offenen Fragen unter `## Offene Fragen an den PO` — beim Umsetzungsplan unter `## Offene Fragen` — in einer Vorlage vor, jede mit Empfehlung, Begründung und fertiger Einarbeitung. Der Mensch liest im Stück, klärt einzelne Nummern vorab im Gespräch, stellt welche zurück oder widerspricht; sein Ja übernimmt alle übrigen wie empfohlen. Danach schreibt die Session in einem Zug den Body, den Vermerk „Keine“ und `kit:clarified`, und der Fachplan ist bereit für `/techplan`.
 
@@ -22,7 +22,9 @@ Das Mechanische trägt das Kommando `issue questions`: welche Fragen offen sind,
 
 ### 1. Einstieg
 
-`/groom #N` nimmt genau einen Fachplan oder Umsetzungsplan. Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten. Dieselbe Bedingung prüft das Kommando und weist mit dem Grund `unbeaufsichtigt` ab. Ausgenommen ist die Betriebsart Board-Dialog (`KIT_DIALOG=board`): Dort antwortet der PO an der Karte, und der Skill folgt dem Abschnitt „Board-Dialog“.
+`/groom #N` nimmt genau einen Fachplan oder Umsetzungsplan.
+
+**Pro.** Erster Schritt, vor allem anderen: **Unbeaufsichtigt** (gesetztes, nicht leeres `KIT_AGENT_MODEL`) beginnt der Skill nicht und meldet das — niemand kann antworten. Dieselbe Bedingung prüft das Kommando und weist mit dem Grund `unbeaufsichtigt` ab. Ausgenommen ist die Betriebsart Board-Dialog (`KIT_DIALOG=board`): Dort antwortet der PO an der Karte, und der Skill folgt dem Abschnitt „Board-Dialog“.
 
 ```bash
 node .claude/kit/board.mjs issue questions <N>
@@ -190,5 +192,5 @@ Eine `## Antwort` schreibt der Skill nie selbst.
 - Kein `[Plan]` anlegen — das ist `/techplan`.
 - Keine Bewegung der Karte auf dem Board.
 - Nichts schreiben ohne Zustimmung — sie gilt der ganzen Vorlage; ein `Klären` ist keine —, und nie einen Body, den `issue questions --body-file` abgewiesen hat.
-- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen.
+- **Pro.** Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen.
 - Im Board-Dialog: nie selbst eine `## Antwort` schreiben, nie auf eine Antwort warten.

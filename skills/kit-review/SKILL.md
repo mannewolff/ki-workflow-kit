@@ -23,7 +23,7 @@ Die Konfiguration liegt in `.claude/workflow.config.json` (im Repository, gilt f
 Die relevanten Felder:
 
 - `reviewScope`: `"diff"` (nur git diff seit letztem Push) oder `"full"` (gesamter Quelltext)
-- `reviewModel`: Modell-ID für den Reviewer-Subagent (Default: die Modellvorgabe des Kits, heute `claude-opus-5-5`)
+- `reviewModel`: Modell-ID für den Reviewer-Subagent (Default: die Modellvorgabe des Kits, heute `claude-opus-5-6`)
 - `reviewCommand`: Kommandozeile einer fremden CLI (z. B. `codex exec --model gpt-5`), die den Review-Prompt über stdin bekommt
 - `mainBranch`: Basis-Branch für den Diff (Default: `main`)
 
@@ -31,7 +31,7 @@ Die relevanten Felder:
 
 Zwei Lagen entstehen zur Laufzeit trotzdem:
 
-- **Fehlen beide Felder**, gilt der Default `reviewModel: "claude-opus-5-5"`, die Modellvorgabe des Kits — mit Hinweis. Das Update nimmt eine frühere Vorgabe wie `claude-opus-4-8` aus der Datei, damit die neuere gilt. Configs aus der Zeit vor dem Paar kennen keines von beiden, und `/kit-review` darf für sie nicht brechen.
+- **Fehlen beide Felder**, gilt der Default `reviewModel: "claude-opus-5-6"`, die Modellvorgabe des Kits — mit Hinweis. Das Update nimmt eine frühere Vorgabe wie `claude-opus-4-8` aus der Datei, damit die neuere gilt. Configs aus der Zeit vor dem Paar kennen keines von beiden, und `/kit-review` darf für sie nicht brechen.
 - **Sind beide gesetzt**, bricht `/kit-review` mit Verweis auf die Oder-Regel ab, statt still eines zu bevorzugen. Der Installer lässt diese Lage nicht zu (Issue #433), ein Handedit an der Config schon — und welches der beiden dann gemeint war, weiß nur der Mensch.
 
 Fehlt `reviewScope`, nutze `"diff"` als Default und weise darauf hin.
@@ -64,7 +64,7 @@ Alle relevanten Quelltext-Dateien (keine Build-Artefakte, keine `node_modules`, 
 
 ### 2. Reviewer starten
 
-Den Prüfauftrag montiert das Kit aus den Rollen `kit/rollen/code-review.md`, `kit/rollen/sicherheit.md` und `kit/rollen/auftragstreue.md`, der Artenliste und dem Material aus Schritt 1; die Session schreibt keinen Prompt und füllt nichts selbst ein. Die Karten der Auftragstreue ermittelt `--cards-from` aus den Commits von `<basis>` bis `HEAD`, samt ihrem Abschnitt `## Akzeptanzkriterium` (Plan #2581, E12):
+Den Prüfauftrag montiert das Kit aus den Rollen `kit/rollen/code-review.md`, `kit/rollen/sicherheit.md` und `kit/rollen/auftragstreue.md`, der Artenliste (`node .claude/kit/board.mjs issue-review kinds`) und dem Material aus Schritt 1; die Session schreibt keinen Prompt und füllt nichts selbst ein. Die Karten der Auftragstreue ermittelt `--cards-from` aus den Commits von `<basis>` bis `HEAD`, samt ihrem Abschnitt `## Akzeptanzkriterium` (Plan #2581, E12):
 
 ```bash
 node .claude/kit/board.mjs issue-review review-brief --role code-review --role sicherheit --role auftragstreue --material-file <tmpdir>/review-material.txt --cards-from <basis> --open-cards <plan>[,<plan>…] --file <tmpdir>/review-auftrag.md
@@ -92,6 +92,8 @@ Das Agent-Tool kommt hier nicht zum Einsatz: Es kennt nur Claude-Modelle, und ei
 
 **Ausfallpfad: Endet `review-brief` oder `start` mit Exit ungleich 0, bricht `/kit-review` ab** — mit sichtbarer Fehlermeldung einschließlich des Fehlers aus der Ausgabe, bei `start` samt stderr-Ausschnitt. Das Issue wechselt dabei **nicht** nach In review, und es entsteht **kein Board-Kommentar**. Ein Review, der nicht lief, darf keine Spur hinterlassen, die wie eine Prüfung aussieht: Ein Kommentar unter „Code-Review (Schritt 6)" ohne Befunde liest sich wie ein sauberer Durchlauf, und ein Issue in *In review* behauptet, die Prüfung sei erledigt. Beides wäre schlechter als der sichtbare Abbruch.
 
+**Nicht erlaubtes Prüfprogramm.** Antwortet `start` mit `nicht-erlaubt`, gibt die Sitzung `grund` wörtlich aus, ruft `reviewer confirm` nicht selbst auf und startet das Programm nicht auf anderem Weg: Erlauben kann nur der Mensch. Auch hier gilt der Ausfallpfad: `/kit-review` bricht ab.
+
 ### 3. Ergebnis dokumentieren
 
 Schreibe die Befunde als Kommentar ans aktuelle Issue:
@@ -110,6 +112,8 @@ cat >> <tmpdir>/id-review.md <<'TEIL2'
 TEIL2
 ```
 
+**Pro.** Dann die Form der Funde prüfen:
+
 ```bash
 node .claude/kit/board.mjs pro run findings -- check --file <tmpdir>/id-review.md
 ```
@@ -118,9 +122,11 @@ node .claude/kit/board.mjs pro run findings -- check --file <tmpdir>/id-review.m
 
 **Funde, die eine offene Karte baut.** Trägt ein Fund des Code-Reviews oder der Auftragstreue die Zeile `Baut: #N`, steht sie im Ergebnis unverändert unter dem Fund, damit sichtbar ist, welche Karte ihn baut. `/kit-review` legt dafür keine Karte an und schreibt keinen Vermerk `## Vermerkter Fund` an #N — Karten und Vermerke entstehen nur im selbsttätigen Code-Review vor dem Veröffentlichen.
 
-Meldet das Kommando fehlende Angaben, fordert die Session sie beim Reviewer genau **einmal** nach und schreibt die Datei neu. Bleibt eine Angabe danach aus, trägt der betroffene Fundblock die Zeile `Angaben: unvollstaendig`. **Kein Gate:** Weder eine fehlende Angabe noch eine ausgebliebene Nachlieferung hält den Lauf auf; scheitert das Kommando selbst, steht das als eine Zeile im Kommentar. Der Kommentar geht in jedem dieser Fälle ans Board — der Ausfallpfad aus Schritt 2 bleibt davon unberührt, denn ein Review, der nicht lief, liefert nichts.
+**Pro.** Meldet die Formprüfung fehlende Angaben, fordert die Session sie beim Reviewer genau **einmal** nach und schreibt die Datei neu. Bleibt eine Angabe danach aus, trägt der betroffene Fundblock die Zeile `Angaben: unvollstaendig`. **Kein Gate:** Weder eine fehlende Angabe noch eine ausgebliebene Nachlieferung hält den Lauf auf; scheitert das Kommando selbst, steht das als eine Zeile im Kommentar. Der Kommentar geht in jedem dieser Fälle ans Board — der Ausfallpfad aus Schritt 2 bleibt davon unberührt, denn ein Review, der nicht lief, liefert nichts.
 
-**Befunde nicht installiert.** Der Skill ruft die Befunde nur über `node .claude/kit/board.mjs pro run findings -- …` (Plan #1853, E2, E8; Plan #2008, E3). Meldet `pro run findings -- check` allein die Zeile `<Auswertung>: nicht installiert`, entfällt die Formprüfung der Funde, keine Nachforderung, und genau diese Zeile steht in Zeile 2 des Kommentars, unter `## Code-Review (Schritt 6)`; der Lauf läuft weiter, ohne Fehler — eine Zeile je Schritt und Auswertung. Die weiteren Aufrufe derselben Auswertung in diesem Schritt entfallen; ein Schritt ist hier der ganze Durchlauf von `/kit-review`. Das Label `review:done` setzt `/kit-review` weder mit noch ohne die Auswertung; es gehört zu `/issue-review`, das es setzt, wenn mindestens ein Reviewer gelaufen ist. Den Kommentar ans Board bringt:
+**Befunde in Community.** Die Formprüfung gibt dort allein die Zeile zu Pro aus und endet mit 0. Der Skill gibt sie unverändert aus, und der Lauf läuft weiter — eine Zeile je Schritt und Auswertung. Die Session liest die Funde selbst weiter, fordert nichts nach und schreibt sie vollständig an die Karte. Die weiteren Aufrufe derselben Auswertung in diesem Schritt entfallen; ein Schritt ist hier der ganze Durchlauf von `/kit-review`. Das Label `review:done` setzt `/kit-review` in keiner Ausgabe; es gehört zu `/issue-review`, das es setzt, wenn mindestens ein Reviewer gelaufen ist. Dasselbe gilt in Pro bei der Zeile `<Auswertung>: nicht installiert`, wenn die Datei fehlt; sie steht dort in Zeile 2 des Kommentars, unter `## Code-Review (Schritt 6)`.
+
+Den Kommentar ans Board bringt:
 
 ```bash
 node .claude/kit/board.mjs issue comment <ISSUE-NUMMER> --text-file <tmpdir>/id-review.md

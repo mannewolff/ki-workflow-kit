@@ -29,7 +29,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 
-import { VALID_STATUSES, COLUMN_DEFAULTS, columnLabels, BoardError, fail, out, configWurzel,
+import { VALID_STATUSES, COLUMN_DEFAULTS, DOKUMENTE, columnLabels, BoardError, fail, out, configWurzel,
   readWorkflowConfig, kommentarErsetzenOderAnlegen } from "./grundlagen.mjs";
 import { GitHubIssueTracker, resolveCodeHost, LabelFehltError } from "./adapter.mjs";
 // Zyklus mit Absicht: ursprung.mjs liest Karten und Herkunftszeilen von hier. Beide Seiten
@@ -39,12 +39,15 @@ import { SPRACHEN, PRAEFIXE, LABELS, EINGABEWERTE, internerWert, prozessSprache,
   kanonischeUeberschrift, ueberschriftName, ueberschriftZeile, text } from "./namen.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
 import { hauptkopieVonWorktree } from "./arbeitskopie.mjs";
+import { berechtigtBelegt, herkunftAngaben, nichtVomKit, nurVomBerechtigten, nurVomKit, vonKiBelegt } from "./herkunft.mjs";
+import { meldungBauen } from "./meldung.mjs";
+import { rechnerDesProjekts, rechnerErmitteln } from "./rechner.mjs";
+import { proVerfuegbar } from "./pro.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-dokumente.mjs (Issue #1526).
 import { TEXTE } from "../texte/board-dokumente.mjs";
 import { TEXTE as REPARATUR_TEXTE } from "../texte/board-reparatur.mjs";
-import { DOKUMENTE as GESAMTBILD } from "./gesamtbild.mjs";
-import { pruefblockLesen, pruefblockPfad, pruefblockSchluessel, PruefblockAbgewiesen } from "./pruefblock.mjs";
+import { berichtBelegSchreiben, pruefblockLesen, pruefblockPfad, pruefblockSchluessel, PruefblockAbgewiesen } from "./pruefblock.mjs";
 
 export { TEXTE };
 
@@ -70,9 +73,9 @@ export const KONTEXT_DEFAULTS = {
 /**
  * Grobspezifikation und Architekturdokument liest nur die Planung (Regel `R-big-picture`), beim
  * Sitzungsstart bleiben sie aussen vor — gleich, was Voreinstellung oder Einstellung des Projekts
- * in `projectDocs` nennen (Issue #3003, Plan #2999 E15). Die Namen kommen aus dem Gesamtbild.
+ * in `projectDocs` nennen (Issue #3003, Plan #2999 E15). Die Namen stehen in grundlagen.mjs.
  */
-export const PROJECT_DOCS_EXCLUDED = Object.freeze([GESAMTBILD.grobspezifikation.datei, GESAMTBILD.architektur.datei]);
+export const PROJECT_DOCS_EXCLUDED = Object.freeze([DOKUMENTE.grobspezifikation.datei, DOKUMENTE.architektur.datei]);
 
 const KNOWN_CODE_HOSTS = new Set(["github", "gitlab", "local"]);
 
@@ -628,7 +631,12 @@ export async function issueCreate(tracker, args) {
 export async function issueGet(tracker, args) {
   const id = args._[0];
   if (!id) fail(t("idErforderlich", { aufruf: "issue get <id>" }));
-  out(await tracker.getIssue(id));
+  const karte = await tracker.getIssue(id);
+  // Kommentar-Herkunft: geprueft in freigabeVeraltet -- es zaehlen nur Vermerke mit dem Nachweis aus fassungsHerkunft
+  const kommentare = karte?.comments ?? [];
+  const belegt = await fassungsHerkunft(tracker, kommentare);
+  // Der Runner liest die Karte hierueber und kann das eigene Konto nicht erfragen; er bekommt das Urteil mit (Issue #4022).
+  out(belegt === vonKiBelegt ? karte : { ...karte, freigabeVeraltet: freigabeVeraltet(karte.title, karte.body, kommentare, belegt) });
 }
 
 export async function issueList(tracker, args) {
@@ -747,16 +755,211 @@ function bewegungSchreiben(id, status, jetzt = new Date()) {
   }
 }
 
+/** Die Form eines Abdrucks aus `kartenAbdruck`. */
+const ABDRUCK_FORM = /^[0-9a-f]{64}$/;
+
 /** Bricht ab, wenn Karte `id` nicht mehr die Fassung mit dem Abdruck `erwartet` traegt (Issue #3675). */
 async function fassungPruefen(tracker, id, erwartet) {
-  if (!/^[0-9a-f]{64}$/.test(String(erwartet))) fail(t("abdruckUngueltig"));
+  if (!ABDRUCK_FORM.test(String(erwartet))) fail(t("abdruckUngueltig"));
   const karte = await tracker.getIssue(String(id));
-  if (kartenAbdruck(karte?.title, karte?.body) !== erwartet) fail(t("fassungGeaendert", { id }));
+  if (!traegtFassung(karte, erwartet)) fail(t("fassungGeaendert", { id }));
+}
+
+const traegtFassung = (karte, abdruck) => kartenAbdruck(karte?.title, karte?.body) === abdruck;
+
+/**
+ * Zieht Karte `id` nur in der Fassung `abdruck` (Issue #3716). Kann der Tracker Vergleich und Zug in
+ * einem Schreibvorgang (`moveIssueWenn`, lokal), erreicht eine geaenderte Karte die Spalte nie. GitHub,
+ * GitLab und Toolbox bieten das nicht: Dort wird die Karte unmittelbar vor dem Zug nach Ready erneut
+ * verglichen (Issue #3734), sodass eine Aenderung bis zum letzten Lesen, auch waehrend des Vermerks,
+ * Ready nie erreicht; nicht lesbar heisst dort kein Zug. Fuer den Rest zwischen diesem Lesen und dem
+ * Schreiben der Spalte wird die Karte nach dem Zug erneut gelesen und geht zurueck ins Backlog, wenn
+ * sie nicht nachweislich die bestaetigte Fassung traegt. Bis dahin haelt der Vermerk
+ * `## Freigegebene Fassung` jeden Beginn an; er bleibt auch nach der Ruecknahme stehen, sonst hoebe sie
+ * eine gleichzeitige neue Freigabe auf.
+ *
+ * Mit `freigebbar` (Issue #3817, `inFassungFreigeben`) gelten an denselben Stellen auch Spalte und
+ * Kennzeichen: Eine inzwischen bewegte oder gesperrte Karte wird nicht gezogen, eine im Zug gesperrte
+ * geht zurueck.
+ */
+async function ziehenInFassung(tracker, id, toStatus, abdruck, freigebbar = null) {
+  if (typeof tracker.moveIssueWenn === "function") {
+    await bedingtZiehen(tracker, id, toStatus, (karte) => freigabeHindernis(karte, abdruck, freigebbar));
+    return;
+  }
+  if (toStatus === "ready") hindernisWerfen(id, await tracker.getIssue(String(id)), abdruck, freigebbar);
+  await tracker.moveIssue(id, toStatus);
+  if (toStatus !== "ready") return;
+  // Nicht lesbar heisst nicht nachgewiesen, also zurueck.
+  const karte = await tracker.getIssue(String(id)).catch(() => null);
+  const inFassung = Boolean(karte) && traegtFassung(karte, abdruck);
+  if (inFassung && (!freigebbar || freigebbar(karte))) return;
+  // Hat die Karte Ready schon verlassen, gehoert ihre Spalte einem anderen Vorgang. GitHub nennt keine.
+  if (karte?.status && karte.status !== "ready") throw zugFehler(true, inFassung ? "zustandGeaendert" : "fassungImZugGeaendert", { id });
+  try {
+    await tracker.moveIssue(id, "backlog");
+  } catch (e) {
+    throw zugFehler(true, inFassung ? "zustandNichtZurueckgezogen" : "fassungNichtZurueckgezogen", { id, grund: e.message });
+  }
+  throw zugFehler(false, inFassung ? "zustandZurueckgezogen" : "fassungZurueckgezogen", { id });
+}
+
+/**
+ * Der Fehler eines Zugs in einer Fassung mit der Auskunft `gezogen` (Issue #3823): `false`, wenn die Karte
+ * nachweislich nicht bewegt oder zurueckgenommen ist, `true`, wenn sie Ready erreicht hat und nicht
+ * zurueckgenommen ist. Ein Fehler des Trackers traegt das Feld nicht: Ob der Zug wirkte, ist dann offen.
+ */
+const zugFehler = (gezogen, schluessel, werte) => Object.assign(new BoardError(t(schluessel, werte)), { gezogen });
+
+/** Vergleich und Zug in einem Schreibvorgang (`moveIssueWenn`); steht `hindernisVon(karte)` entgegen, wirft es dessen Meldung. */
+async function bedingtZiehen(tracker, id, toStatus, hindernisVon) {
+  let hindernis = null;
+  const passt = (karte) => {
+    hindernis = hindernisVon(karte);
+    return hindernis === null;
+  };
+  if (!(await tracker.moveIssueWenn(id, toStatus, passt))) throw zugFehler(false, hindernis, { id });
+}
+
+/**
+ * Was der Freigabe der Karte entgegensteht, als Schluessel der Meldung, sonst `null`: eine andere
+ * Fassung als `abdruck` oder, mit `freigebbar`, eine andere Spalte als Backlog oder ein Nein von
+ * `freigebbar(karte)`. GitHub nennt keine Spalte; dort entscheiden Fassung und Kennzeichen.
+ */
+function freigabeHindernis(karte, abdruck, freigebbar) {
+  if (!traegtFassung(karte, abdruck)) return "fassungGeaendert";
+  if (!freigebbar) return null;
+  return (karte.status ?? "backlog") === "backlog" && freigebbar(karte) ? null : "zustandGeaendert";
+}
+
+function hindernisWerfen(id, karte, abdruck, freigebbar) {
+  const hindernis = freigabeHindernis(karte, abdruck, freigebbar);
+  if (hindernis) throw zugFehler(false, hindernis, { id });
+}
+
+// Die Zeile mit dem Abdruck im Vermerk `## Freigegebene Fassung`, in jeder Sprache gleich; nach dem
+// Ende der Freigabe steht dort das Wort statt des Abdrucks.
+const FASSUNG_ZEILE = /^sha256: ([0-9a-f]{64}|aufgehoben)[^\S\n]*$/m;
+const FASSUNG_AUFGEHOBEN = "aufgehoben";
+
+const istFassungsVermerk = (text) => erkenneMarker(String(text ?? "").trimStart().split(/\r\n|\r|\n/)[0]) === "freigegebeneFassung";
+const vermerkteFassung = (text) => FASSUNG_ZEILE.exec(normalisiereZeilenenden(text))?.[1] ?? null;
+
+/** Nennt die Tafel zu diesem Kommentar keine Herkunft, wie GitHub, GitLab und lokale Karten? */
+const ohneHerkunft = (kommentar) => typeof kommentar.vonKi !== "boolean";
+
+/**
+ * Der Herkunftsnachweis fuer die Vermerke `## Freigegebene Fassung` unter `kommentare` (Issue #4022). Nennt die
+ * Tafel an jedem die Herkunft selbst, genuegt `vonKi`; sonst ist es der des Trackers (`startauftragHerkunft`):
+ * bei GitHub und GitLab das eigene Konto, bei lokalen Karten jeder. Laesst er sich nicht holen, gilt allein `vonKi`.
+ */
+export async function fassungsHerkunft(tracker, kommentare) {
+  if (!kommentare.some((k) => istFassungsVermerk(k.body) && ohneHerkunft(k))) return vonKiBelegt;
+  try {
+    return await tracker.startauftragHerkunft();
+  } catch {
+    return vonKiBelegt;
+  }
+}
+
+/**
+ * Traegt die Karte eine andere Fassung als die freigegebene (Issue #3715)? `kommentare` sind ihre Kommentare
+ * mit Herkunft; ein blosser Text gilt als einer ohne Angabe. Ohne Vermerk `## Freigegebene Fassung` gibt es
+ * keine Bindung. Mit mehreren muss die Karte zu JEDEM geltenden passen, und einer ohne lesbaren Abdruck passt nie.
+ *
+ * Kommentieren darf an der Tafel mancher, der nicht freigeben darf. Es gelten darum nur die Vermerke des Kits
+ * (`belegt`, siehe `fassungsHerkunft`) und die eines Berechtigten; ein fremder gibt weder frei noch
+ * haelt er an (Issue #4022). Gilt keiner, halten die ohne genannte Herkunft weiter an: Auf GitHub und GitLab
+ * kann der eines anderen Rechners darunter sein, und ihn zu uebergehen liesse eine geaenderte Karte beginnen.
+ */
+export function freigabeVeraltet(titel, body, kommentare, belegt = vonKiBelegt) {
+  const vermerke = kommentare.map((k) => (typeof k === "string" ? { body: k } : k))
+    .filter((k) => istFassungsVermerk(k.body) && vermerkteFassung(k.body) !== FASSUNG_AUFGEHOBEN);
+  const geltende = [...nurVomKit(vermerke, belegt), ...nurVomBerechtigten(vermerke)];
+  const bindend = geltende.length > 0 ? geltende : vermerke.filter(ohneHerkunft);
+  return bindend.some((k) => vermerkteFassung(k.body) !== kartenAbdruck(titel, body));
+}
+
+/**
+ * Schreibt `fassung` in jeden Vermerk des Kits an der Karte; ohne einen legt sie mit einem Abdruck einen an.
+ * Einen anderen ersetzt sie nie (Issue #3944): Sein Verfasser koennte ihn danach aendern oder loeschen. Ein
+ * fremder haelt die Freigabe auch nicht auf (Issue #4022). Anhalten kann nur ein Vermerk zu einer anderen
+ * Fassung, der danach noch gaelte (`freigabeVeraltet`): der eines Berechtigten oder, wo sich die
+ * eigene Herkunft nicht belegen laesst oder kein eigener gilt, einer ohne genannte Herkunft. Dann wirft es und
+ * nennt den Weg: bei einer Freigabe, bevor etwas geschrieben ist, beim Aufheben, nachdem die eigenen aufgehoben sind.
+ */
+async function fassungVermerken(tracker, id, fassung) {
+  // Kommentar-Herkunft: geprueft in nurVomKit -- ersetzt werden nur Vermerke des Kits; ein nachweislich fremder zaehlt nicht
+  const alle = (await tracker.kommentareStreng(id)).filter((k) => istFassungsVermerk(k.body));
+  const belegt = await fassungsHerkunft(tracker, alle);
+  const vermerke = nurVomKit(alle, belegt);
+  const aufheben = fassung === FASSUNG_AUFGEHOBEN;
+  const unbelegteGelten = aufheben || belegt === vonKiBelegt;
+  const andereBleiben = nichtVomKit(alle, belegt).some((k) => (berechtigtBelegt(k) || (unbelegteGelten && ohneHerkunft(k)))
+    && ![fassung, FASSUNG_AUFGEHOBEN].includes(vermerkteFassung(k.body)));
+  const fremder = () => new BoardError(t("fassungFremd", { id, kopf: markerName("freigegebeneFassung", prozessSprache()) }));
+  if (andereBleiben && !aufheben) throw fremder();
+  const neu = meldungBauen({
+    kopf: markerName("freigegebeneFassung", prozessSprache()),
+    was: t(aufheben ? "fassungAufgehoben" : "fassungFreigegeben"),
+    einzelheiten: `sha256: ${fassung}`, ziel: "board",
+  });
+  for (const alt of vermerke) {
+    if (vermerkteFassung(alt.body) === fassung) continue;
+    await tracker.ersetzeKommentar(id, alt.id, neu);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Kommentare einer Karte nacheinander
+  }
+  if (vermerke.length === 0 && !aufheben) await tracker.commentIssue(id, neu);
+  if (andereBleiben) throw fremder();
+}
+
+/**
+ * Hebt die Bindung an die freigegebene Fassung auf. Scheitert das, gelingt der Zug trotzdem: Die
+ * Bindung bleibt dann bestehen und haelt die Karte eher an, als dass sie eine geaenderte durchliesse.
+ */
+async function fassungAufheben(tracker, id) {
+  try {
+    await fassungVermerken(tracker, id, FASSUNG_AUFGEHOBEN);
+  } catch (e) {
+    process.stderr.write(`${t("fassungNichtAufgehoben", { id, grund: e.message })}\n`);
+  }
+}
+
+/**
+ * Der Abdruck einer Karte aus `listIssues`, vergleichbar mit dem aus `getIssue` (Issue #3817): Der
+ * lokale Tracker fuehrt in der Liste die Kommentare im Body und nimmt sie mit `textAusListe` heraus.
+ */
+const listenAbdruck = (tracker, karte) => kartenAbdruck(karte?.title,
+  typeof tracker.textAusListe === "function" ? tracker.textAusListe(karte?.body ?? "") : karte?.body);
+
+/**
+ * Gibt die Karte `geprueft` frei, genau in der Fassung, die der Aufrufer aus `listIssues` gelesen und
+ * geprueft hat (Issue #3788, Plan #3782 A5; Issue #3817): der Vermerk `## Freigegebene Fassung` mit
+ * ihrem Abdruck, dann der Zug nach Ready in dieser Fassung — wie `issue move <id> ready --if-content
+ * <abdruck>`, nur ohne Ausgabe. Traegt die Karte am Board inzwischen einen anderen Titel oder Text,
+ * liegt sie nicht mehr im Backlog oder sagt `freigebbar(karte)` ueber ihren jetzigen Stand nein, wirft
+ * es, ohne etwas zu vermerken. `vorDemZug` laeuft zwischen Vermerk und Zug (Issue #3823); scheitert es,
+ * wird die Karte nicht gezogen. Rueckgabe der Abdruck.
+ */
+export async function inFassungFreigeben(tracker, geprueft, freigebbar, vorDemZug = async () => {}) {
+  const id = String(geprueft.id);
+  const abdruck = listenAbdruck(tracker, geprueft);
+  hindernisWerfen(id, await tracker.getIssue(id), abdruck, freigebbar);
+  await fassungVermerken(tracker, id, abdruck);
+  await vorDemZug();
+  await ziehenInFassung(tracker, id, "ready", abdruck, freigebbar);
+  return abdruck;
 }
 
 /**
  * `issue move <id> <status> [--if-content <abdruck>]`: zieht die Karte. Mit `--if-content` nur, wenn
- * Titel und Body unmittelbar davor noch den Abdruck aus `kartenAbdruck` tragen (Issue #3675).
+ * Titel und Body noch den Abdruck aus `kartenAbdruck` tragen (Issue #3675), auch wenn sich die Karte
+ * waehrend des Zugs aendert (`ziehenInFassung`, Issue #3716).
+ *
+ * Nach Ready haelt `--if-content` die bestaetigte Fassung an der Karte fest, damit jeder Beginn sie
+ * prueft, gleich wer ihn startet (Issue #3715). Der Vermerk steht vor dem Zug: Scheitert er, liegt
+ * die Karte nicht ohne ihn in Ready. Ein Zug nach Ready ohne Abdruck ist ein neues GO ohne
+ * bestaetigte Fassung, und mit dem Zug ins Backlog endet die Freigabe; beide heben die Bindung auf,
+ * der zweite erst nach dem Zug, damit die Karte nie ohne Bindung in Ready liegt.
  */
 export async function issueMove(tracker, args) {
   const [id, toStatus] = args._;
@@ -765,8 +968,13 @@ export async function issueMove(tracker, args) {
   if (!VALID_STATUSES.includes(toStatus)) {
     fail(t("statusUngueltig", { status: toStatus, gueltig: VALID_STATUSES.join(", ") }));
   }
-  if (args["if-content"] !== undefined) await fassungPruefen(tracker, id, args["if-content"]);
-  await tracker.moveIssue(id, toStatus);
+  const abdruck = args["if-content"];
+  if (abdruck !== undefined) await fassungPruefen(tracker, id, abdruck);
+  if (toStatus === "ready" && abdruck === undefined) await fassungAufheben(tracker, id);
+  else if (toStatus === "ready") await fassungVermerken(tracker, id, abdruck);
+  if (abdruck === undefined) await tracker.moveIssue(id, toStatus);
+  else await ziehenInFassung(tracker, id, toStatus, abdruck);
+  if (toStatus === "backlog") await fassungAufheben(tracker, id);
   // Erst nach dem Zug: Eine Wegmarke auf eine gescheiterte Bewegung waere eine Buchung
   // ohne Vorgang und wuerde dem Melder einen Abschnitt erfinden. Fuer das
   // Bewegungsprotokoll gilt dasselbe — es saehe sonst Ruecklaeufer, die es nicht gab.
@@ -991,7 +1199,8 @@ export function bodyHash(body) {
  * Der Abdruck der Fassung einer Karte (Issue #3675): SHA-256 ueber Titel und Body, mit LF-Zeilenenden
  * und ohne Leerraum an den Raendern. Eine Freigabe bindet sich daran: `app inbox` nennt ihn je
  * freizugebender Aufgabe, `issue move --if-content` und `night.mjs --tasks` nehmen nur diese Fassung.
- * Gebildet wird er immer aus `getIssue`: Der lokale Tracker fuehrt in der Liste die Kommentare im Body.
+ * Gebildet wird er immer aus `getIssue`: Der lokale Tracker fuehrt in der Liste die Kommentare im Body
+ * (fuer eine Karte aus der Liste: `listenAbdruck`).
  */
 export function kartenAbdruck(titel, body) {
   const glatt = (text) => normalisiereZeilenenden(text ?? "").trim();
@@ -1359,6 +1568,50 @@ function ursprungEinhaengen(body, abschnitt) {
 // Die Zeile, an deren Stelle `issue report` den Pruefblock des Abschlusslaufs setzt (Issue #3401).
 const PRUEFBLOCK_ZEILE = /^[ \t]*\[\[checks\]\][ \t]*$/;
 
+// Die Grenze fuer den Bericht mit eingesetztem Pruefblock in Bytes (Issue #3835). Das Board wies
+// Berichte mit einem Block von 50.102 Bytes mit HTTP 400 ab; der Abstand laesst Platz fuer den
+// Schwanz und den Abschnitt `### Ursprungsdokumente`, die das Kit danach anhaengt.
+const BERICHT_MAX_BYTES = 40_000;
+
+// Die gleichfoermigen Zeilen je Pruefung, wie `checks.mjs` sie in beiden Sprachen schreibt
+// (`berichtBehalten`, `berichtZustand`).
+const BEHALTEN_ZEILE = /^(?:behalten|kept): /;
+const ZUSTAND_ZEILE = /^(?:zustand|state): .*? → (.+?) — /;
+
+/**
+ * Fasst die Zeilen `behalten:` und `zustand:` des Pruefblocks zu je einer Zaehlzeile an der
+ * Stelle der ersten zusammen (Issue #3835); jede andere Zeile bleibt woertlich. Die Zaehlzeile der
+ * Zustaende nennt die Zahl je Zustand, damit ein Fund nicht in der Summe verschwindet.
+ */
+function pruefblockZusammenfassen(block, nummer) {
+  const zeilen = block.split("\n");
+  const behalten = zeilen.filter((z) => BEHALTEN_ZEILE.test(z)).length;
+  const zustaende = new Map();
+  for (const z of zeilen) {
+    const zustand = ZUSTAND_ZEILE.exec(z)?.[1];
+    if (zustand) zustaende.set(zustand, (zustaende.get(zustand) ?? 0) + 1);
+  }
+  const pfad = `.claude/${BERICHTE_ORDNER}/${nummer}.checks.md`;
+  const offen = [
+    { muster: BEHALTEN_ZEILE, zeile: t("pruefblockBehalten", { anzahl: behalten, pfad }) },
+    {
+      muster: ZUSTAND_ZEILE,
+      zeile: t("pruefblockZustand", {
+        anzahl: [...zustaende.values()].reduce((a, b) => a + b, 0),
+        zustaende: [...zustaende].map(([zustand, n]) => `${n} ${zustand}`).join(", "),
+        pfad,
+      }),
+    },
+  ];
+  return zeilen.flatMap((z) => {
+    const art = offen.find((a) => a.muster.test(z));
+    if (!art) return [z];
+    const { zeile } = art;
+    art.zeile = null;
+    return zeile === null ? [] : [zeile];
+  }).join("\n");
+}
+
 /**
  * Setzt den Block `Fuer den Abschlussbericht:` des letzten Abschlusslaufs ein (Issue #3401): Jede
  * Zeile des Berichts, die nur aus `[[checks]]` besteht, wird durch den Inhalt von
@@ -1372,6 +1625,10 @@ const PRUEFBLOCK_ZEILE = /^[ \t]*\[\[checks\]\][ \t]*$/;
  * nicht mehr. Die Datei bleibt nach der Ablage liegen — ein identischer zweiter Aufruf findet sie
  * und erkennt seinen Bericht als unveraendert. Jede Abweisung endet mit Exit 1, bevor etwas
  * geschrieben ist.
+ *
+ * Issue #3835: Ueberschreitet der ganze Bericht `BERICHT_MAX_BYTES`, werden die Zeilen `behalten:`
+ * und `zustand:` gezaehlt statt einzeln eingesetzt; reicht das nicht, weist der Aufruf mit der
+ * Groesse ab, statt einen Bericht zu senden, den das Board nicht annimmt.
  */
 function pruefblockEinsetzen(id, text) {
   const zeilen = String(text).split("\n");
@@ -1391,7 +1648,13 @@ function pruefblockEinsetzen(id, text) {
   }
   let block = gelesen.block;
   while (block.endsWith("\n")) block = block.slice(0, -1);
-  return zeilen.map((z) => (PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")) ? block : z)).join("\n");
+  const einsetzen = (inhalt) => zeilen.map((z) => (PRUEFBLOCK_ZEILE.test(z.replace(/\r$/, "")) ? inhalt : z)).join("\n");
+  const ganz = einsetzen(block);
+  if (Buffer.byteLength(ganz, "utf-8") <= BERICHT_MAX_BYTES) return ganz;
+  const gekuerzt = einsetzen(pruefblockZusammenfassen(block, nummer));
+  const groesse = Buffer.byteLength(gekuerzt, "utf-8");
+  if (groesse > BERICHT_MAX_BYTES) fail(t("meldenPruefblockZuGross", { id, groesse, grenze: BERICHT_MAX_BYTES }));
+  return gekuerzt;
 }
 
 /** Die Kennung, die `.claude/checks-summary.json` fuer den Pruefblock der Karte nennt, oder null. */
@@ -1421,7 +1684,8 @@ async function meldenStueck(id, args, hatText) {
 
 /**
  * Legt den Bericht eines Laufs ab und liefert, was geschah (Plan #1015, E10). Jeder
- * Fehler endet mit Exit 1 — die Karte ist bis hierhin nicht bewegt.
+ * Fehler endet mit Exit 1 — die Karte ist bis hierhin nicht bewegt. Als eigener gilt nur ein Bericht,
+ * den die Tafel dem Kit zuschreibt (Issue #3944); sonst entsteht ein neuer.
  */
 async function berichtAblegen(tracker, id, text, laufZeile, belege = []) {
   // Die Kit-Stand-Zeile unmittelbar vor `Bericht-Lauf:` (Issue #1103): Diese bleibt die
@@ -1431,7 +1695,7 @@ async function berichtAblegen(tracker, id, text, laufZeile, belege = []) {
   const neu = `${text.trimEnd()}\n\n${[...belege, ...(kitZeile ? [kitZeile] : []), laufZeile].join("\n")}`;
   let kommentare;
   try {
-    kommentare = await tracker.kommentareStreng(id);
+    kommentare = nurVomKit(await tracker.kommentareStreng(id));
   } catch (e) {
     fail(t("berichtKommentareUnlesbar", { id, grund: e.message }));
   }
@@ -1444,7 +1708,7 @@ async function berichtAblegen(tracker, id, text, laufZeile, belege = []) {
       const ziel = dieserLauf.at(-1);
       if (ziel.id == null) throw new BoardError(t("berichtOhneKommentarId"));
       const { abschnitt } = ursprungAbtrennen(ziel.body);
-      // Ein fremder Bericht (Zugang gewechselt, Issue #3436) wird durch einen neuen abgeloest;
+      // Ein Bericht eines frueheren Zugangs des Kits (Issue #3436) wird durch einen neuen abgeloest;
       // eine Wiederholung findet danach den juengsten.
       return (await kommentarErsetzenOderAnlegen(tracker, id, ziel.id, abschnitt ? ursprungEinhaengen(neu, abschnitt) : neu)).ergebnis;
     }
@@ -1464,11 +1728,13 @@ async function berichtAblegen(tracker, id, text, laufZeile, belege = []) {
  *  - `--part <n> --text '…'`: schreibt nur Stueck n nach `.claude/berichte/<id>.<n>.md`,
  *    ueberschreibt es bei Wiederholung, beruehrt das Board nicht.
  *  - ohne beides: setzt die Stuecke zusammen und schliesst ab. Geraeumt wird erst nach
- *    Ablage UND Zug — scheitert einer davon, ist die Wiederholung dieser Aufruf allein.
+ *    Ablage UND Zug, mit `--no-move` nach Ablage UND Beleg — scheitert eines davon, ist die
+ *    Wiederholung dieser Aufruf allein.
  *
  * Idempotent je Lauf: Der Bericht traegt als letzte Zeile `Bericht-Lauf: <stempel>`.
- * Findet sich darunter schon ein Kommentar, wird er bei gleichem Inhalt gelassen und
- * sonst ersetzt, nie ein zweiter angelegt. Deshalb werden die Kommentare STRENG gelesen:
+ * Findet sich darunter schon ein Kommentar des Kits, wird er bei gleichem Inhalt gelassen und
+ * sonst ersetzt, nie ein zweiter angelegt. Kennzeichnet die Tafel die Herkunft nicht (GitHub,
+ * GitLab, lokale Karten), legt jede Wiederholung einen neuen an (Issue #3944). Deshalb werden die Kommentare STRENG gelesen:
  * Ein leer gelesener Stand wuerde den Bericht doppeln. Die Reihenfolge Ablage vor Zug
  * haelt eine Karte ohne Bericht aus In review heraus.
  *
@@ -1479,7 +1745,8 @@ async function berichtAblegen(tracker, id, text, laufZeile, belege = []) {
  * `--no-move` (Issue #1786, Plan #1404 E18): In einer Paket-Arbeitskopie bleibt die Karte
  * bis zur Uebernahme in ihrer Spalte, und `.claude/bewegungen.tsv` liegt nicht dort. Der
  * Bericht wird abgelegt, die Karte nicht gezogen; Laufzeile und Commit-Suche beziehen sich
- * auf den Start der Arbeitskopie aus `KIT_PACKAGE_BASE`. Ohne Zug wandern auch die
+ * auf den Start der Arbeitskopie aus `KIT_PACKAGE_BASE`. Dass der Bericht abgelegt ist, haelt
+ * `berichtBelegSchreiben` fuer den Runner in der Arbeitskopie fest (Issue #3949). Ohne Zug wandern auch die
  * Ursprungsdokumente nicht.
  *
  * `--author-model <m>` (Issue #1835, Plan #1831 E2) nennt das Modell der Umsetzung, Vorgabe
@@ -1517,6 +1784,8 @@ export async function issueMelden(tracker, args, { spawn = spawnSync } = {}) {
   const bericht = await berichtAblegen(tracker, id, zuMelden, `${BERICHT_LAUF} ${stempel}`, belege);
 
   if (ohneZug) {
+    // Erst der Beleg, dann raeumen: Scheitert er, braucht die Wiederholung die Stuecke noch (Issue #4027).
+    berichtBelegSchreiben(resolve("."), id, stempel);
     stueckeRaeumen(stuecke);
     const offen = await reparaturenOffen(tracker, id, karte);
     out({ ok: true, id, bericht, bewegt: false, commit, ...offen });
@@ -1610,8 +1879,8 @@ async function ursacheImTestPruefen(tracker, id, text, { commit, stempel, spawn,
   let dateien = null;
   try {
     dateien = braucht && mitCommit ? dateienDesLaufs(id, stempel, { spawn, basis }) : null;
-  } catch (fehler) {
-    fail(t("meldenDateienUneindeutig", { id, grund: fehler.message }));
+  } catch (err) {
+    fail(t("meldenDateienUneindeutig", { id, grund: err.message }));
   }
   const abweisung = ursacheImTestAbweisung({ id, karte, text, dateien });
   if (abweisung) fail(abweisung);
@@ -1837,6 +2106,9 @@ async function planDesPakets(tracker, planNr) {
  * die Dokumente schon in In review und meldete „lag bereits“ statt „gewandert“. Kein Fehler hier
  * aendert den Exit-Code (A8) — das Paket liegt schon in In review. Plan und Anforderung bekommen
  * keinen Kommentar (E7); ihre Zuege buchen weder Wegmarke noch Bewegung (E9).
+ *
+ * Ergaenzt wird nur ein Bericht des Kits (Issue #3944). Belegt die Tafel keinen, steht der Abschnitt in einem
+ * eigenen Kommentar.
  */
 async function ursprungMelden(tracker, id, laufZeile) {
   const ergebnis = await ursprungDesPakets(tracker, id);
@@ -1846,10 +2118,11 @@ async function ursprungMelden(tracker, id, laufZeile) {
   if (!ergebnis.durch && !stapelWandert && ergebnis.fehler.length === 0) return ergebnis;
 
   try {
-    const kommentare = await tracker.kommentareStreng(id);
+    const kommentare = nurVomKit(await tracker.kommentareStreng(id));
     const ziel = kommentare.findLast((c) => traegtLaufZeile(c.body, laufZeile));
-    if (ziel?.id == null) throw new BoardError(t("berichtNichtGefunden"));
-    if (ursprungAbtrennen(ziel.body).abschnitt === null) {
+    if (ziel === undefined) await tracker.commentIssue(id, ursprungAbschnittText(ergebnis));
+    else if (ziel.id == null) throw new BoardError(t("berichtOhneKommentarId"));
+    else if (ursprungAbtrennen(ziel.body).abschnitt === null) {
       await kommentarErsetzenOderAnlegen(tracker, id, ziel.id, ursprungEinhaengen(ziel.body, ursprungAbschnittText(ergebnis)));
     }
   } catch (e) {
@@ -1925,8 +2198,9 @@ export function standAbzuraeumen(labels, getragen, ziel) {
  * getragene Name derselben Sache in der anderen Sprache (`standAbzuraeumen`).
  *
  * Wiederholbar wie `berichtAblegen`: gleicher Inhalt -> nichts geschrieben, anderer ->
- * ersetzt, nie ein zweiter — ausser das Board weist das Ersetzen eines fremden Kommentars mit
- * 403 ab, dann loest ein neuer ihn ab (Issue #3436). Darum wird STRENG gelesen, und zwar vor jedem Schreiben — ein
+ * ersetzt, nie ein zweiter — ausser das Board weist das Ersetzen mit 403 ab, weil der Zugang des Kits
+ * gewechselt hat, dann loest ein neuer ihn ab (Issue #3436). Als eigener gilt nur ein Laufstand, den die
+ * Tafel dem Kit zuschreibt; kennzeichnet sie das nicht, entsteht jedes Mal ein neuer (Issue #3944). Darum wird STRENG gelesen, und zwar vor jedem Schreiben — ein
  * leer gelesener Stand legte einen zweiten Laufstand an. Die Labelnamen kommen allein aus
  * der Config; ein am Board fehlendes Label meldet der Adapter.
  */
@@ -1949,14 +2223,14 @@ export async function issueStand(tracker, config, args) {
 
   let kommentare;
   try {
-    kommentare = await tracker.kommentareStreng(id);
+    kommentare = nurVomKit(await tracker.kommentareStreng(id));
   } catch (e) {
     fail(t("standKommentareUnlesbar", { id, grund: e.message }));
   }
   const getragen = (await tracker.getIssue(id))?.labels ?? [];
 
   // Erst der Laufstand, dann die Labels (Issue #3436): Scheitert das Schreiben des Kommentars,
-  // steht kein Label ohne seinen Laufstand. Ein fremder Laufstand, dessen Ersetzen das Board mit
+  // steht kein Label ohne seinen Laufstand. Ein Laufstand, dessen Ersetzen das Board mit
   // 403 abweist, wird durch einen neuen abgeloest; beim naechsten Schreiben gilt der juengste.
   const staende = kommentare.filter((c) => istLaufstand(c.body));
   let kommentar;
@@ -2002,6 +2276,7 @@ export const AUFTRAG_BACKLOG_TEXTE = {
   klaeren: () => t("backlogKlaeren", { label: labelName("klaeren") }),
   // SYNC: `GESCHUETZT_LABEL_GATE_TEXT` in kit/night.mjs (Issue #1046, #1052).
   geschuetzt: () => t("backlogGeschuetzt", { label: labelName("geschuetzt") }),
+  fassung: () => t("backlogFassung"),
 };
 
 // Dieselbe Pruefreihenfolge wie `pruefeIssueGates` in kit/night.mjs: erst die Praefixe,
@@ -2434,9 +2709,11 @@ export async function auftragGeschwister(tracker, nummer, planNr, spaltenListen,
 
 // Die Kommentare einer Karte: mit der Karte geliefert, beim lokalen Tracker aus der Datei.
 export async function auftragKommentare(tracker, id, karte) {
+  // Kommentar-Herkunft: weitergereicht
   if (Array.isArray(karte.comments)) return karte.comments;
   if (typeof tracker.kommentareStreng !== "function") return [];
   try {
+    // Kommentar-Herkunft: weitergereicht
     return await tracker.kommentareStreng(id);
   } catch {
     return [];
@@ -2452,21 +2729,22 @@ function geschuetztSchritte(id, treffer, geschuetzt) {
     nichtGesetzt: GESCHUETZT_LABEL_NICHT_GESETZT });
 }
 
-// Das Urteil nach Plan #1015, E6, um die geschuetzten Dateien erweitert (Issue #1052, Plan
-// #987, E10). Reihenfolge: Spalte, Praefix, kit:klaeren, kit:geschuetzt, geschuetzter Pfad,
-// Voraussetzungen — wie `pruefeIssueGates` in kit/night.mjs. Die Erkennung geschuetzter
-// Dateien (`geschuetzteTreffer`, `geschuetztFreigabe`, `geschuetztKommentar` und die Label-
-// Konstanten) fuehrt der Abschnitt "Geschuetzte Pfade"; der Aufrufer reicht sie herein
-// (Issue #1218), damit dieser Teil nicht aus dem Einstieg importiert.
-function auftragUrteil(id, spalte, erwartet, karte, voraussetzungen, kommentare, geschuetzt) {
-  const { geschuetzteTreffer, geschuetztFreigabe, geschuetztKommentar } = geschuetzt;
-  const nicht = (folge, grund, kommentar = null) => ({ urteil: t("urteilDarfNicht"), folge, grund, kommentar });
+const nichtBeginnen = (folge, grund, kommentar = null) => ({ urteil: t("urteilDarfNicht"), folge, grund, kommentar });
+
+/**
+ * Was an der Karte selbst dem Beginn entgegensteht, als Urteil, sonst `null`: Spalte, Praefix,
+ * kit:klaeren, kit:geschuetzt, freigegebene Fassung. Gemeinsam fuer `auftragUrteil` und den
+ * Startauftrag (Issue #3804); mit `dokument` darf die Karte ein Dokument sein (Start einer Kette).
+ * `belegt` ist der Nachweis aus `fassungsHerkunft`.
+ */
+function kartenHindernis(id, spalte, erwartet, karte, kommentare, { dokument = false, belegt = vonKiBelegt } = {}) {
+  const nicht = nichtBeginnen;
   if (spalte !== erwartet) {
     const wo = spalte ? COLUMN_DEFAULTS[spalte] : t("urteilKeineSpalte");
     return nicht("bleibt", t("urteilNichtInSpalte", { id, erwartet: COLUMN_DEFAULTS[erwartet], wo }));
   }
   const art = AUFTRAG_PRAEFIXE.find(([passt]) => passt(karte.title))?.[1];
-  if (art) {
+  if (art && !dokument) {
     return nicht("backlog", t("urteilPraefix", { praefix: praefix(art, prozessSprache()) }), AUFTRAG_BACKLOG_TEXTE[art](id));
   }
   // Beide Labels unter jedem ihrer Namen (Issue #1424, Plan #1420 E8); der Grund nennt den
@@ -2480,9 +2758,35 @@ function auftragUrteil(id, spalte, erwartet, karte, voraussetzungen, kommentare,
   if (geschuetztLabel) {
     return nicht("backlog", t("urteilGeschuetztLabel", { label: geschuetztLabel }), AUFTRAG_BACKLOG_TEXTE.geschuetzt(id));
   }
+  if (freigabeVeraltet(karte.title, karte.body, kommentare, belegt)) {
+    return nicht("backlog", t("urteilFassung"), AUFTRAG_BACKLOG_TEXTE.fassung(id));
+  }
+  return null;
+}
+
+// Das Urteil nach Plan #1015, E6, um die geschuetzten Dateien erweitert (Issue #1052, Plan
+// #987, E10). Reihenfolge: die Karte selbst (`kartenHindernis`), geschuetzter Pfad, Server,
+// Voraussetzungen — bis auf den Server wie `pruefeIssueGates` in kit/night.mjs. Die Erkennung geschuetzter
+// Dateien (`geschuetzteTreffer`, `geschuetztFreigabe`, `geschuetztKommentar` und die Label-
+// Konstanten) fuehrt der Abschnitt "Geschuetzte Pfade"; der Aufrufer reicht sie herein
+// (Issue #1218), damit dieser Teil nicht aus dem Einstieg importiert.
+//
+// `server` ist der Rechner des Projekts, wenn diese Sitzung nicht auf ihm laeuft (`fremderServer`,
+// Issue #3804, Plan #3796 E6). Er steht vor den Voraussetzungen: Die prueft der Server beim Start,
+// denn seine Commits fehlen am eigenen Rechner womoeglich noch. Das zweite Argument
+// traegt die Spalte der Karte, die erwartete und den Nachweis aus `fassungsHerkunft`.
+function auftragUrteil(id, { spalte, erwartet, belegt }, karte, voraussetzungen, kommentare, geschuetzt, server) {
+  const { geschuetzteTreffer, geschuetztFreigabe, geschuetztKommentar } = geschuetzt;
+  const nicht = nichtBeginnen;
+  const hindernis = kartenHindernis(id, spalte, erwartet, karte, kommentare, { belegt });
+  if (hindernis) return hindernis;
   const treffer = geschuetzteTreffer(karte.body || "", karte.title || "", configWurzel());
-  if (treffer.length > 0 && !geschuetztFreigabe(treffer, kommentare, labels)) {
+  if (treffer.length > 0 && !geschuetztFreigabe(treffer, kommentare, karte.labels || [])) {
     return nicht("geschuetzt", geschuetztSchritte(id, treffer, geschuetzt), geschuetztKommentar(treffer));
+  }
+  if (server !== null) {
+    const grund = t(erwartet === "ready" ? "urteilAufDemServer" : "urteilAufDemServerInArbeit", { id, server });
+    return { ...nicht("aufDemServer", grund), server };
   }
   const offen = voraussetzungen.filter((v) => v.befund !== "erfuellt");
   if (offen.length > 0) {
@@ -2490,6 +2794,155 @@ function auftragUrteil(id, spalte, erwartet, karte, voraussetzungen, kommentare,
     return nicht("bleibt", t("urteilVoraussetzung", { liste }));
   }
   return { urteil: t("urteilDarfBeginnen"), folge: "beginnen", grund: null, kommentar: null };
+}
+
+/**
+ * Der Rechner des Projekts nach `pacer.projectMachine` als `{ server, hier }` (`rechnerDesProjekts`),
+ * in Community nie: Der Taktgeber gehoert zu Pro, dort naehme niemand einen Startauftrag. Die
+ * Rechnerkennung liegt unversioniert in der Hauptkopie, ein Worktree liest sie von dort.
+ */
+function projektServer(config, basis = undefined) {
+  const projekt = rechnerDesProjekts(config, nachweisWurzel(basis));
+  return projekt.server !== null && proVerfuegbar("pacer") ? projekt : { server: null, hier: false };
+}
+
+/**
+ * Der Name des Servers, wenn er der Rechner des Projekts ist und dieser Rechner ein anderer, sonst `null`.
+ * `basis` ist die Arbeitskopie des Aufrufers, ohne Angabe die der Einstellungen.
+ */
+export function fremderServer(config, basis = undefined) {
+  const { server, hier } = projektServer(config, basis);
+  return hier ? null : server;
+}
+
+// ============================================================
+// Startauftrag an den Server (Issue #3804, Plan #3796 E2, E6)
+// ============================================================
+
+// Die Art des Starts: getippter Wert von `--kind` -> Wert der Zeile `Art:` im Kommentar.
+const STARTAUFTRAG_KIND = Object.freeze({ ready: "ready", list: "liste", chain: "kette", repair: "reparatur" });
+const STARTAUFTRAG_ARTEN = new Set(Object.values(STARTAUFTRAG_KIND));
+
+// Die Zeilen des Auftrags, in jeder Sprache gleich wie `sha256:` im Vermerk der freigegebenen Fassung.
+// Eigene Ausdruecke statt des Registers: Ein Rechner `ki-…` ergaebe dort den Marker `Von: KI`.
+const STARTAUFTRAG_ZEILEN = Object.freeze({
+  abdruck: /^Abdruck: ([0-9a-f]{64})$/,
+  art: /^Art: (\S+)$/,
+  von: /^Von: (\S.*)$/,
+  zeit: /^Zeit: (\S+)$/,
+});
+
+const istStartauftrag = (kommentar) => {
+  const kopf = leseMarker(String(kommentar?.body ?? "").trimStart().split(/\r\n|\r|\n/)[0]);
+  return kopf?.sache === "startauftrag" && kopf.rest.trim() === "";
+};
+
+/** Die Kommentare in Zeitfolge; GitLab nennt den juengsten zuerst. Ohne lesbare Zeiten bleibt die Folge. */
+function inZeitfolge(kommentare) {
+  const mitZeit = kommentare.map((k) => ({ k, zeit: Date.parse(k?.createdAt ?? "") }));
+  if (mitZeit.some(({ zeit }) => Number.isNaN(zeit))) return kommentare;
+  return mitZeit.sort((a, b) => a.zeit - b.zeit).map(({ k }) => k);
+}
+
+/**
+ * Der juengste offene Startauftrag aus den Kommentaren einer Karte als `{ abdruck, art, von, zeit }`,
+ * sonst `null`. Es zaehlt allein der juengste Kommentar `## Startauftrag`: Traegt er nicht alle vier
+ * Zeilen, ist er die Antwort des Servers (Plan #3796 V5) oder unlesbar, und es ist keiner offen. Der
+ * Auftrag gibt nichts frei; ob der Abdruck die freigegebene Fassung trifft, prueft der Server.
+ *
+ * Auftrag wie Antwort zaehlen nur, wenn `belegt(kommentar)` ihre Herkunft bejaht (Issue #3860):
+ * Kommentieren darf jeder am Board, und die Zeile `Von:` ist nur Text. Ohne Angabe genuegt allein
+ * `vonKi: true`; die Pruefung des Trackers liefert `startauftragHerkunft()`.
+ */
+export function startauftragLesen(kommentare, belegt = vonKiBelegt) {
+  const juengster = inZeitfolge(nurVomKit((kommentare ?? []).filter(istStartauftrag), belegt)).at(-1);
+  if (!juengster) return null;
+  const zeilen = normalisiereZeilenenden(juengster.body).split("\n").map((z) => z.trimEnd());
+  const auftrag = Object.fromEntries(Object.entries(STARTAUFTRAG_ZEILEN)
+    .map(([feld, form]) => [feld, zeilen.map((z) => form.exec(z)?.[1]).find(Boolean) ?? null]));
+  const gueltig = Object.values(auftrag).every((wert) => wert !== null)
+    && STARTAUFTRAG_ARTEN.has(auftrag.art) && !Number.isNaN(Date.parse(auftrag.zeit));
+  return gueltig ? auftrag : null;
+}
+
+/**
+ * `startauftragLesen` mit dem Herkunftsnachweis des Trackers (Issue #3860). Gefragt wird er nur, wenn
+ * ueberhaupt ein Kommentar `## Startauftrag` dasteht; kann er die Herkunft nicht belegen, wirft er.
+ */
+export async function offenerStartauftrag(tracker, kommentare) {
+  return (kommentare ?? []).some(istStartauftrag) ? startauftragLesen(kommentare, await tracker.startauftragHerkunft()) : null;
+}
+
+/**
+ * Schreibt den Startauftrag der Art `art` (`ready`, `liste`, `kette`, `reparatur`) an die Karte `id`,
+ * statt am eigenen Rechner zu beginnen. Er traegt den Abdruck der jetzigen Fassung; weicht sie von der
+ * freigegebenen ab, wird er abgelehnt, ebenso eine Karte ausserhalb von Ready, ein Dokument und eine
+ * angehaltene Karte. Die gekennzeichnete Karte einer Kette ist ein Dokument und liegt im Backlog. Steht
+ * schon ein offener Auftrag mit demselben Abdruck da, schreibt es nichts (`vorhanden: true`). Eine
+ * Ablehnung wirft einen `BoardError` mit dem Grund und `abgelehnt: true`. `bestaetigt` ist der Abdruck,
+ * den der Mensch beim Start bestaetigt hat (`--tasks <N>:<Abdruck>`): Gegen ihn wird dieselbe Lesung
+ * geprueft, deren Abdruck in den Auftrag geht (Issue #3805). Kann dieser Zugang seine Herkunft nicht
+ * belegen, schreibt es nichts und wirft: Der Server naehme den Auftrag nicht an (Issue #3860).
+ */
+export async function startauftragSchreiben(tracker, id, { art = "ready", config = readWorkflowConfig(), basis = undefined, bestaetigt = null } = {}) {
+  const { server } = projektServer(config, basis);
+  if (server === null) throw new BoardError(t("startauftragOhneServer"));
+  const karte = await tracker.getIssue(String(id));
+  const nummer = ohneFuehrendeNullen(karte.id ?? id);
+  const kette = art === "kette";
+  const erwartet = kette ? "backlog" : "ready";
+  const spalte = await auftragSpalte(tracker, { ...karte, id: nummer }, [erwartet], new Map());
+  // Kommentar-Herkunft: geprueft in startauftragLesen -- ein Auftrag zaehlt nur mit dem Nachweis der Tafel, ein Vermerk der Fassung nur mit dem aus fassungsHerkunft
+  const kommentare = await tracker.kommentareStreng(id);
+  const hindernis = kartenHindernis(nummer, spalte, erwartet, karte, kommentare, { dokument: kette, belegt: await fassungsHerkunft(tracker, kommentare) });
+  const abdruck = kartenAbdruck(karte.title, karte.body);
+  const grund = hindernis?.grund ?? (bestaetigt !== null && bestaetigt !== abdruck ? t("startauftragFassung") : null);
+  if (grund) throw Object.assign(new BoardError(t("startauftragAbgelehnt", { id: nummer, grund })), { abgelehnt: true });
+  const offen = startauftragLesen(kommentare, await tracker.startauftragHerkunft());
+  if (offen?.abdruck === abdruck) return { ok: true, vorhanden: true, id: nummer, server, art: offen.art, abdruck };
+  const von = rechnerErmitteln({ repoRoot: nachweisWurzel(basis) });
+  await tracker.commentIssue(id, meldungBauen({
+    kopf: markerName("startauftrag", prozessSprache()),
+    was: t(art === "reparatur" ? "startauftragReparatur" : "startauftragGeschrieben"),
+    einzelheiten: [`Abdruck: ${abdruck}`, `Art: ${art}`, `Von: ${von}`, `Zeit: ${new Date().toISOString()}`].join("\n"),
+    ziel: "board",
+  }));
+  return { ok: true, vorhanden: false, id: nummer, server, art, abdruck };
+}
+
+/**
+ * Der Startauftrag eines Laufs, der hier nicht umsetzt (Issue #3805, Plan #3796 E2, E4): wie
+ * `startauftragSchreiben`, aber ohne Wurf, damit eine Karte die uebrigen nicht aufhaelt. Rueckgabe
+ * `{ ausgang, zeile }`: `startauftrag` geschrieben oder schon offen, `zurueckgestellt` abgelehnt,
+ * `abgebrochen` am Fehler der Tafel. `tracker` liefert den Tracker.
+ */
+export async function startauftragStattUmsetzung(tracker, id, optionen) {
+  try {
+    const auftrag = await startauftragSchreiben(await tracker(), id, optionen);
+    const zeile = t(auftrag.vorhanden ? "startauftragSchonOffen" : "startauftragZeile", { id: auftrag.id, server: auftrag.server });
+    return { ausgang: "startauftrag", zeile };
+  } catch (e) {
+    if (e.abgelehnt) return { ausgang: "zurueckgestellt", zeile: e.message };
+    return { ausgang: "abgebrochen", zeile: t("startauftragFehler", { id: ohneFuehrendeNullen(id), grund: e.message }) };
+  }
+}
+
+/** Die Zeile einer Vorschau (`--dry-run`), deren Lauf Startauftraege schriebe. */
+export const startauftragVorschau = (server) => t("startauftragVorschau", { server });
+
+/**
+ * `issue start-request <id> [--kind ready|list|chain|repair] [--if-content <abdruck>]` (Issue #3804):
+ * `startauftragSchreiben` als Kommando. Mit `--if-content` nur fuer die Fassung, die der Mensch beim Start
+ * bestaetigt hat (Issue #3807).
+ */
+export async function issueStartauftrag(tracker, args) {
+  const id = args._[0];
+  if (!id) fail(t("idErforderlich", { aufruf: t("startauftragAufruf") }));
+  const kind = args.kind ?? "ready";
+  if (!Object.hasOwn(STARTAUFTRAG_KIND, kind)) fail(t("startauftragArtUngueltig", { arten: Object.keys(STARTAUFTRAG_KIND).join(" | ") }));
+  const bestaetigt = args["if-content"] ?? null;
+  if (bestaetigt !== null && !ABDRUCK_FORM.test(String(bestaetigt))) fail(t("abdruckUngueltig"));
+  out(await startauftragSchreiben(tracker, id, { art: STARTAUFTRAG_KIND[kind], bestaetigt }));
 }
 
 // Ein Text im Codeblock, dessen Zaun laenger ist als jeder Backtick-Lauf im Text: So
@@ -2500,7 +2953,7 @@ function eingezaeunt(text) {
   return `${zaun}markdown\n${ohneSchlussUmbrueche(String(text))}\n${zaun}`;
 }
 
-// Ohne Regex: `/\n+$/` waere ein Kandidat fuer quadratische Laufzeit (sonarjs/slow-regex).
+// Ohne Regex: `/\n+$/` waere ein Kandidat fuer quadratische Laufzeit (S5852).
 function ohneSchlussUmbrueche(text) {
   let ende = text.length;
   while (ende > 0 && text[ende - 1] === "\n") ende--;
@@ -2583,11 +3036,15 @@ function geschwisterMarkdown(g) {
 }
 
 /**
- * `issue brief <id> [--column ready|in_progress] [--json]` — Aufgabe, Voraussetzungen
+ * `issue brief <id> [--column ready|in_progress] [--hotfix] [--json]` — Aufgabe, Voraussetzungen
  * und das Urteil, ob eine Umsetzung beginnen darf, in einem Aufruf (Issue #1023, Plan
  * #1015 E2, E3, E5, E6), dazu Plan-Entscheidungen, fachlicher Anlass und Geschwister
  * (Issue #1024, E1, E4, E7). Jede Angabe, die sich nicht ermitteln laesst, steht unter
  * Luecken — keine stille Luecke (AK 3).
+ *
+ * Ist der Server der Rechner des Projekts und laeuft die Sitzung nicht auf ihm, lautet die Folge
+ * "aufDemServer" mit seinem Namen in `server` (Issue #3804, Plan #3796 E6); den Startauftrag schreibt
+ * erst `issue start-request`. `--hotfix` wendet das nicht an, der Hotfix bleibt am eigenen Rechner (E5).
  *
  * Rein lesend: keine Bewegung, kein Kommentar. Bei Folge "backlog" liefert der Befehl den
  * Kommentartext, den die Session selbst ans Board haengt; bei Folge "geschuetzt" (Issue
@@ -2604,7 +3061,7 @@ function geschwisterMarkdown(g) {
  * am Anfang. Die Kennung kommt vom Tracker und damit aus fremdem Karteninhalt (lokal: das
  * Frontmatter der Kartendatei); sie darf das Schreibziel nicht bestimmen.
  */
-const ABLAGE_KENNUNG = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const ABLAGE_KENNUNG = /^[A-Za-z0-9][\w.-]*$/;
 
 /**
  * Legt die Zeilen `Festgeschrieben:` der Karte fuer den Abschluss ab (Issue #2986, Plan #2669 A6,
@@ -2631,13 +3088,26 @@ async function festgeschriebenAblegen(nummer, body) {
   }
 }
 
+/**
+ * Die Spalten, aus denen der Auftrag die Karte beginnen laesst, die erwartete zuerst. Ohne `--column` ist
+ * das Ready; die Behebung einer Fundkarte (`KIT_FINDING_FIX`, Issue #3281) beginnt sie in In progress, denn
+ * nach Ready zieht das Kit eine Fundkarte nie. Die Fortsetzung am erschoepften Kontingent
+ * (`KIT_SESSION_RESUME`, Issue #3800) erwartet sie ebenso in In progress, laesst aber auch Ready zu: Dort
+ * liegt sie noch, wenn die vorige Sitzung vor dem Zug endete (Issue #3849). In einer Paket-Arbeitskopie
+ * bleibt die Karte in Ready.
+ */
+function auftragErwarteteSpalten(column) {
+  if (column !== undefined) return [column];
+  if (process.env.KIT_FINDING_FIX === "1") return ["in_progress"];
+  const fortsetzung = process.env.KIT_SESSION_RESUME === "1" && process.env.KIT_PACKAGE_WORKTREE !== "1";
+  return fortsetzung ? ["in_progress", "ready"] : ["ready"];
+}
+
 export async function issueAuftrag(tracker, args, geschuetzt) {
   const id = args._[0];
   if (!id) fail(t("idErforderlich", { aufruf: t("auftragAufruf") }));
-  // Ohne --column erwartet der Auftrag die Karte in Ready; die Behebung einer Fundkarte (`KIT_FINDING_FIX`,
-  // Issue #3281) beginnt sie in In progress, denn nach Ready zieht das Kit eine Fundkarte nie.
-  const erwartet = args.column ?? (process.env.KIT_FINDING_FIX === "1" ? "in_progress" : "ready");
-  if (!AUFTRAG_SPALTEN.has(erwartet)) fail(t("auftragSpalteUngueltig", { spalte: erwartet }));
+  const spalten = auftragErwarteteSpalten(args.column);
+  if (!AUFTRAG_SPALTEN.has(spalten[0])) fail(t("auftragSpalteUngueltig", { spalte: spalten[0] }));
 
   let karte;
   try {
@@ -2648,7 +3118,8 @@ export async function issueAuftrag(tracker, args, geschuetzt) {
   const nummer = String(karte.id ?? id).replace(/^0+(?=\d)/, "");
   const ablageFehler = await festgeschriebenAblegen(nummer, karte.body ?? "");
   const spaltenListen = new Map();
-  const spalte = await auftragSpalte(tracker, { ...karte, id: nummer }, [erwartet], spaltenListen);
+  const spalte = await auftragSpalte(tracker, { ...karte, id: nummer }, spalten, spaltenListen);
+  const erwartet = spalten.includes(spalte) ? spalte : spalten[0];
 
   const voraussetzungen = [];
   let pakete = null;
@@ -2674,10 +3145,12 @@ export async function issueAuftrag(tracker, args, geschuetzt) {
     luecken.push(t("lueckeVoraussetzung", { id: v.id, grund: v.grund }));
   }
 
-  const kommentare = (await auftragKommentare(tracker, id, karte)).map((k) => ({ author: k.author ?? "", createdAt: k.createdAt ?? null, body: k.body ?? "" }));
+  // Kommentar-Herkunft: geprueft in auftragUrteil -- geschuetztFreigabe dahinter zaehlt nur Vermerke mit vonKi, freigabeVeraltet nur die mit dem Nachweis aus fassungsHerkunft
+  const kommentare = (await auftragKommentare(tracker, id, karte)).map((k) => ({ author: k.author ?? "", createdAt: k.createdAt ?? null, body: k.body ?? "", ...herkunftAngaben(k) }));
   const auftrag = {
     id: nummer,
-    urteil: auftragUrteil(nummer, spalte, erwartet, karte, voraussetzungen, kommentare, geschuetzt),
+    urteil: auftragUrteil(nummer, { spalte, erwartet, belegt: await fassungsHerkunft(tracker, kommentare) }, karte, voraussetzungen, kommentare, geschuetzt,
+      args.hotfix === undefined ? fremderServer(readWorkflowConfig()) : null),
     aufgabe: {
       id: nummer,
       titel: karte.title ?? "",

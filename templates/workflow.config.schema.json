@@ -536,12 +536,12 @@
       "minLength": 1,
       "pattern": "^claude-",
       "description": "Die Claude-Variante des Reviewer-Paares reviewModel/reviewCommand: Modell-ID für den Reviewer-Subagent (Opus-Pin). Muss ein gültiger Claude-Modell-Identifier sein. Genau eines der beiden Felder ist gesetzt — eine fremde CLI gehört nach reviewCommand. Darf in workflow.config.local.json persönlich überschrieben werden.",
-      "default": "claude-opus-5-5"
+      "default": "claude-opus-5-6"
     },
     "reviewCommand": {
       "type": "string",
       "minLength": 1,
-      "description": "Die Fremd-Variante des Reviewer-Paares reviewModel/reviewCommand: Kommandozeile einer fremden CLI (z.B. 'codex exec --model gpt-5'), die den Review-Prompt über stdin bekommt und ihre Antwort auf stdout schreibt. Sie wird ohne Shell am Leerraum zerlegt: Anführungszeichen, Pipes und Variablen wirken nicht. Genau eines der beiden Felder ist gesetzt; 'gesetzt' heißt, dass der Schlüssel vorhanden ist — ein Leer-String ist ungültig, nicht 'nicht gesetzt'. Darf in workflow.config.local.json persönlich überschrieben werden."
+      "description": "Die Fremd-Variante des Reviewer-Paares reviewModel/reviewCommand: Kommandozeile einer fremden CLI (z.B. 'codex exec --model gpt-5'), die den Review-Prompt über stdin bekommt und ihre Antwort auf stdout schreibt. Sie wird ohne Shell am Leerraum zerlegt: Anführungszeichen, Pipes und Variablen wirken nicht. Genau eines der beiden Felder ist gesetzt; 'gesetzt' heißt, dass der Schlüssel vorhanden ist — ein Leer-String ist ungültig, nicht 'nicht gesetzt'. Darf in workflow.config.local.json persönlich überschrieben werden. Der Eintrag allein startet nichts: Das Programm läuft auf einem Rechner erst, wenn der Mensch genau diesen Aufruf dort erlaubt hat (node .claude/kit/board.mjs reviewer confirm)."
     },
     "reviewFamily": {
       "type": "string",
@@ -554,7 +554,7 @@
         "type": "string",
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
       },
-      "description": "Gehört zu reviewCommand: die Namen weiterer Umgebungsvariablen, die der Prüfer erhält, etwa ['REVIEW_API_KEY'] für die Anmeldung eines Anbieters, den das Kit keiner Familie zuordnet. Ohne den Eintrag erhält der Prüfer nur die Grundvariablen und die Anmeldedaten des Anbieters seiner Familie, keine anderen Zugangsschlüssel. Die Freigabe gilt dem reviewCommand, für das sie erteilt wurde: Setzt workflow.config.local.json ein anderes reviewCommand oder reviewModel, verfällt die Freigabe des Teams, und nur ein reviewEnv der persönlichen Datei gibt dem Ersatzwerkzeug Variablen weiter."
+      "description": "Gehört zu reviewCommand: die Namen weiterer Umgebungsvariablen, die der Prüfer erhält, etwa ['REVIEW_API_KEY'] für die Anmeldung eines Anbieters, den das Kit keiner Familie zuordnet. Ohne den Eintrag erhält der Prüfer nur die Grundvariablen und die Anmeldedaten des Anbieters seiner Familie, keine anderen Zugangsschlüssel. Die Freigabe gilt dem reviewCommand, für das sie erteilt wurde: Setzt workflow.config.local.json ein anderes reviewCommand oder reviewModel, verfällt die Freigabe des Teams, und nur ein reviewEnv der persönlichen Datei gibt dem Ersatzwerkzeug Variablen weiter. Eine Variable, über die ein Programm fremden Code nachlädt, etwa NODE_OPTIONS, LD_PRELOAD oder PYTHONPATH, ist gesperrt: Mit ihr lässt sich der Aufruf nicht erlauben, und der Prüfer startet nicht."
     },
     "reviewLesegrenze": {
       "type": "string",
@@ -664,7 +664,7 @@
         },
         "reviewers": {
           "type": "array",
-          "description": "Reihenfolge ist die Steuerung: Genommen werden die vordersten Einträge, die nicht der Autor sind; wie viele, sagt reviewStages.",
+          "description": "Reihenfolge ist die Steuerung: Genommen werden die vordersten Einträge, die nicht der Autor sind; wie viele, sagt reviewStages. Ein Eintrag mit kind 'command' startet auf einem Rechner erst, wenn der Mensch genau diesen Aufruf dort erlaubt hat (node .claude/kit/board.mjs reviewer confirm).",
           "items": {
             "type": "object",
             "properties": {
@@ -686,7 +686,7 @@
               },
               "command": {
                 "type": "string",
-                "description": "Nur bei kind 'command': Kommandozeile, z.B. 'codex exec --model gpt-5'. Sie wird ohne Shell am Leerraum zerlegt: Anführungszeichen, Pipes und Variablen wirken nicht."
+                "description": "Nur bei kind 'command': Kommandozeile, z.B. 'codex exec --model gpt-5'. Sie wird ohne Shell am Leerraum zerlegt: Anführungszeichen, Pipes und Variablen wirken nicht. Der Eintrag allein startet nichts: Das Programm läuft auf einem Rechner erst, wenn der Mensch genau diesen Aufruf dort erlaubt hat (node .claude/kit/board.mjs reviewer confirm)."
               },
               "lesegrenze": {
                 "type": "string",
@@ -702,7 +702,7 @@
                   "type": "string",
                   "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                 },
-                "description": "Nur bei kind 'command': die Namen weiterer Umgebungsvariablen, die dieser Prüfer erhält, etwa ['REVIEW_API_KEY'] für die Anmeldung eines Anbieters, den das Kit keiner Familie zuordnet. Ohne das Feld erhält er nur die Grundvariablen und die Anmeldedaten des Anbieters seiner Familie. Bei kind 'claude' ist das Feld ein Fehler."
+                "description": "Nur bei kind 'command': die Namen weiterer Umgebungsvariablen, die dieser Prüfer erhält, etwa ['REVIEW_API_KEY'] für die Anmeldung eines Anbieters, den das Kit keiner Familie zuordnet. Ohne das Feld erhält er nur die Grundvariablen und die Anmeldedaten des Anbieters seiner Familie. Bei kind 'claude' ist das Feld ein Fehler. Eine Variable, über die ein Programm fremden Code nachlädt, etwa NODE_OPTIONS, LD_PRELOAD oder PYTHONPATH, ist gesperrt: Mit ihr lässt sich der Aufruf nicht erlauben, und der Prüfer startet nicht."
               }
             },
             "required": [
@@ -854,7 +854,7 @@
           "minLength": 1,
           "pattern": "^claude-",
           "description": "Das Modell des automatischen Laufs: Es startet jede Session ohne eigenes Modell — die Stufen Plan, Review und Abdeckung der Kette, die Korrekturrunden und jedes Paket ohne Aufgabenstufe. Vorrang: --model beim Aufruf, dann dieses Feld, dann die Vorgabe des Runners. Ein Modell, das das Kit nicht kennt, nennt der Runner beim Start in einer Zeile. Gilt nur aus der geteilten Konfiguration, ein Wert in der persönlichen Datei wird ignoriert.",
-          "default": "claude-opus-5-5"
+          "default": "claude-opus-5-6"
         },
         "stufen": {
           "type": "object",
@@ -869,7 +869,7 @@
                   "minLength": 1,
                   "pattern": "^claude-",
                   "description": "Modell-ID für diese Stufe.",
-                  "default": "claude-opus-5-5"
+                  "default": "claude-opus-5-6"
                 },
                 "effort": {
                   "type": "string",
@@ -897,7 +897,7 @@
                   "minLength": 1,
                   "pattern": "^claude-",
                   "description": "Modell-ID für diese Stufe.",
-                  "default": "claude-opus-5-5"
+                  "default": "claude-opus-5-6"
                 },
                 "effort": {
                   "type": "string",
@@ -925,7 +925,7 @@
                   "minLength": 1,
                   "pattern": "^claude-",
                   "description": "Modell-ID für diese Stufe.",
-                  "default": "claude-opus-5-5"
+                  "default": "claude-opus-5-6"
                 },
                 "effort": {
                   "type": "string",
@@ -1021,6 +1021,18 @@
           "minimum": 1,
           "description": "Wie viele Aufgaben eine vom Taktgeber gestartete Umsetzung höchstens bearbeitet. Was darüber hinaus bereitliegt, kommt in einem späteren Durchgang dran. Ohne Angabe gilt die Grenze des von Hand gestarteten Laufs."
         },
+        "nacharbeiten": {
+          "type": "boolean",
+          "default": false,
+          "description": "Die Zustimmung, dass das Kit technische Nacharbeiten selbst erledigt: Aufgaben aus dem Code-Review, aus der Sicherheitsprüfung und aus einer gescheiterten Prüfung, die sonst auf eine Freigabe warten, gibt das Kit selbst zur Umsetzung frei, und der Taktgeber setzt sie um. Wirkt nur zusammen mit der Zustimmung zu Ausbaustufe 3. Ohne sie wartet jede Nacharbeit auf die Freigabe durch einen Menschen. Das Einschalten gilt wie das Absenken der Strenge und ist nur einem Menschen erlaubt."
+        },
+        "nacharbeitenAnteil": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 100,
+          "description": "Welcher Anteil der Kostengrenze je Tag des Taktgebers höchstens auf technische Nacharbeiten entfällt, in Prozent. Ist er oder die Kostengrenze je Tag erreicht, gibt das Kit an diesem Tag keine weitere Nacharbeit frei. Gilt nur mit eingeschaltetem pacer.followUps; ohne Angabe gilt die ganze Kostengrenze je Tag."
+        },
         "tageskostenUsd": {
           "type": "number",
           "exclusiveMinimum": 0,
@@ -1043,6 +1055,11 @@
           "type": "string",
           "minLength": 1,
           "description": "Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe. Ohne ihn taktet kein Rechner, und der Durchgang nennt das."
+        },
+        "rechnerDesProjekts": {
+          "type": "boolean",
+          "default": false,
+          "description": "Ob der Rechner aus pacer.machine der Rechner des Projekts ist: Eingeschaltet setzt nur er Aufgaben dieses Projekts um, und die übrigen Rechner beginnen eine Umsetzung dort. Ohne einen Rechner in pacer.machine gibt es keinen Rechner des Projekts, und die Einstellungen nennen das. Ausgeschaltet bleibt alles wie bisher."
         }
       },
       "required": [],
@@ -1285,7 +1302,7 @@
     "productionBranch": "production",
     "pushPruefung": "lokal",
     "reviewScope": "diff",
-    "reviewModel": "claude-opus-5-5",
+    "reviewModel": "claude-opus-5-6",
     "local": {
       "issuesDir": "issues"
     },

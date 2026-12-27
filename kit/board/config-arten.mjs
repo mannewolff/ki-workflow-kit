@@ -30,13 +30,13 @@
 export const ARTEN = Object.freeze(["einrichten", "vorgabe", "fest", "abgeleitet", "verwaltet", "entfallen"]);
 
 /** Die ausgelieferten Claude-Modelle; Quelle von `night.models` (E8). */
-export const MODELLE = Object.freeze(["claude-opus-5-5", "claude-opus-5", "claude-sonnet-5", "claude-fable-5"]);
+export const MODELLE = Object.freeze(["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5", "claude-fable-5"]);
 
 /** Die Vorgabe jedes Modellfelds (E8). */
-export const MODELLVORGABE = "claude-opus-5-5";
+export const MODELLVORGABE = "claude-opus-5-6";
 
 /** Fruehere Vorgaben der Modellfelder; ein Eintrag gleich einer davon nimmt das Update heraus (E8). */
-export const FRUEHERE_MODELLVORGABEN = Object.freeze(["claude-opus-4-8", "claude-opus-5"]);
+export const FRUEHERE_MODELLVORGABEN = Object.freeze(["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"]);
 
 /**
  * Die bekannten Familien der Pruefer mit ihrer Erkennungsregel (E7), heute die Regel aus
@@ -235,9 +235,12 @@ export const EINSTELLUNGEN = Object.freeze({
   "pacer.preparationSince": vorgabe("lauf"),
   "pacer.preparationModel": vorgabe("lauf"),
   "pacer.maxTasks": vorgabe("lauf"),
+  "pacer.followUps": vorgabe("lauf"),
+  "pacer.followUpsCostShare": vorgabe("lauf"),
   "pacer.intervalMinutes": vorgabe("lauf"),
   "pacer.dialogMinutes": vorgabe("lauf"),
   "pacer.machine": vorgabe("lauf"),
+  "pacer.projectMachine": vorgabe("lauf"),
   "publishRun.deadline": vorgabe("lauf", { vorgabe: VEROEFFENTLICHUNGSLAUF_VORGABEN.deadline }),
   "hosting.mode": vorgabe("lauf"),
   "backup.automatic": vorgabe("lauf"),

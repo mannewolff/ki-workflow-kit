@@ -54,8 +54,10 @@ Endet der Aufruf ungleich 0, gibt es den Zweig auf dem Server nicht; der Skill l
 Dann die Karte. Hat die Phrase keine Nummer genannt, fragt der Skill einmal nach ihr. Für die genannte Karte:
 
 ```bash
-node .claude/kit/board.mjs issue brief <id>
+node .claude/kit/board.mjs issue brief <id> --hotfix
 ```
+
+`--hotfix`, weil der Hotfix am eigenen Rechner bleibt, auch wenn ein Server der Rechner des Projekts ist: Die Folge `aufDemServer` gilt für ihn nicht.
 
 Gehandelt wird nach der Folge wie in `/implement-next`, Schritt 0, mit einem Unterschied: Bei jeder Folge außer `beginnen` endet der Hotfix ohne weiteren Schritt und nennt den Grund aus dem Urteil — er bewegt und kommentiert die Karte nicht, denn eine Karte, die nicht beginnen darf, ist kein Fall für einen Hotfix.
 
@@ -127,21 +129,25 @@ Er fährt die Tests des Fix, den vollen Testlauf und jede Prüfung der Stufe `pu
 
 ### 8. Sicherheitsprüfung (E5)
 
-Dieselbe Sicherheitsprüfung wie in `/push-main`, Abschnitt „Die Sicherheitsprüfung vor jedem Push", mit dem Anker `v<laufend>` statt des Merge-Base. Wie dort fehlen die unveränderten Dateien des Kits im Material, jede als `:(exclude,literal)<pfad>` am `git diff`:
+Dieselbe Sicherheitsprüfung wie in `/push-main`, Abschnitt „Die Sicherheitsprüfung vor jedem Push", mit dem Anker `v<laufend>` statt des Merge-Base. `<stand>` ist die Ausgabe von `git -C <pfad> rev-parse HEAD`, einmal vor dem Material gelesen: Alles ist schon festgeschrieben, und Material und Urteil nennen denselben Commit (Issue #3713). Wie dort fehlen die unveränderten Dateien des Kits im Material: Sie fallen aus der Liste der geänderten Pfade, und nur die verbleibenden gehen als `:(literal)<pfad>` an den `git diff`:
 
 ```bash
-node .claude/kit/worktree.mjs in <pfad> -- node .claude/kit/board.mjs code kit-parts --commit HEAD > <tmpdir>/sicherheit-kit-teile.json
+node .claude/kit/worktree.mjs in <pfad> -- node .claude/kit/board.mjs code kit-parts --commit <stand> > <tmpdir>/sicherheit-kit-teile.json
 ```
 
 ```bash
-node -e "const f=require('fs');const [von,nach]=process.argv.slice(1);f.writeFileSync(nach,['.',...JSON.parse(f.readFileSync(von,'utf-8')).dateien.map((p)=>':(exclude,literal)'+p)].join('\0'))" <tmpdir>/sicherheit-kit-teile.json <tmpdir>/sicherheit-pfade.txt
+git -C <pfad> diff --name-only -z --no-renames v<laufend>...<stand> > <tmpdir>/sicherheit-geaendert.txt
 ```
 
 ```bash
-xargs -0 git -C <pfad> diff v<laufend>...HEAD -- < <tmpdir>/sicherheit-pfade.txt > <tmpdir>/sicherheit-material.txt
+node -e "const f=require('fs');const [teile,geaendert,nach]=process.argv.slice(1);const kit=new Set(JSON.parse(f.readFileSync(teile,'utf-8')).dateien.map((p)=>Buffer.from(p).toString('latin1')));const rest=f.readFileSync(geaendert,'latin1').split('\0').filter((p)=>p&&kit.has(p)===false);f.writeFileSync(nach,(rest.length?rest.map((p)=>':(literal)'+p):[':(exclude)*']).join('\0'),'latin1')" <tmpdir>/sicherheit-kit-teile.json <tmpdir>/sicherheit-geaendert.txt <tmpdir>/sicherheit-pfade.txt
 ```
 
-Steht in der Ausgabe von `code kit-parts` ein `grund`, bleibt jede Datei des Kits im Material, und der Bericht nennt die Zeile wörtlich, mit dem Weg „Kit-Update ausführen“. Scheitert `code kit-parts` oder der Aufruf danach, etwa weil der ausgelieferte Stand das Kommando noch nicht kennt, entsteht das Material ohne Ausnahme mit `git -C <pfad> diff v<laufend>...HEAD`.
+```bash
+xargs -0 git -C <pfad> diff v<laufend>...<stand> -- < <tmpdir>/sicherheit-pfade.txt > <tmpdir>/sicherheit-material.txt
+```
+
+Steht in der Ausgabe von `code kit-parts` ein `grund`, bleibt jede Datei des Kits im Material, und der Bericht nennt die Zeile wörtlich, mit dem Weg „Kit-Update ausführen“. Scheitert `code kit-parts` oder einer der Aufrufe danach, etwa weil der ausgelieferte Stand das Kommando noch nicht kennt, entsteht das Material ohne Ausnahme mit `git -C <pfad> diff v<laufend>...<stand>`.
 
 ```bash
 node .claude/kit/board.mjs issue-review review-brief --role sicherheit --material-file <tmpdir>/sicherheit-material.txt --file <tmpdir>/sicherheit-auftrag.md
@@ -150,7 +156,7 @@ node .claude/kit/board.mjs issue-review review-brief --role sicherheit --materia
 Prüfer, Zeitgrenze und Antwortdatei wie dort; ausgewertet wird im Worktree:
 
 ```bash
-node .claude/kit/worktree.mjs in <pfad> -- node .claude/kit/board.mjs issue-review security-result --file <tmpdir>/sicherheit-antwort.md --base v<laufend> --commit HEAD --cards
+node .claude/kit/worktree.mjs in <pfad> -- node .claude/kit/board.mjs issue-review security-result --file <tmpdir>/sicherheit-antwort.md --base v<laufend> --commit <stand> --cards
 ```
 
 Befunde zu unveränderten Teilen des Kits stehen im Feld `kitBefunde` und halten nichts an, auch nicht KRITISCH; der Bericht nennt sie mit Schweregrad, Titel, Fundstelle und der Nummer ihrer `[Human]`-Karte aus `karte`, dazu die Zeilen aus `kitZeilen` wortgetreu.

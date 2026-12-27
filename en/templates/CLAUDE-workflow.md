@@ -31,7 +31,7 @@ Binding process for AI-assisted software development in this project. Based on t
 ---
 
 ## Task without a skill → chapter
-<!-- de: 7f95e3f28f8c -->
+<!-- de: d52860a3fcb7 -->
 
 <!-- rule: R-chapter-by-task -->
 
@@ -41,22 +41,23 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 |------|---------|------|
 | Implement and complete a work package, start check commands or read their result, write the completion report | `implementation` | 2, 3 |
 | Create an issue or document or read its form, title prefixes | `documents` | 2, 3 |
-| Work out a requirement, plan, packages, `[Task]` or idea: read project outline and architecture document | `big-picture` | 2, 3 |
+| Work out a requirement, plan, packages, `[Task]` or idea: read project outline and architecture document (Pro) | `big-picture` | 2, 3 |
 | Publish or deliver: mandatory checks and their stages, strictness, worktree of steps 7 and 8 | `release` | 2 |
-| Start an unattended run or read its state: modes, chain, timeout abort, stuck check, run state | `runner` | 2 |
-| Goal of a chain, preparation of the publication, check per card, check run | `run-goals` | 2 |
+| Start an unattended run or read its state: modes, chain, timeout abort, stuck check, run state (Pro) | `runner` | 2 |
+| Goal of a chain, preparation of the publication, check per card, check run (Pro) | `run-goals` | 2 |
 | Have a requirement or plan reviewed, findings of the model reviews, history | `reviews` | 2 |
-| Maintain the rule text, tools or config, read effort and effectiveness, AI retro | `maintenance` | 2 |
+| Maintain the rule text, tools or config, read effort and effectiveness (Pro), AI retro | `maintenance` | 2 |
 | Dialog via the board, also without remote operation; remote operation: pacer at the data centre, approval on the board | `remote-operation` | 2 |
+| Server as the project's computer | `server` | 2 |
 
 ---
 
 ## The three stop points (never automated)
-<!-- de: 590c14a2e151 -->
+<!-- de: e6054916bc56 -->
 
 <!-- rule: R-stop-go -->
 
-1. **GO (step 4):** move the issue to Ready. Claude waits. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. A second exception applies in Pro projects: a repair card with the label `kit:repair` that the repair loop created from a red result of the check per card is moved to Ready by the runner itself and implemented without a GO, even when nobody has started a run; it fixes only a finding of that check, every other card of the same plan stays blocked, and after a green re-check it stands in In review (loop: "Unattended operation (optional)", paragraph on the check per card). A third applies in Pro in the publish run: it fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`). The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on (`goal:implementation`, `goal:push-prepared`); both only take effect together with `kit:night`. The next push (step 7) takes the decisions of the run along. In remote operation the customer gives the GO by a button on the board (chapter `remote-operation`, rule `R-remote-approval`).
+1. **GO (step 4):** move the issue to Ready. Claude waits. The exceptions belong to Pro. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. Second: a repair card with the label `kit:repair` that the repair loop created from a red result of the check per card is moved to Ready by the runner itself and implemented without a GO, even when nobody has started a run; it fixes only a finding of that check, every other card of the same plan stays blocked (rule `R-repair-loop`). Third, the publish run fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`); fourth, after consent the kit releases technical follow-ups itself (rule `R-pacer-follow-ups`). The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on (`goal:implementation`, `goal:push-prepared`); both only take effect together with `kit:night`. The next push (step 7) takes the decisions of the run along. In remote operation the customer gives the GO by a button on the board (rule `R-remote-approval`).
 
 <!-- rule: R-stop-push -->
 
@@ -72,7 +73,7 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 
 <!-- rule: R-stop-backup -->
 
-No stop point: **backing up.** The typed phrase from `triggers.backup` (default `push backup`, in a German project `push sicherung`) calls `node .claude/kit/board.mjs code backup`. It brings the head of the local `mainBranch` without a check run to `backup/<host>` (German `sicherung/<host>`) and replaces only this branch of its own. Backing up happens only on GitHub, with a build service only with protected main and production branches; if a workflow triggers on the branch, it refuses, naming file and trigger. If `backup.automatic` is switched on, the runner backs up after every package; if backing up fails, nothing stops.
+No stop point: **backing up.** The typed phrase from `triggers.backup` (default `push backup`, in a German project `push sicherung`) calls `node .claude/kit/board.mjs code backup`. It brings the head of the local `mainBranch` without a check run to `backup/<host>` (German `sicherung/<host>`) and replaces only this branch of its own. Backing up happens only on GitHub, with a build service only with protected main and production branches; if a workflow triggers on the branch, it refuses, naming file and trigger. With `backup.automatic`, in Pro the runner backs up after every package; if backing up fails, nothing stops.
 
 ---
 
@@ -173,7 +174,7 @@ If the session cannot recommend anything, the line `No recommendation: <one sent
 ---
 
 ## Messages from the human
-<!-- de: 71fe083460c4 -->
+<!-- de: a400c4502f0a -->
 
 <!-- rule: R-message-definition -->
 
@@ -189,7 +190,7 @@ Message taken over, unverified — <scope>. Consequence: <one sentence; "No chan
 
 <!-- rule: R-message-reach -->
 
-The scope is either "applies until you give the all-clear" (a temporary state) or "applies to this conversation" (a fact). The system makes the distinction; the human marks nothing. Thus a misclassification is visible at once and can be corrected in three words.
+The scope is either "applies until you give the all-clear" (a temporary state) or "applies to this conversation" (a fact). The system makes the distinction; the human marks nothing.
 
 <!-- rule: R-message-consequence -->
 
@@ -255,22 +256,22 @@ Scope alone does not decide: a change to twelve files without weighing is lane 3
 ---
 
 ## Kanban board (5 columns)
-<!-- de: 52c6fdd7547e -->
+<!-- de: 85102648b9a0 -->
 
 <!-- rule: R-board-columns -->
 
 | Column | Meaning | Who moves |
 |--------|---------|-----------|
 | Backlog | Idea or issue with open questions | Both |
-| Ready | Released, counts as GO | Only the human (exceptions: implementation stage of the chain under variant B; repair cards with `kit:repair` in Pro) |
+| Ready | Released, counts as GO | Only the human (exceptions in Pro: implementation stage of the chain under variant B, repair cards with `kit:repair` and follow-ups after consent) |
 | In progress | Current work, one issue at a time | AI at the start |
 | In review | Locally finished, not pushed | AI at completion; origin documents: the kit, when the plan is through |
-| Done | Human has tested, push done | Only the human |
+| Done | Human has tested, push done | Only the human (exceptions: `R-consolidate`, `R-consolidate-human`) |
 
 ---
 
 ## Git workflow (strictly binding)
-<!-- de: 0d11d627ae20 -->
+<!-- de: ac886d233af5 -->
 
 <!-- rule: R-git-workflow -->
 
@@ -290,12 +291,12 @@ Absolutely binding:
 
 <!-- rule: R-commit-gate-limits -->
 
-**What the commit gate does not achieve.** `--no-verify` bypasses it (the line above forbids that without an explicit individual instruction, mechanically nothing prevents it), and a fresh clone only has it after an installer run or `git config core.hooksPath .githooks` — the files travel along, the activation is local git config. In both cases **unattended** the assessment of the runner applies, which turns missing or red evidence into a failure — **interactively nobody steps in**. There the line above remains the only rule.
+**What the commit gate does not achieve.** `--no-verify` bypasses it (the line above forbids that, mechanically nothing prevents it), and a fresh clone only has it after an installer run or `git config core.hooksPath .githooks` — the files travel along, the activation is local git config. In both cases **unattended** (Pro) the assessment of the runner applies, which turns missing or red evidence into a failure — **interactively nobody steps in**. There the line above remains the only rule.
 
 ---
 
 ## Long texts to the board
-<!-- de: 910f79f205b2 -->
+<!-- de: fd0e3643c920 -->
 
 <!-- rule: R-board-text-via-file -->
 
@@ -319,7 +320,7 @@ Absolutely binding:
 
 <!-- rule: R-report-exception -->
 
-A file in the repo would make the working tree unclean, and on that the runner stops hard. Whoever writes tersely notices nothing of the limit; whoever checks thoroughly would otherwise lose everything. **Named exception: `issue report --text` and `--part`.** The completion report of an implementation is carried by `issue report <id> --text '<report>'` as an argument in single quotes — without an intermediate file, without a heredoc, without a pipe; a `'` in the report is written as `'\''`. Above 6,000 characters it goes in numbered pieces (`issue report <id> --part <n> --text '…'`, each a tool call of its own), the closing call `issue report <id>` without `--text` puts them together. Reason: the storage place outside the project directory was, in the measured run, exactly the spot where a report failed and went out twice. For `issue create`, `update` and `comment` the rule above applies unchanged.
+A file in the repo would make the working tree unclean. Whoever writes tersely notices nothing of the limit; whoever checks thoroughly would otherwise lose everything. **Named exception: `issue report --text` and `--part`.** The completion report of an implementation is carried by `issue report <id> --text '<report>'` as an argument in single quotes — without an intermediate file, without a heredoc, without a pipe; a `'` in the report is written as `'\''`. Above 6,000 characters it goes in numbered pieces (`issue report <id> --part <n> --text '…'`, each a tool call of its own), the closing call `issue report <id>` without `--text` puts them together. Reason: the storage place outside the project directory was, in the measured run, exactly the spot where a report failed and went out twice. For `issue create`, `update` and `comment` the rule above applies unchanged.
 
 ---
 
@@ -347,9 +348,9 @@ A file in the repo would make the working tree unclean, and on that the runner s
 Four rules that apply independently of the review stage and carry the frame of the process — meant is the review stage (`reviewStages`), not the stage of a mandatory check (`stage`) and not the stage of the chain. They quote sentences from the core and its chapters, the places name their identifiers; a proposal that overrides one of them is no change of detail but a change of the design — and with that a question of the stop class.
 
 ### W1 — The three stop points stay human `[Urteil]`
-<!-- de: ac2a07041422 -->
+<!-- de: 9da410145e20 -->
 
-GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. The publish run fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`). `push main unattended` only releases the green final state of the publish run, with the addition `merge production` also the start of `/merge-production`; the human merges the pull request. `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`, rule `R-publish-run`, rule `R-publish-run-findings`.
+GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. The exceptions belong to Pro. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. The publish run fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`). `push main unattended` only releases the green final state of the publish run, with the addition `merge production` also the start of `/merge-production`; the human merges the pull request. `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`, rule `R-publish-run`, rule `R-publish-run-findings`, rule `R-pacer-follow-ups`.
 
 ### W2 — The Git workflow is strictly binding `[Urteil]`
 <!-- de: 605461e5c6ae -->
@@ -357,9 +358,9 @@ GO (move an issue to Ready), push (`push main`), merge (`merge production`). A t
 No force push to `mainBranch` or `productionBranch` without an explicit individual instruction; hooks are not bypassed with `--no-verify` without an explicit individual instruction; `productionBranch` is never pushed directly. Place: rule `R-git-absolute`.
 
 ### W3 — Red mandatory checks block the push mechanically `[Urteil]`
-<!-- de: 2d891aba188b -->
+<!-- de: 8a478cade965 -->
 
-All **affected** `buildChecks` of the **due stage** run green before pushing; untouched areas are left out with evidence, and a check that cannot be run locally is noted in the completion report, not concealed. The mechanics stay unchanged and hard, only their scope depends on the point in time: **No mandatory check drops out of the overall process**: every check of every stage runs **once** before the release — package and push stage at `push main` or in the preparation of the chain for exactly the commit `push main` takes over unchanged; in Pro with a build service they run in the check per card, whose green checked commit `push main` publishes unchanged, otherwise in the build service at `push main` on the check branch; the merge stage runs at `merge production`. No commit without green evidence, no takeover of a red or changed state. A check that was first red and then green in the single repetition has passed; red and red blocks. A proposal that turns a check into a recommendation or lowers a threshold lifts the mechanics. **A quality measurement below its mark is reported and does not halt** — **no fourth stop point**, no decision place of its own; lowering the mark remains a lowering of the strictness. **The only exception to the point in time is the hotfix** (`hotfix production`, Pro): the checks with `deferOnHotfix`, static analysis and the review run only after delivery, and the next `push main` catches them up; all others run before, and a red run blocks there too. Places: rule `R-affected-checks-green`, rule `R-checks-staged`, rule `R-no-mandatory-check-dropped`, rule `R-quality-measurement`, rule `R-push-stage-commit`, rule `R-red-check-retried-once`, rule `R-hotfix-checks-after-delivery`.
+All **affected** `buildChecks` of the **due stage** run green before pushing; untouched areas are left out with evidence, and a check that cannot be run locally is noted in the completion report, not concealed. The mechanics stay unchanged and hard, only their scope depends on the point in time: **No mandatory check drops out of the overall process**: every check of every stage runs **once** before the release — package and push stage at `push main` or in the preparation of the chain for exactly the commit `push main` takes over unchanged; in Pro with a build service they run in the check per card, whose green checked commit `push main` publishes unchanged, otherwise in the build service at `push main` on the check branch; the merge stage runs at `merge production`. The preparation belongs to Pro. No commit without green evidence, no takeover of a red or changed state. A check that was first red and then green in the single repetition has passed; red and red blocks. A proposal that turns a check into a recommendation or lowers a threshold lifts the mechanics. **A quality measurement below its mark is reported and does not halt** — **no fourth stop point**, no decision place of its own; lowering the mark remains a lowering of the strictness. **The only exception to the point in time is the hotfix** (`hotfix production`, Pro): the checks with `deferOnHotfix`, static analysis and the review run only after delivery, and the next `push main` catches them up; all others run before, and a red run blocks there too. Places: rule `R-affected-checks-green`, rule `R-checks-staged`, rule `R-no-mandatory-check-dropped`, rule `R-quality-measurement`, rule `R-push-stage-commit`, rule `R-red-check-retried-once`, rule `R-hotfix-checks-after-delivery`.
 
 ### W4 — The order of priorities in conflicts of goals `[Urteil]`
 <!-- de: a08b16229aaa -->

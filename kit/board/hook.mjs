@@ -3,7 +3,8 @@
  * board/hook.mjs — Hook gegen Pipe und Umleitung hinter ausgenommenen Kommandos im
  * Board-Werkzeug (Issue #1223, Plan #1199, E17): die Pruefungen `pruefeBashZeile` und
  * `pruefeHintergrund` und der Befehl `hook bash-check`; dazu der Befehl `hook write-check`
- * gegen Schreibwerkzeuge an geschuetzten Dateien (Issue #1740) und der Befehl
+ * gegen Schreibwerkzeuge an geschuetzten Dateien (Issue #1740), der Befehl `hook agent-check`
+ * gegen Helfer-Agenten im Hintergrund ohne Aufsicht (Issue #3832) und der Befehl
  * `hook session-start` fuer den Pruefstand zu Beginn der Sitzung (Issue #2316).
  *
  * Ein Teil von kit/board.mjs. Der Einstieg laedt ihn erst nach der Auskunft ueber
@@ -23,10 +24,12 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { fail } from "./grundlagen.mjs";
+import { fremderServer } from "./dokumente.mjs";
+import { fail, ladeConfigDatei } from "./grundlagen.mjs";
 import { schreibSperrenPfade, tokenFormen, trifftGeschuetzt } from "./geschuetzt.mjs";
 import { text } from "./namen.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
+import { kopieVorziehen, ZUSTAENDE } from "./serverstand.mjs";
 import { strengeVergleich, abschwaechungText } from "./strenge.mjs";
 import { tafelStand, kontextZeile } from "./tafel-bestaetigung.mjs";
 
@@ -37,6 +40,9 @@ export { TEXTE };
 
 /** Ein Text dieses Teils in der Projektsprache (Issue #1481, E13). */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
+
+/** Ist eine Umgebungsvariable gesetzt? Unbeaufsichtigt heisst: `KIT_AGENT_MODEL` ist es. */
+const gesetzt = (wert) => typeof wert === "string" && wert.trim() !== "";
 
 // ============================================================
 // Hook gegen Pipe und Umleitung hinter ausgenommenen Kommandos (Issue #995)
@@ -78,16 +84,17 @@ const BASH_ZUWEISUNG = /^[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+/;
  * an der Oberflaeche sichtbar ist.
  */
 class BashZerleger {
+  pos = 0;
+  teile = [];
+  aktuell = "";
+  quote = null;
+  umleitung = false;
+  // Das Wort hinter einer Umleitung ist ihr Ziel, kein Argument des Befehls:
+  // null (kein Ziel offen), "davor" (Leerraum vor dem Ziel), "drin" (im Ziel).
+  ziel = null;
+
   constructor(zeile) {
     this.zeile = zeile;
-    this.pos = 0;
-    this.teile = [];
-    this.aktuell = "";
-    this.quote = null;
-    this.umleitung = false;
-    // Das Wort hinter einer Umleitung ist ihr Ziel, kein Argument des Befehls:
-    // null (kein Ziel offen), "davor" (Leerraum vor dem Ziel), "drin" (im Ziel).
-    this.ziel = null;
   }
 
   zerlege() {
@@ -264,12 +271,23 @@ export function pruefeBashZeile(zeile, muster, wurzel) {
  * erlaubt, dort gibt es den Folge-Zug.
  */
 export function pruefeHintergrund(toolInput, env = process.env) {
-  const unbeaufsichtigt = typeof env.KIT_AGENT_MODEL === "string" && env.KIT_AGENT_MODEL.trim() !== "";
-  if (!unbeaufsichtigt || toolInput?.run_in_background !== true) return { abweisen: false, grund: null };
+  if (!gesetzt(env.KIT_AGENT_MODEL) || toolInput?.run_in_background !== true) return { abweisen: false, grund: null };
   return {
     abweisen: true,
     grund: t("hintergrundAbgewiesen"),
   };
+}
+
+/**
+ * Helfer-Agenten im Hintergrund ohne Aufsicht (Issue #3832), aus demselben Grund wie
+ * `pruefeHintergrund`: Am 2026-12-21 startete die Umsetzung von #3795 drei Forks und beendete
+ * ihren Zug, die CLI brach sie nach 10 Minuten ab. Ein Fork laeuft immer im Hintergrund, auch
+ * ohne `run_in_background`. Ein Helfer im Vordergrund liefert im selben Zug und bleibt erlaubt.
+ */
+export function pruefeHelfer(toolInput, env = process.env) {
+  const imHintergrund = toolInput?.run_in_background === true || toolInput?.subagent_type === "fork";
+  if (!gesetzt(env.KIT_AGENT_MODEL) || !imHintergrund) return { abweisen: false, grund: null };
+  return { abweisen: true, grund: t("helferAbgewiesen") };
 }
 
 /** Die Muster aus `sandbox.excludedCommands` und `sandbox.network.excludedCommands` einer Settings-Datei. */
@@ -314,6 +332,26 @@ export function hookBashPruefen({ eingabeLesen = () => readFileSync(0, "utf-8"),
   }
   const ergebnis = pruefeBashZeile(eingabe.tool_input.command, [...new Set(muster)], wurzel);
   return ergebnis.abweisen ? { exitCode: 2, stderr: ergebnis.grund + "\n" } : ohneBefund;
+}
+
+// Aeltere Fassungen von Claude Code nennen das Werkzeug `Task`.
+const HELFER_WERKZEUGE = new Set(["Agent", "Task"]);
+
+/**
+ * `hook agent-check` — PreToolUse-Hook fuer das Werkzeug der Helfer-Agenten (Issue #3832).
+ * Exit 2 mit Begruendung auf stderr weist den Aufruf ab; bei eigenem Fehler laesst er durch wie
+ * `hook bash-check`, mit genau einer Zeile auf stderr, auch wenn der Fehlertext Umbrueche traegt
+ * (Issue #3872).
+ */
+export function hookHelferPruefen({ eingabeLesen = () => readFileSync(0, "utf-8"), env = process.env } = {}) {
+  let eingabe;
+  try {
+    eingabe = JSON.parse(eingabeLesen());
+  } catch (e) {
+    return { exitCode: 0, stderr: `${t("helferDurchgelassen", { warum: t("eingabeUnlesbar", { grund: einzeilig(e.message) }) })}\n` };
+  }
+  const { abweisen, grund } = pruefeHelfer(HELFER_WERKZEUGE.has(eingabe?.tool_name) ? eingabe.tool_input : null, env);
+  return abweisen ? { exitCode: 2, stderr: `${grund}\n` } : { exitCode: 0, stderr: "" };
 }
 
 // ============================================================
@@ -421,8 +459,8 @@ function strengeAbgesenkt(eingabe, datei) {
 const SITZUNGSBEGINN_FRIST_MS = 15_000;
 // Die Zeile des Taktgebers liest nur eine Datei; beide Fristen zusammen bleiben unter den 20 s.
 const TAKTGEBER_FRIST_MS = 4_000;
-
-const gesetzt = (wert) => typeof wert === "string" && wert.trim() !== "";
+// Mit der Zeile des Servers (Issue #3810) teilen sich Vorziehen und Pruefstand dieselbe Zeit.
+const GESAMT_FRIST_MS = SITZUNGSBEGINN_FRIST_MS + TAKTGEBER_FRIST_MS;
 
 /**
  * Die Meldung zur Aufgabentafel zu Sitzungsbeginn (Issue #3450, Plan #3442 E12; Fachplan #2763,
@@ -445,6 +483,73 @@ function tafelZeilen(wurzel, env) {
   return { anzeige: stand.zeile, kontext: stand.zeile ? kontextZeile(stand) : "" };
 }
 
+const KARTENNUMMER = /^\d+$/;
+
+/** Fremder Text in einer Zeile: ohne Steuerzeichen und Umbrueche, begrenzt. */
+const einzeilig = (wert) => String(wert).replaceAll(/[\p{Cc}\s]+/gu, " ").trim().slice(0, 120);
+
+/** Zustand, Karte und Zeit aus dem Stand des Servers als ein Satzteil; `mitTitel` nur fuer den Menschen. */
+function standTeil(stand, mitTitel) {
+  if (!stand) return null;
+  const zustand = ZUSTAENDE.includes(stand.zustand) ? t(`server_${stand.zustand}`) : t("server_unbekannt");
+  const karte = stand.karteInArbeit;
+  const nummer = KARTENNUMMER.test(String(karte?.nummer ?? "")) ? `#${karte.nummer}` : null;
+  const titel = mitTitel && karte?.titel ? ` ${einzeilig(karte.titel)}` : "";
+  const arbeit = nummer ? t("serverAnKarte", { zustand, karte: `${nummer}${titel}` }) : zustand;
+  const zeit = Date.parse(stand.zeit);
+  return Number.isNaN(zeit) ? arbeit : t("serverGemeldet", { arbeit, zeit: `${new Date(zeit).toISOString().slice(0, 16).replace("T", " ")} UTC` });
+}
+
+/**
+ * Die Zeile `Server:` am eigenen Rechner (Issue #3810, Plan #3796 E17, E20), nachdem die Kopie auf den
+ * Stand des Servers vorgezogen wurde: `{ anzeige, kontext }`, `null` ohne Server als Rechner des Projekts
+ * und auf ihm selbst. Der Titel einer Karte ist fremder Text und steht nur in `anzeige` (Issue #3506).
+ */
+function serverZeilen(wurzel, vorziehen) {
+  let config;
+  try {
+    config = ladeConfigDatei(join(wurzel, CONFIG_PFAD));
+  } catch {
+    return null; // keine oder unlesbare Config: kein Server bekannt
+  }
+  if (fremderServer(config, wurzel) === null) return null;
+  const { vorgezogen, grund, stand } = vorziehen({ config, cwd: wurzel });
+  const zeile = (mitTitel) => t("serverZeile", {
+    teile: [standTeil(stand, mitTitel), vorgezogen ? t("serverVorgezogen") : grund].filter(Boolean).join("; "),
+  });
+  return { anzeige: zeile(true), kontext: zeile(false) };
+}
+
+/**
+ * Die Zeile des Servers und die Abrufe danach: `{ server, abrufe, stderr }`. Mit einem Server als Rechner
+ * des Projekts entfaellt der Abruf des Taktgebers, und der Pruefstand bekommt die Zeit, die das Vorziehen liess.
+ */
+function sitzungsAbrufe(wurzel, vorziehen) {
+  const beginn = Date.now();
+  let server = { anzeige: null, kontext: null };
+  let stderr = "";
+  try {
+    server = serverZeilen(wurzel, vorziehen);
+  } catch (e) {
+    stderr = `${t("serverFehler", { grund: e.message })}\n`;
+  }
+  const pruefstand = (frist) => [["card-check-state", "--fetch"], "sitzungsbeginnFehler", frist];
+  if (server === null) {
+    return { server, stderr, abrufe: [pruefstand(SITZUNGSBEGINN_FRIST_MS), [["pacer-state"], "taktgeberFehler", TAKTGEBER_FRIST_MS]] };
+  }
+  const rest = GESAMT_FRIST_MS - (Date.now() - beginn);
+  return { server, stderr, abrufe: [pruefstand(Math.max(1_000, Math.min(SITZUNGSBEGINN_FRIST_MS, rest)))] };
+}
+
+/** Die JSON-Antwort eines Abrufs aus seiner letzten Zeile, sonst `{ ok: false, fehler }`. */
+function abrufAntwort(res) {
+  try {
+    return JSON.parse(String(res.stdout ?? "").trim().split(/\r?\n/).at(-1));
+  } catch {
+    return { ok: false, fehler: res.error?.message || String(res.stderr ?? "").trim() || `Exit ${res.status}` };
+  }
+}
+
 /**
  * `hook session-start` — SessionStart-Hook von Claude Code: die Zeile aus
  * `worktree.mjs card-check-state --fetch` als `systemMessage` fuer den Menschen und als
@@ -453,31 +558,27 @@ function tafelZeilen(wurzel, env) {
  * „noch nicht voll geprüft“ mit den wartenden Karten ohne Fehler- oder Warnton und einen Konflikt der
  * Uebertragung mit beiden Karten wie einen Konflikt der Pruefung (Issue #3248, Plan #3219 E5, E6).
  * Die Meldung zur Aufgabentafel steht in `additionalContext` nur als feste Zeile ohne Adresse (Issue #3469).
+ * Am eigenen Rechner mit einem Server als Rechner des Projekts steht statt der Zeile des Taktgebers die
+ * Zeile `Server:`, und die Kopie wird vorher vorgezogen (`serverZeilen`, Issue #3810).
  * Der Runner (`KIT_AGENT_MODEL`) und die Desktop-App
  * (`KIT_APP_SESSION`, die App zeigt den Pruefstand selbst) bekommen nichts, auch keinen Abruf.
  * Exit immer 0: Ein Fehler hier darf keine Sitzung aufhalten, er steht nur auf stderr.
  */
-export function hookSitzungsbeginn({ spawn = spawnSync, env = process.env, cwd = process.cwd() } = {}) {
+export function hookSitzungsbeginn({ spawn = spawnSync, vorziehen = kopieVorziehen, env = process.env, cwd = process.cwd() } = {}) {
   const ohneAusgabe = { exitCode: 0, stdout: "", stderr: "" };
   if (gesetzt(env.KIT_AGENT_MODEL) || gesetzt(env.KIT_APP_SESSION)) return ohneAusgabe;
 
   const skript = fileURLToPath(new URL("../worktree.mjs", import.meta.url));
+  const wurzel = env.CLAUDE_PROJECT_DIR || cwd;
   const zeilen = [];
   const kontextZeilen = [];
-  let stderr = "";
+  // Zuerst vorziehen: Der Pruefstand danach gilt schon fuer den neuen Kopf.
+  const { server, abrufe, stderr: serverFehler } = sitzungsAbrufe(wurzel, vorziehen);
+  let stderr = serverFehler;
   // Der Pruefstand und die Zeile des Taktgebers (Issue #2444, Plan #2427, E9), je ein Abruf; ein
   // Fehler beim einen laesst den anderen stehen.
-  for (const [args, fehlerText, timeout] of [
-    [["card-check-state", "--fetch"], "sitzungsbeginnFehler", SITZUNGSBEGINN_FRIST_MS],
-    [["pacer-state"], "taktgeberFehler", TAKTGEBER_FRIST_MS],
-  ]) {
-    const res = spawn(process.execPath, [skript, ...args], { cwd: env.CLAUDE_PROJECT_DIR || cwd, encoding: "utf-8", env, timeout });
-    let antwort;
-    try {
-      antwort = JSON.parse(String(res.stdout ?? "").trim().split(/\r?\n/).at(-1));
-    } catch {
-      antwort = { ok: false, fehler: res.error?.message || String(res.stderr ?? "").trim() || `Exit ${res.status}` };
-    }
+  for (const [args, fehlerText, timeout] of abrufe) {
+    const antwort = abrufAntwort(spawn(process.execPath, [skript, ...args], { cwd: wurzel, encoding: "utf-8", env, timeout }));
     if (antwort?.ok === false) {
       stderr += `${t(fehlerText, { grund: antwort.fehler })}\n`;
       continue;
@@ -488,7 +589,11 @@ export function hookSitzungsbeginn({ spawn = spawnSync, env = process.env, cwd =
     const fuerModell = args[0] === "pacer-state" ? antwort?.kontext : antwort?.zeile;
     if (fuerModell) kontextZeilen.push(fuerModell);
   }
-  const tafel = tafelZeilen(env.CLAUDE_PROJECT_DIR || cwd, env);
+  if (server?.anzeige) {
+    zeilen.push(server.anzeige);
+    kontextZeilen.push(server.kontext);
+  }
+  const tafel = tafelZeilen(wurzel, env);
   const anzeige = tafel.anzeige ? [...zeilen, tafel.anzeige] : zeilen;
   const kontext = tafel.kontext ? [...kontextZeilen, tafel.kontext] : kontextZeilen;
   if (anzeige.length === 0) return { ...ohneAusgabe, stderr };
@@ -500,7 +605,9 @@ export function hookSitzungsbeginn({ spawn = spawnSync, env = process.env, cwd =
 }
 
 export async function dispatchHook(command, hilfe) {
-  const pruefung = { "bash-check": hookBashPruefen, "write-check": hookSchreibenPruefen, "session-start": hookSitzungsbeginn }[command];
+  const pruefung = {
+    "bash-check": hookBashPruefen, "agent-check": hookHelferPruefen, "write-check": hookSchreibenPruefen, "session-start": hookSitzungsbeginn,
+  }[command];
   if (pruefung) {
     const { exitCode, stdout, stderr } = pruefung();
     if (stdout) process.stdout.write(stdout);

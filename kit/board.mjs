@@ -24,7 +24,8 @@
  *   node board.mjs issue activity <id> | issue activity --ids <n,n,...>
  *   node board.mjs issue list [--status <status>]
  *   node board.mjs issue move <id> <status> [--if-content <abdruck>]
- *       '--if-content' zieht nur, solange Titel und Body den Abdruck aus 'app inbox' tragen (Issue #3675).
+ *       '--if-content' zieht nur, solange Titel und Body den Abdruck aus 'app inbox' tragen (Issue #3675);
+ *       nach ready haelt die Karte ihn fest, und keine Umsetzung beginnt eine andere Fassung (Issue #3715).
  *   node board.mjs issue update <id> --body "..." | --body-file <pfad> | --body -
  *   node board.mjs issue comment <id> --text "..." | --text-file <pfad> | --text -
  *       '-' liest von stdin, gut fuer kurze Texte. Fuer lange (Review-Befunde) ist
@@ -54,10 +55,17 @@
  *   node board.mjs issue run-state <id> --state running|aborted|waiting|done --text-file <pfad>
  *       Label und Kommentar '## Laufstand' einer Karte in einem Zug, wiederholbar
  *       (Issue #1083). Labelnamen aus night.stand.labels.
- *   node board.mjs issue brief <id> [--column ready|in_progress] [--json]
+ *   node board.mjs issue brief <id> [--column ready|in_progress] [--hotfix] [--json]
  *       Aufgabe, Voraussetzungen und das Urteil "darf beginnen" in einem Zug, rein
  *       lesend (Issue #1023). Ausgabe Markdown, mit --json als JSON. Ohne --column
- *       erwartet es mit KIT_FINDING_FIX=1 die Karte in In progress (Issue #3281).
+ *       erwartet es mit KIT_FINDING_FIX=1 die Karte in In progress (Issue #3281), ebenso mit
+ *       KIT_SESSION_RESUME=1 ausserhalb einer Paket-Arbeitskopie (Issue #3800); liegt sie dann
+ *       noch in Ready, darf sie von dort beginnen (Issue #3849). Am eigenen
+ *       Rechner nennt es mit pacer.projectMachine den Server (Folge aufDemServer, Issue #3804),
+ *       ausser mit --hotfix.
+ *   node board.mjs issue start-request <id> [--kind ready|list|chain|repair] [--if-content <abdruck>]
+ *       Schreibt den Kommentar '## Startauftrag' an eine Karte in Ready, damit die Umsetzung
+ *       auf dem Rechner des Projekts beginnt (Issue #3804, Plan #3796 E2, E6).
  *   node board.mjs issue pinned-coverage <plan> [--fix]
  *       Gleicht die Stellen unter '### Festgeschriebenes Verhalten' des Plans mit den Zeilen
  *       'Festgeschrieben:' seiner Pakete ab (Issue #2985, Plan #2669 A5, E3); --fix vergibt
@@ -91,6 +99,14 @@
  *       (Issue #2528, E19) prueft die Freigabe, die im Fernbetrieb push main und merge
  *       production ersetzt. Pro-Teil hosting, in Community die Pro-Meldung wie edition gate
  *       hosting und Exit 3.
+ *   node board.mjs issue relabel-findings
+ *       Ordnet den Bestand nach dem Update um (Issue #3786, Anforderung #3421 Kriterium 12):
+ *       offene Karten 'Auftragstreue: …' mit kit:review-finding bekommen kit:fidelity-finding
+ *       statt des alten Labels. Offene [Task]-Karten 'Sicherheit: …' ohne kit:security-finding
+ *       bleiben ohne es und stehen unter uebersprungen: Ein Titel belegt keine Herkunft (Issue #3816).
+ *       Done bleibt, wie es ist; ein zweiter Aufruf aendert nichts. JSON { umgeordnet,
+ *       uebersprungen, fehler }, Exit 1 bei einem Fehler. In Community wie Pro; der Installer
+ *       ruft es nach dem Update auf.
  *   node board.mjs issue repair --summary <datei> | --ci <sha> [--author-model <modell>]
  *       Reparaturkarten aus einem roten Prueflauf (Issue #2092, Plan #2087 A7, A8): je
  *       roter Pruefung und Plan eine [Task]-Karte im Backlog mit der Zeile
@@ -163,8 +179,12 @@
  *   node board.mjs context paths [--project <name>] [--date JJJJ-MM-TT]
   node board.mjs context last-log [--project <name>] [--before JJJJ-MM-TT]
   node board.mjs issue-review reviewers --author <modell>
-  node board.mjs issue-review check [--path-only]
+  node board.mjs issue-review check [--path-only] [--reviewer <name>]
+      Probelauf je Pruefer, gestartet wie von 'start'; bestanden bei Exit 0 und einer Zeile OK.
+      --reviewer: nur dieser Eintrag; ein unbekannter Name ist ein Aufruffehler (Issue #3689).
   node board.mjs issue-review matrix
+  node board.mjs issue-review kinds
+      Die Mangel-Arten der Funde mit je einem Satz als JSON, in Community und Pro (Issue #3913).
   node board.mjs issue-review resume <id>
       Ob die juengste Pruefrunde liegengeblieben ist (Issue #2666, Regel R-review-resume): JSON
       { zustand einarbeiten|nachschreiben|neu|null, runde, stufe, grund }.
@@ -194,11 +214,16 @@
       Kann das Kit Familie oder Lesegrenze nicht bestimmen, startet nichts: fehler keine-familie oder
       keine-lesegrenze mit dem fehlenden Feld in feld (Issue #2602); roles endet dann mit Exit 1.
       --timeout-min: beendet ihn nach n Minuten, Antwort fehler zeitgrenze ohne Ausgabedatei (Issue #1991).
-  node board.mjs issue-review security-result --file <antwort> --base <anker> [--commit <sha>] [--cards]
+  node board.mjs issue-review security-state
+      Haelt den Stand des Arbeitsverzeichnisses vor der Sicherheitspruefung als Commit fest, ohne HEAD, Index
+      oder Dateien zu aendern (Issue #3713): JSON { commit, baum }; ohne offene Aenderung ist es HEAD.
+  node board.mjs issue-review security-result --file <antwort> --base <anker> [--commit <sha>] [--cards] [--without-proof]
       Wertet die Antwort der Sicherheitspruefung aus (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG ohne Angreifer, Grenze oder Folge wird HINWEIS. --cards legt je Befund
       KRITISCH/WICHTIG eine [Task]-Karte mit kit:security-finding im Backlog an oder kommentiert die
-      offene mit demselben Titel (Issue #3616). --commit nennt den geprueften Stand, ohne die Option HEAD:
+      offene mit demselben Titel (Issue #3616). --commit nennt den geprueften Stand, ohne die Option HEAD;
+      nur dessen Baum bescheinigt der Nachweis, nie das Arbeitsverzeichnis (Issue #3713). --without-proof
+      schreibt keinen Nachweis, fuer die Antwort zu einem Teil des Materials (Issue #3714):
       Befunde an unveraenderten Teilen des Kits stehen in kitBefunde, halten nicht an und bekommen mit
       --cards einmal eine [Human]-Karte mit einem Text an den Anbieter; kitZeilen nennt je schon
       gemeldetem Befund die fruehere Karte (Issue #3659); ohne feststellbaren Lieferstand nennt lieferstandGrund den Weg (Issue #3658).
@@ -209,8 +234,8 @@
       Fund KRITISCH oder WICHTIG eine [Task]-Karte 'Code-Review: <kennung>' mit kit:review-finding an,
       auch fuer einen Folgefund (Issue #2841), bei gleichem Titel mit der Fundstelle als Zusatz.
       Die Zeile 'Bekannt: #N' gilt nur, wenn der Auftrag --brief #N als Fundkarte nennt: Dann bekommt
-      #N einen Kommentar, oder der Fund ist abgewiesen, wenn #N in Done einen Kommentar 'Abgewiesen:'
-      traegt; je Befund stehen bekannt und abgewiesen (Issue #2842). --reviewer nennt das Autor-Modell der Karten.
+      #N einen Kommentar, oder der Fund ist abgewiesen, wenn #N in Done mit der Zeile 'Abgewiesen:'
+      im Text beginnt oder das Kit sie dort kommentiert hat (Issue #3943); je Befund stehen bekannt und abgewiesen (Issue #2842). --reviewer nennt das Autor-Modell der Karten.
       'Baut: #N' gilt nur mit --open-cards, den Plaenen getrennt vom Auftrag, wenn --brief #N unter OFFENE KARTEN
       nennt und #N am Board in Backlog, Ready oder In progress mit 'Plan: Issue #M' eines dieser Plaene steht (Issue #3013).
   node board.mjs issue-review fidelity-result --file <antwort> [--expect-cards <N,M>] [--cards --base <anker>] [--reviewer <modell>] [--brief <auftrag>] [--open-cards <plan>[,<plan>…]]
@@ -253,11 +278,10 @@
       verified: Hotfix nachgeprueft; attach-card: Karte eines Hotfix ohne Board (E10), --reason dessen Fehler in einem
       Satz. Pro-Teil: in Community die
       Pro-Meldung wie edition gate hotfix bzw. rollback und Exit 3.
-  node board.mjs pro run <effort|effectiveness|findings> -- <argumente>   startet die Auswertung (Community,
-      Issue #2012), stdout, stderr und Exit-Code unveraendert; fehlt ihre Datei, eine Zeile "<Auswertung>: nicht
-      installiert" und Exit 0 (Issue #1855, Plan #1853 E2).
+  node board.mjs pro run <effort|effectiveness|findings> -- <argumente>   startet die Auswertung (Pro-Teil,
+      Issue #3913), stdout, stderr und Exit-Code unveraendert; in Community genau eine Zeile zu Pro und Exit 0, auch
+      wenn die Datei liegt. Fehlt sie in Pro, eine Zeile "<Auswertung>: nicht installiert" und Exit 0.
   node board.mjs pro list   JSON: welche Pro-Teile neben board.mjs liegen; settings und deployment gesondert.
-      Die Auswertungen sind keine Pro-Teile und stehen nicht darin.
   node board.mjs config strictness   JSON { strenge, vorgaben, abweichungen, zeile }: die Strenge des Projekts (leicht |
       normal | streng), die wirksamen Schalter aus strengeVorgaben, wo das Projekt abweicht, und die Anzeigezeile
       in der Projektsprache (Issue #2110, Plan #2102 A12, A16). Nur lesend.
@@ -266,17 +290,29 @@
   node board.mjs tracker confirm   fragt den Menschen am Terminal nach der Adresse aus toolbox.host und haelt sie
       bei Ja fest; nur in unbestaetigt und abweichend, ohne Option und ohne Weg ueber die Umgebung (E3 bis E5).
       Exit 0, wenn die Tafel danach bestaetigt ist oder nichts zu bestaetigen war, sonst Exit 1, nichts geschrieben.
+  node board.mjs reviewer status   JSON { ablage, gekuerzt, pruefprogramme, erlaubt }: die Pruefprogramme des Projekts
+      mit Stand und die auf diesem Rechner erlaubten Aufrufe, nur lesend und ohne Netz (Issue #3693, Plan #3687 E8).
+  node board.mjs reviewer confirm [--program <absoluter Pfad>]   fragt den Menschen am Terminal nach jedem noch nicht
+      erlaubten Pruefprogramm und bietet am Ende das Zuruecknehmen an; nie in einer Sitzung der KI (E9).
+  node board.mjs reviewer revoke   nimmt am Terminal des Menschen eine Erlaubnis zurueck.
   node board.mjs edition show   JSON { ausgabe, version, uebergangen, zeile }: die Ausgabe der Installation (community | pro),
       die Version des Kits (Issue #2014) und in Community die uebergangenen Pro-Einstellungen mit englischem Namen
       (Issue #1867, Plan #1866 E4).
-  node board.mjs edition gate <app|doctor|update|hotfix|rollback>   in Community die Pro-Meldung auf stdout und Exit 3, in Pro still mit
-      Exit 0. Runner, Kette, Prueflauf und die Vorbereitung von push main haben kein Tor (Issue #2012).
+  node board.mjs edition gate <funktion>   in Community die Pro-Meldung auf stdout und Exit 3, in Pro still mit Exit 0. Funktionen:
+      app, doctor, update, parallel, check-slots, build-verdict, hotfix, rollback, pacer, code-review-auto, hosting, audit, intake,
+      runner (Laeufe ohne Aufsicht, auch vor issue start-request und issue run-state), effort, effectiveness, findings, grill und
+      architecture (Issue #3910).
   node board.mjs pacer install|uninstall|status   der Taktgeber im festen Abstand (Issue #2443, Plan #2427 A8, A9):
       install traegt ihn in den Zeitplan des Betriebssystems ein (macOS LaunchAgent, Linux und WSL2 crontab-Zeile mit
       Marker), mit absolutem node und Projektordner im Abstand pacer.intervalMinutes; uninstall entfernt ihn; status
       nennt die Pfade, meldet einen fehlenden und zeigt den letzten Durchgang aus .claude/taktgeber.log. JSON. Pro-Teil
       pacer: in Community die Pro-Meldung wie edition gate pacer und Exit 3. Auf dem Rechner aus pacer.machine traegt
-      install dazu den Eintrag des Veroeffentlichungslaufs ein, uninstall entfernt ihn mit (Issue #2711).
+      install dazu den Eintrag des Veroeffentlichungslaufs ein, uninstall entfernt ihn mit (Issue #2711). install
+      probiert einmal, den Stand des Servers auf refs/kit/server/<rechner>/status zu schreiben, und meldet Erfolg oder
+      Grund (serverstand); status zeigt den zuletzt geschriebenen Stand (Issue #3802).
+  node board.mjs pacer server   holt am eigenen Rechner den Stand des Servers aus pacer.machine von origin und zeigt
+      ihn (Issue #3802, Plan #3796 E13): JSON { ok, rechner, stand, stumm, zeilen }; ohne Stand die Zeile „Der Server
+      meldet keinen Stand.“, ohne pacer.machine Exit 1. Tor wie pacer.
   node board.mjs pacer access   fehlt dem Taktgeber ein eigener Zugang zur Aufgabentafel (Issue #3598, Plan #3581 E15)?
       JSON { fehlt, grund, karte } aus dem offenen Eintrag der Sammelmeldung, auf jedem Rechner gleich; grund ist der
       Satz fuer den Menschen. Nur lesend; mit einer anderen Tafel als der des Kits fehlt nie einer. Tor wie pacer.
@@ -298,6 +334,62 @@
       die Abschlussmeldung als Text. Bleibt ein Teil aus, Exit 1 mit angelegt und fehlend; derselbe Weg ab prepare
       legt den Rest an. prepare schreibt dabei nur den Stand an eine vorhandene Karte des Stapels.
       Alle drei nur mit einem Menschen: Bei gesetztem KIT_AGENT_MODEL Exit 1. Pro-Teil intake: in Community die Pro-Meldung wie edition gate intake, Exit 3.
+  node board.mjs consolidate prepare --output <datei>   bereitet das Aufraeumen des Backlogs vor (Issue #3741, Plan
+      #3737 E1, E5, E6, E8, E9, E13, E20): liest die Aufgaben [Task] im Backlog, misst am frisch geholten
+      origin/<mainBranch> und schreibt in die Datei { stand, aufgaben, abdeckung, gruppen, zusammengefuehrt },
+      je Aufgabe Schutz mit Grund, erlaubte Wege und Messungen; auf stdout nur Zahlen. Bewegt nichts, ausser ein
+      Aufraeumen brach vorher ab: Das fuehrt es zuerst zu Ende (Issue #3744), die Zahl steht in nachgeholt, der
+      Bericht von apply nennt es getrennt. Laesst sich Stand oder Tafel nicht lesen oder laeuft schon ein Aufraeumen,
+      Exit 1 ohne Datei. Auch in Community und ohne Aufsicht.
+  node board.mjs consolidate prepare --human --output <datei>   dasselbe fuer die Karten fuer einen Menschen (Issue #3887,
+      Plan #3884 A2, A3, A5, A9, A11): liest die offenen [Human]-Karten in Backlog, Ready und In progress und schreibt in
+      die Datei { karten, ausgelassen, unlesbar }, je offenem Eintrag Schluessel, Klasse, Fassung, Kommentare, Stand,
+      Sperren mit Grund und die erlaubten Wege entschieden | aufgabe | frage | handgriff; auf stdout nur Zahlen.
+      Ein Eintrag, aus dem schon eine Aufgabe entstand, nennt sie in aufgabe und aufgabeStand. An die Tafel schreibt es nur
+      zweierlei (Issue #3890, A7 bis A9): Es fuehrt ein abgebrochenes Aufraeumen zu Ende, der Bericht von apply nennt das
+      getrennt, und es leert an einer zurueckgeholten Karte einmal die Kaestchen, die die KI abgehakt hatte, und vermerkt an
+      der entstandenen Aufgabe „Entscheidung wieder offen“. Laesst sich die Tafel nicht lesen oder laeuft schon ein
+      Aufraeumen, Exit 1 ohne Datei. read kennt --human nicht: Exit 1.
+  node board.mjs consolidate read --plan <json> --task <nummer>   liest fuer das Urteil die Dateien einer Karte am Stand des
+      Plans (Issue #3762): JSON { stand, nummer, dateien: [{ datei, inhalt, verlauf: [{ commit, datum, betreff }] } |
+      { datei, grund }] }. Die Karte ist eine Aufgabe des Plans oder eine abdeckende Karte aus abdeckung; Commit und
+      Pfade kommen aus Plan und Karte, nie aus der Befehlszeile, und git laeuft ohne Shell. Andere Nummer: Exit 1.
+  node board.mjs consolidate apply --plan <json> --verdicts <json>   raeumt auf (Issue #3742, #3743, Plan #3737 E2 bis E13,
+      E16, E19, E20): --plan ist die Ausgabe von prepare, --verdicts { aufgaben: [{ nummer, grund, heutige:
+      [{ datei, passage }], durch, sicherheitsfolge }], gruppen }, grund einer von schon behoben | Gegenstand entfallen |
+      anderswo abgedeckt | unter der Schwelle | bleibt, sicherheitsfolge nein | ja | unsicher. Prueft jedes Urteil
+      selbst nach, kommentiert und zieht nur Belegtes nach Done; Antwort ist der Bericht als Text. Stand, Schritte und
+      Bericht stehen in .claude/konsolidierung.json. Laeuft schon eines oder bricht es ab, Exit 1.
+      gruppen: [{ ursache, behebung, aufgaben: [{ nummer, sicherheitsfolge, stellen: [{ datei, passage }] }] }] fuehrt
+      gleichartige Aufgaben zu einer neuen im Backlog zusammen oder ergaenzt die liegende derselben Ursache.
+  node board.mjs consolidate apply --human --plan <json> --verdicts <json>   dasselbe fuer die Karten fuer einen Menschen
+      (Issue #3888, #3889, Plan #3884 A2, A4 bis A8): --plan ist die Ausgabe von prepare --human, --verdicts { urteile: [{ karte,
+      eintrag, weg, satz, grund, rueckweg, beruehrt, durch, entwurf, vorlage, ausserhalb }] }, eintrag der Schluessel oder null an einer
+      einzelnen Karte, weg entschieden | aufgabe | frage | handgriff, beruehrt mit sicherheit, datenverlust, geld,
+      vertraege, bestelltes und erleben, je nein | ja | unsicher, durch die Aufgabe hinter einem Befund, ausserhalb nein |
+      ja | unsicher nur an einer einzelnen Karte, entwurf { titel, aufgabe, akzeptanzkriterium, umfang, stufe } nur beim
+      Weg aufgabe: Daraus entsteht je Eintrag genau eine nicht freigegebene Aufgabe im Backlog; der Eintrag wird mit
+      Verweis auf sie abgehakt, an einer ueberschrittenen Grenze bleibt er offen beim Menschen.
+      vorlage (Issue #3892, A10, A11, E9) ist Pflicht zu frage, handgriff und zur aufgabe an einer Grenze, sonst die Frage fuer
+      den Fall, dass die Entscheidung nicht traegt: { frage, moeglichkeiten: [{ name, folge, wirkung schliessen | aufgabe,
+      entwurf }], empfehlung { nummer, grund } oder keineEmpfehlung, einzelheiten } oder { anlass, schritte, eingabe,
+      einzelheiten }. Daraus entsteht je Eintrag ein Kommentar ## Rueckfrage an der Karte; ohne den Pro-Teil hosting
+      steht die Frage nur im Bericht. Eine Vorlage mit Entwicklerbegriff oder ohne Folge weist es ab. Prueft gegen die Sperren von jetzt, schreibt je Entscheidung Kommentar
+      und Haken und zieht eine Karte ohne offenen Eintrag nach Done; alles andere bleibt offen beim Menschen. Antwort ist
+      der Bericht als Text, Schritte und Bericht stehen in .claude/konsolidierung-mensch.json. Bricht es ab, Exit 1.
+      Nennt der Plan zu einem Eintrag antwort { kennungen, text }, hat der Mensch in eigenen Worten geantwortet (Issue
+      #3893): entschieden und aufgabe sind dann ueberall erlaubt, brauchen nur satz (aufgabe dazu entwurf) und
+      schliessen den Eintrag als Antwort des Menschen.
+  node board.mjs consolidate answers   arbeitet die Antworten auf die Fragen an den Karten fuer einen Menschen ohne KI ein
+      (Issue #3893, Plan #3884 A12, A13, E2, E5); prepare --human tut es zu Beginn auch. Je gewaehlter Moeglichkeit:
+      Aufgabe anlegen, falls die Frage eine vorsieht (nicht freigegeben, nie eine zweite), Kommentar ## Einarbeitung der
+      Antwort, Haken, und ohne offenen Eintrag geht die Karte nach Done. Scheitert ein Schritt, bleibt der Eintrag offen,
+      der Kommentar nennt den Grund, und der naechste Aufruf holt nach. Hat der Mensch die Sache an der Tafel selbst
+      erledigt, wird die offene Rueckfrage zu ## Erledigte Frage. Eigene Worte warten auf das naechste Aufraeumen.
+      Belegt die Tafel die Berechtigung zu einer Antwort nicht, zaehlt sie nicht; ## Hinweis zur Antwort sagt das je Rueckfrage einmal (Issue #4032).
+      JSON { eingearbeitet, aufgaben, gescheitert, eigeneWorte, erledigteFragen, ohneNachweis }; ohne den Pro-Teil hosting und auf
+      Tafeln ohne Herkunft (GitHub, GitLab, lokal) geschieht nichts, hinweis sagt es. Laesst sich die Tafel nicht
+      lesen oder laeuft schon ein Aufraeumen, Exit 1.
   node board.mjs app projects [--root <pfad>] [--settings <pfad>]   JSON: die Projekte fuer die Projektauswahl der
       Desktop-App, mit --root die Suche der Einstellungs-Oberflaeche, sonst die Projektliste des Rechners (Issue #1898,
       Plan #1895 E3). --settings nennt die settings.mjs fuer die Suche, wenn neben dem Kit keine liegt (Issue #1994).
@@ -313,12 +405,25 @@
       zugang, solange dem Taktgeber ein eigener Zugang fehlt (Issue #3606); gilt er, traegt jede Idee, Anforderung
       und jeder Plan dialog (die Lage des Dialogs), mit geladenem Teil dazu warten { grund, weiter } mit grund
       abgeschaltet|zustimmung|tagesgrenze|nicht-erreichbar|fehlgeschlagen|umsetzung-laeuft|offene-dateien|
-      pruefung-rot|zustimmung-zurueck|zugang|unbekannt, im Fernbetrieb beim-anbieter mit seit (Issue #3515, #3592).
+      pruefung-rot|zustimmung-zurueck|zugang|unbekannt, im Fernbetrieb beim-anbieter mit seit (Issue #3515, #3592);
+      beimAnbieter sagt, ob das Vorhaben beim Anbieter laeuft (hosting.mode provider, Issue #4084).
+  node board.mjs app cards   JSON: alle nicht archivierten Karten des Projekts fuer die Suche der App, { karten: [{ id,
+      titel, art, stand }] } nach Nummer — titel wie an der Tafel, art idee|anforderung|plan|stapel|mensch|aufgabe|
+      vorhaben, stand die Spalte, bei einem Vorhaben und ohne Spalte null. Liest nur; laesst sich etwas nicht lesen
+      und mit hosting.mode provider Exit 1 ohne Liste (Issue #4084, Plan #4082 E1, E6).
+  node board.mjs app card <id>   JSON: eine Karte fuer die Kartenseite der App, { id, titel, art, stand, text,
+      kommentierbar, kommentare: [{ kennung, verfasser, zeit, vomKit, zaehlt, offen, technik }], herkunftBekannt };
+      offen ist der Teil in Alltagssprache, technik der Rest, je null ohne Inhalt; geteilt wird nur ein Kommentar des
+      Kits. Archiviert oder unbekannt { ok: false, grund: "nicht-gefunden", id, meldung }; ein Lesefehler und
+      hosting.mode provider Exit 1 ohne Ausgabe. Liest nur (Issue #4086, Plan #4082 E6, E8, E9).
   node board.mjs app run-status   JSON: der Laufstand der App — laeuft (ein Runner lebt), laeufe (die letzten fuenf
       Laeufe aus Journal und Puls je { lauf, art, lebt, karten: [{ id, titel, stufe, ausgang }], beginn, ende,
       protokoll, kostenUsd, angehalten }, der juengste zuerst; kostenUsd aus dem Ergebnisstand, angehalten am
       Kostenbudget oder mit abgebrochener Karte, Issue #1957) und board (Karten mit Label run:*) (Issue #1900,
-      Plan #1895 E11).
+      Plan #1895 E11); pruefprogramme nennt die auf diesem Rechner nicht erlaubten Pruefprogramme je { pruefer,
+      stand, aufruf, bisher, grund, meldung }, ohne Schluessel, bisher nur bei abweichend, grund und meldung nur bei
+      im-projekt (Issue #3733); das Feld fehlt, wenn nichts offen ist,
+      und mit hosting.mode provider (Issue #3694).
   node board.mjs app outgoing --to <main|production>   JSON: was mit push main (origin/<main>..<main>) oder merge
       production (<production>..<main>) hinausgeht — commits je { sha, titel, pakete }, pakete aus den Zeilen
       Issue #N und ci, der Pruefstand aus code ci-status (Issue #1902, Plan #1895 A8); jeder rote Schritt
@@ -328,7 +433,7 @@
   node board.mjs app version   JSON: die veroeffentlichte App-Fassung aus dem Asset app.json des juengsten
       Releases von PRO_REPO, { ok: true, version, url } mit dem Paket der laufenden Plattform oder
       { ok: false, grund }; ohne Zugang oder ohne Asset app.json grund "nicht-pruefbar" mit meldung
-      (Issue #1903, #1928, Plan #1918 E16).
+      (Issue #1903, #1928, Plan #1918 E16); karten: 1 sagt der App, dass das Kit app cards und app card kennt (Issue #4086).
   node board.mjs app brand   JSON: die Marke der App aus app.brand — name, logo (data-URL, hoechstens 512 KB, sonst
       null mit Hinweis), akzent, akzentDunkel —, veroeffentlichen { team, betrieb } aus app.publish, leitstand aus
       app.controlCenterUrl und hinweise (Issue #1941, Plan #1939 E3).
@@ -339,7 +444,17 @@
       und setzt kit:night, je nach Option; ohne Aufsicht gesperrt (Issue #2345).
   node board.mjs app answer <id> --file <json>   JSON: rechnet die Antwort des Menschen als Kommentar ## Antwort mit Block
       kit-antwort aus und gibt ihn unter schreiben zurueck, ohne zu schreiben; an einer Idee nie ja: true, den Weg nur als
-      eigene Antwort nach dem Einarbeiten; ueberholte Rueckfrage: ok: false, grund ueberholt; ohne Aufsicht gesperrt (Issue #3516).
+      eigene Antwort nach dem Einarbeiten; ueberholte Rueckfrage: ok: false, grund ueberholt; ohne Aufsicht gesperrt (Issue #3516). An einer Karte fuer einen
+      Menschen gilt die Rueckfrage des Eintrags, zu der vorlage gehoert, oder die des Felds eintrag (Issue #3899).
+  node board.mjs app done <id> [--entry <schluessel>]   JSON: meldet einen Handgriff einer Karte fuer einen Menschen als
+      erledigt; an einer Sammelmeldung mit --entry ein Haken und nach dem letzten offenen Eintrag der Zug nach Done, an
+      einer Einzelkarte nur der Zug. Gibt die Schritte unter schreiben zurueck, ohne zu schreiben; geht es nicht, ok:
+      false mit grund und meldung und eine leere Liste. Ohne Aufsicht gesperrt, wie support und reopen (Issue #3899).
+  node board.mjs app support <id> [--entry <schluessel>]   JSON: der Kommentar ## An den Support weitergegeben unter
+      schreiben und unter text der fertige, geschwaerzte Text zum Kopieren; die Sache bleibt offen (Issue #3899).
+  node board.mjs app reopen <id> [--entry <schluessel>]   JSON: holt eine Entscheidung der KI zurueck: aus Done der Zug ins
+      Backlog, an einer Sammelmeldung das leere Kaestchen, an der entstandenen aufgabe einmal der Kommentar
+      „Entscheidung wieder offen“ (Issue #3899).
   node board.mjs app talk <id> --text-file <pfad>   JSON: rechnet den Beitrag des Menschen als Kommentar ## Gespräch aus,
       ohne Zeile Von: KI, und gibt ihn unter schreiben zurueck, ohne zu schreiben (Issue #3516).
   node board.mjs app mark <id> --goal plan|implementation   JSON: merkt eine Sache aus der App vor, nimmt das andere
@@ -347,6 +462,13 @@
       reichendes Ziel ab und legt kein fehlendes Label an (ok: false mit grund); ohne Aufsicht gesperrt (Issue #2452).
   node board.mjs app unmark <id>   JSON: nimmt Kettenlabel und Ziel ab, solange die Karte vorgemerkt ist, kein
       Laufstand-Label traegt und keine Aufgabe entstanden ist, sonst ok: false mit grund; ohne Aufsicht gesperrt.
+  node board.mjs app start-target --kind ready|list|chain   JSON: server (Rechner des Projekts, null, wenn der Start hier
+      beginnt), karten je mit einem Startauftrag an ihn und hier, die Durchlaeufe, die vor der Umsetzung enden (Issue #3807).
+  node board.mjs app local-copy   JSON: zieht die Hauptkopie am eigenen Rechner auf den Stand des Servers vor, nur als
+      Fast-Forward; server (null, wenn keiner der Rechner des Projekts ist), vorgezogen, art des Hindernisses,
+      eigeneCommits und technik; ohne Aufsicht geschieht nichts (Issue #3810).
+  node board.mjs app server-status   JSON: holt den Stand des Servers; server (null, wenn keiner der Rechner des
+      Projekts ist), erreicht, stand und stumm, ob er laenger schweigt, als der Takt erwarten laesst (Issue #3811).
   node board.mjs app team   JSON: rahmen je Start (durchlauf, umsetzung, gleichErledigen) mit zeitMin und kostenUsd,
       pruefer aus issueReview.reviewers und pruefungen aus buildChecks (Issue #1941); prioritaeten ist die wirksame
       Liste aus app.priorities, sonst die Vorgabe (Issue #2073).
@@ -361,7 +483,7 @@ import { spawnSync } from "node:child_process";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.6.0";
+const KIT_VERSION = "6.7.0";
 
 // Die Hilfe gibt es je Kommando genau einmal, englisch, in jedem Projekt (Issue #1557, Plan
 // #1548 E7). Sie antwortet, bevor ein Teil geladen ist (Plan #1199, E2).
@@ -395,6 +517,7 @@ Usage:
   node board.mjs issue move <id> <status> [--if-content <digest>]
       --if-content moves the card only while its title and body still carry the digest
       from 'app inbox' (sammelfreigaben[].frei[].abdruck), otherwise exit 1 (Issue #3675).
+      With ready the card keeps the digest: no implementation starts another version (Issue #3715).
   node board.mjs issue update <id> --body "..." | --body-file <path> | --body -
       Output { ok, id }, plus 'hinweise' on the section '## Dependencies' as with
       'issue create' (Issue #1060).
@@ -436,7 +559,7 @@ Usage:
       comment, replaced on every call. The label names come from
       night.stand.labels in the config. Comments are read strictly; unreadable ->
       exit 1, nothing written. Output: { ok, id, zustand, kommentar: angelegt|ersetzt|unveraendert }.
-  node board.mjs issue brief <id> [--column ready|in_progress] [--json]
+  node board.mjs issue brief <id> [--column ready|in_progress] [--hotfix] [--json]
       Everything an implementation needs before it starts, in one call (Issue #1023):
       verdict (may start | may not start) with consequence (beginnen | bleibt |
       backlog with the literal comment text | geschuetzt: the package names a
@@ -449,10 +572,28 @@ Usage:
       (Issue #1024) and prerequisites from '## Dependencies' (met from In review on).
       What cannot be determined is listed under gaps. Read-only. --column in_progress
       expects the card in In progress instead of Ready; without --column so does
-      KIT_FINDING_FIX=1, set by the runner for a review finding card (Issue #3281).
+      KIT_FINDING_FIX=1, set by the runner for a review finding card (Issue #3281),
+      and KIT_SESSION_RESUME=1 outside a package working copy, set by the runner
+      when it continues a task after the exhausted quota (Issue #3800); a card still in
+      Ready, because the previous session ended before the move, may start from there (Issue #3849).
+      With pacer.projectMachine (Pro) on any machine but the server the consequence is
+      aufDemServer, the field server names the server (Issue #3804): from Ready call
+      issue start-request, from In progress put the card back to Ready. --hotfix skips
+      this verdict, a hotfix stays on the own machine.
       Output: Markdown with seven '##' parts -- the only exception to JSON on stdout;
       --json returns the same parts as fields. Exit 0 also on 'may not start', exit 1
       only if the package is not readable.
+  node board.mjs issue start-request <id> [--kind ready|list|chain|repair] [--if-content <digest>]
+      Writes the comment '## Startauftrag' ('## Start request') to a card in Ready, so that
+      the implementation begins on the server that is the machine of the project (Issue
+      #3804, Plan #3796 E2, E6). Below the details line four fixed lines, the same in every
+      language: 'Abdruck:' digest of the approved version, 'Art:' ready | liste | kette |
+      reparatur (from --kind, default ready), 'Von:' machine, 'Zeit:' ISO time. --kind chain
+      goes to the marked card of a chain and expects it in Backlog. An open request with the
+      same digest is not written twice: vorhanden true. --if-content hands over only the
+      version with this digest, the one confirmed at the start (Issue #3807). Output { ok, vorhanden, id, server,
+      art, abdruck }; exit 1 with the reason if the card is in another column, is a document,
+      waits for a human, was changed since its approval, or the project has no such server.
   node board.mjs issue origin <plan>
       State of the origin documents of a plan (Issue #1285, Plan #1283): done means at
       least one package ('Plan: Issue #M') is in In review or Done and none in Backlog,
@@ -505,6 +646,13 @@ Usage:
   node board.mjs issue label add <id> <name>
   node board.mjs issue label remove <id> <name>
       Marks an issue (e.g. kit:clarify). Status labels are changed by \`issue move\`.
+  node board.mjs issue relabel-findings
+      Relabels the existing cards after the update (Issue #3786, requirement #3421 criterion 12):
+      open cards 'Auftragstreue: …' with kit:review-finding get kit:fidelity-finding instead of
+      the old label. Open [Task] cards 'Sicherheit: …' without kit:security-finding stay without
+      it and are listed under uebersprungen: a title proves no origin (Issue #3816). Done stays as it
+      is; a second call changes nothing. JSON { umgeordnet, uebersprungen, fehler }, exit 1 on an
+      error. In Community and Pro; the installer calls it after the update.
   node board.mjs issue repair --summary <file> | --ci <sha> [--author-model <model>]
       Repair cards from a red check run (Issue #2092, Plan #2087 A7, A8): per red check
       and plan one [Task] card in Backlog with the line 'Repair: <cmd>' and every finding
@@ -728,10 +876,16 @@ Usage:
   node board.mjs context paths [--project <name>] [--date YYYY-MM-DD]
   node board.mjs context last-log [--project <name>] [--before YYYY-MM-DD]
   node board.mjs issue-review reviewers --author <model>
-  node board.mjs issue-review check [--path-only]
+  node board.mjs issue-review check [--path-only] [--reviewer <name>]
+      Probe run per reviewer, started the way 'start' does; passed with exit 0 and a line OK.
+      'erlaubnis' names per foreign reviewer whether you allowed exactly this call on this
+      computer (reviewer confirm); without it no probe runs, with --path-only too (Issue #3695).
+      --reviewer: only this entry; an unknown name is a usage error (Issue #3689).
       The read boundary per reviewer; kind command without it is not available
       ('keine Lesegrenze'). 'rollen' names the missing role files of all stages.
   node board.mjs issue-review matrix
+  node board.mjs issue-review kinds
+      The defect kinds of findings with one sentence each as JSON, in Community and Pro (Issue #3913).
   node board.mjs issue-review resume <id>
       Whether the latest review round was left lying (Issue #2666, rule R-review-resume): JSON
       { zustand einarbeiten|nachschreiben|neu|null, runde, stufe, grund }.
@@ -766,11 +920,16 @@ Usage:
       above it ursache zuVielMaterial with grund, zeichen, grenze, exit 1, no file (Issue #3656).
   node board.mjs issue-review start --reviewer <name> | --code-review --brief <file> --output <file> [--timeout-min <n>]
       --timeout-min: stops it after n minutes, answer fehler zeitgrenze without output file (Issue #1991).
-  node board.mjs issue-review security-result --file <answer> --base <anchor> [--commit <sha>] [--cards]
+  node board.mjs issue-review security-state
+      Records the state of the working directory as a commit before the security check, without changing
+      HEAD, index or files (Issue #3713): JSON { commit, baum }; without an open change it is HEAD.
+  node board.mjs issue-review security-result --file <answer> --base <anchor> [--commit <sha>] [--cards] [--without-proof]
       Evaluates the answer of the security check (Issue #1992): JSON { ergebnis gruen|kritisch|ausfall,
       befunde }; KRITISCH/WICHTIG without attacker, boundary or consequence becomes HINWEIS. --cards creates
       one [Task] card with kit:security-finding in the backlog per KRITISCH/WICHTIG finding or comments
-      on the open one with that title (Issue #3616). --commit names the checked state, HEAD without it:
+      on the open one with that title (Issue #3616). --commit names the checked state, HEAD without it;
+      the proof covers only its tree, never the working directory (Issue #3713). --without-proof
+      writes no proof, for the answer on a part of the material (Issue #3714):
       findings at unchanged parts of the kit are listed in kitBefunde, do not stop and with --cards get one
       [Human] card with a text for the vendor; kitZeilen names the earlier card per finding already
       reported (Issue #3659);
@@ -782,7 +941,8 @@ Usage:
       one [Task] card 'Code-Review: <kennung>' with kit:review-finding per KRITISCH or WICHTIG finding,
       also for a follow-up finding (Issue #2841), with the location added when the title is taken.
       The line 'Bekannt: #N' only counts when the brief --brief names #N as a finding card: then #N
-      gets a comment, or the finding is abgewiesen when #N in Done carries a comment 'Rejected:';
+      gets a comment, or the finding is abgewiesen when the text of #N in Done begins with the line 'Rejected:'
+      or the kit has commented it there (Issue #3943);
       each finding carries bekannt and abgewiesen (Issue #2842). --reviewer names the author model of the cards.
       'Baut: #N' only counts with --open-cards, the plans apart from the brief, when --brief names #N under OFFENE KARTEN
       and #N stands on the board in Backlog, Ready or In progress with 'Plan: Issue #M' of one of these plans (Issue #3013).
@@ -807,8 +967,9 @@ Usage:
       errors (exit 1) keine-familie and keine-lesegrenze with the missing field in feld (Issue #2602;
       roles then ends with exit 1), lesegrenze-aufgehoben with schalter
       (--full-auto, --dangerously-bypass-approvals-and-sandbox, --sandbox/-s except
-      read-only, -c sandbox_mode, --profile/-p), auftrag-fehlt, nicht-im-path, ausfall
-      with exit and an excerpt of stderr.
+      read-only, -c sandbox_mode, --profile/-p), auftrag-fehlt, nicht-im-path, nicht-erlaubt
+      (the human has not allowed this call on this computer, see reviewer confirm;
+      Issue #3695), ausfall with exit and an excerpt of stderr.
   node board.mjs nightrun report --file <result.json>
       Delivers a result state of the runner to POST /api/kanban/night-runs
       (issueTracker toolbox only); the same run is replaced on every report. If the
@@ -831,6 +992,10 @@ Usage:
       leading assignment does (Issue #1881), or when an absolute path under the
       project root names an excepted script (Issue #2436). Patterns from
       .claude/settings.json and .claude/settings.local.json.
+  node board.mjs hook agent-check
+      PreToolUse hook for Agent and Task (Issue #3832): when KIT_AGENT_MODEL is set,
+      rejects with exit 2 a helper agent with run_in_background and every fork, which
+      always runs in the background. A helper in the foreground passes.
   node board.mjs hook write-check
       PreToolUse hook for Edit, Write and NotebookEdit (Issue #1740): rejects with
       exit 2 when file_path (or notebook_path) matches an Edit(...)/Write(...) rule
@@ -838,7 +1003,9 @@ Usage:
       absolute or relative to the project root, regardless of the permission mode.
   node board.mjs hook session-start
       SessionStart hook (Issue #2316): shows the line from worktree.mjs card-check-state
-      --fetch as systemMessage and hands it to the session as additionalContext. Silent
+      --fetch as systemMessage and hands it to the session as additionalContext. If another
+      machine is the machine of the project, it first moves the main copy forward to the state
+      of the server and shows a line Server: instead of the pacer line (Issue #3810). Silent
       without a call when KIT_AGENT_MODEL or KIT_APP_SESSION is set, silent without a
       line; always exit 0.
 
@@ -871,7 +1038,17 @@ Usage:
       Headings are recognised in German and English. 'zeile' is the one hint line for the
       planning in the project language: both missing, one line naming both with /grill and
       /architecture; one missing, the line for that one; none missing, empty. Read-only, no
-      network, no board; always exit 0.
+      network, no board; always exit 0. Part of Pro (Issue #3914): in Community the output is
+      { "ausgabe": "community", "zeile": "" }, and neither document is read.
+
+  node board.mjs operating-model
+      How the project works (Issue #3838, Plan #3837 E1 to E6): who starts the work and where the
+      AI works, seen from this computer. Output: { anstoss: { art, stufen, vorarbeit, text },
+      ort: { art, text }, beimAnbieter, rechner, taktgeberRechner, hinweis, zeile }. anstoss.art
+      is von-hand or taktgeber, ort.art is dieser-rechner, anderer-rechner or anbieter. hinweis
+      is null, or { art, text } when the pacer is switched on but starts nothing: kein-rechner
+      (no pacer.machine) or community. zeile holds both answers in the project language, at the
+      provider only the location. Read-only, no board.
 
   node board.mjs tracker status
       The state of the confirmed task board on this computer (Issue #3447, Plan #3442 E2):
@@ -891,6 +1068,24 @@ Usage:
       confirmed afterwards or there is nothing to confirm, otherwise exit 1 with the message and
       nothing written. Never sends a key.
 
+  node board.mjs reviewer status
+      The review programs of this project and what is allowed on this computer (Issue #3693, Plan
+      #3687 E8, E12): JSON { ablage, gekuerzt, pruefprogramme, erlaubt }. Each entry of
+      pruefprogramme carries pruefer, quelle, verdraengt, stand (erlaubt, nicht-erlaubt,
+      abweichend, im-projekt, ablage-unlesbar), grund, aufruf, bisher and meldung. The full
+      wording of a call is shown only in a terminal of the human; otherwise gekuerzt is true and
+      keys are blacked out. Read-only, no network, no board; exit 0.
+  node board.mjs reviewer confirm [--program <absolute path>]
+      Shows the allowed calls, asks the human about each call that is not allowed yet, and finally
+      offers to withdraw one. Default is no. A call already allowed from another project only gets
+      this project assigned. --program takes a program that a run finds in another place than this
+      terminal, and still asks. Only when stdin and stdout are a terminal and none of
+      KIT_AGENT_MODEL, KIT_APP_SESSION and CLAUDECODE is set; otherwise nothing is written. Any
+      other argument, such as --yes, is rejected. Exit 0 when every review program of the project
+      is allowed afterwards, otherwise exit 1.
+  node board.mjs reviewer revoke
+      Lists the allowed calls and withdraws the one the human picks, under the same conditions.
+
   node board.mjs notice add --file <json> [--run <id>]
   node board.mjs notice flush [--run <id>]
       The collective notice of a run (Issue #2882, Plan #2858 E2, E3, E4): add enters one
@@ -900,7 +1095,9 @@ Usage:
       [Human] card per run in Backlog, titled 'Notices of the run <run> from <date>' (German
       'Meldungen des Laufs …'), one line '- [ ] Notice: <regel> | <gegenstand> — <text>' per
       entry under '## Task'. An entry whose key stands with an empty box on an open card of
-      that title is left out; a card in Done counts as done. No new entry, no card. The run
+      that title is left out; a card in Done counts as done. No new entry, no card. An entry
+      with erledigt: true is written with a ticked box; a new card of only such entries goes to
+      Done, and once the card of the run is there, open entries get a new one. The run
       is --run, else KIT_NIGHT_RUN, else every call up to the next flush. Output: add
       { lauf, eintraege, schluessel }, flush { lauf, karte, neu, ausgelassen }.
 
@@ -936,13 +1133,13 @@ Usage:
       (E10), --reason its error in one sentence. Pro part: in Community the pro message like edition gate hotfix or rollback and exit 3.
 
   node board.mjs pro run <effort|effectiveness|findings> -- <arguments>
-      Starts the evaluation (Community, Issue #2012) with inherited stdout and stderr and passes its
-      exit code on unchanged. If its file is missing, exactly one line "<evaluation>: not installed"
-      and exit 0 (Issue #1855, Plan #1853 E2). Any other name ends with exit 1 and names the allowed ones.
+      Starts the evaluation (pro part, Issue #3913) with inherited stdout and stderr and passes its
+      exit code on unchanged. In Community exactly one line about Pro and exit 0, even if the file is
+      there. If it is missing in Pro, one line "<evaluation>: not installed" and exit 0. Any other name
+      ends with exit 1 and names the allowed ones.
 
   node board.mjs pro list   JSON: which pro parts lie next to board.mjs; settings and deployment
-      appear separately as not installable (installiert: false). The evaluations are not pro parts
-      and do not appear in it.
+      appear separately as not installable (installiert: false).
 
   node board.mjs config strictness   JSON { strenge, vorgaben, abweichungen, zeile }: the strictness of the
       project (leicht | normal | streng), the effective switches from strengeVorgaben (pushUmfang, mutation,
@@ -955,10 +1152,13 @@ Usage:
       settings passed over, with their English names; 'zeile' is the line naming them, null
       without any (Issue #1867, Plan #1866 E4).
 
-  node board.mjs edition gate <app|doctor|update|hotfix|rollback>
+  node board.mjs edition gate <function>
       The gate of the scripts in front of a pro function: in Community the pro message on stdout
-      and exit 3, in Pro silent with exit 0. Any other function ends with exit 1. The runner, the
-      chain, the check run and preparing push main have no gate (Issue #2012).
+      and exit 3, in Pro silent with exit 0. Any other function ends with exit 1. Functions: app,
+      doctor, update, parallel, check-slots, build-verdict, hotfix, rollback, pacer,
+      code-review-auto, hosting, audit, intake, runner (unattended runs, also in front of
+      issue start-request and issue run-state), effort, effectiveness, findings, grill and
+      architecture (Issue #3910).
 
   node board.mjs pacer install|uninstall|status
       The pacer at a fixed interval (Issue #2443, Plan #2427 A8, A9): install enters it in the
@@ -967,7 +1167,14 @@ Usage:
       removes it; status names the paths, reports a missing one and shows the last pass from
       .claude/taktgeber.log. JSON. Pro part pacer: in Community the pro message like edition gate
       pacer and exit 3. On the machine from pacer.machine install also enters the publish run,
-      uninstall removes it as well (Issue #2711).
+      uninstall removes it as well (Issue #2711). install tries once to write the server state
+      to refs/kit/server/<machine>/status and reports success or the reason (serverstand); status
+      shows the state written last (Issue #3802).
+
+  node board.mjs pacer server
+      Fetches the state of the server from pacer.machine from origin on your own machine and
+      shows it (Issue #3802, Plan #3796 E13): JSON { ok, rechner, stand, stumm, zeilen }; without
+      a state the line "The server reports no state.", without pacer.machine exit 1. Gate like pacer.
 
   node board.mjs pacer access
       Does the pacer lack an access of its own to the task board (Issue #3598, Plan #3581 E15)? JSON
@@ -1006,6 +1213,72 @@ Usage:
       from prepare on creates the rest. All three only with a human: with KIT_AGENT_MODEL set exit 1. Pro part intake: in Community the pro message like edition gate
       intake and exit 3.
 
+  node board.mjs consolidate prepare --output <file>
+      Prepares the clean-up of the backlog (Issue #3741, Plan #3737 E1, E5, E6, E8, E9, E13, E20): reads
+      the [Task] cards in Backlog, measures at the freshly fetched origin/<mainBranch> and writes
+      { stand, aufgaben, abdeckung, gruppen, zusammengefuehrt } to the file, each task with its
+      protection and reason, the allowed ways and the measurements; stdout gets counts only. Moves nothing,
+      unless an earlier clean-up stopped early: it completes that one first (Issue #3744), counts it as
+      nachgeholt, and the report of apply names it separately. If the state or the board cannot be read
+      or a clean-up is already running, exit 1 without a file. Available in Community and unattended.
+  node board.mjs consolidate prepare --human --output <file>
+      The same for the cards for a human (Issue #3887, Plan #3884 A2, A3, A5, A9, A11): reads the open
+      [Human] cards in Backlog, Ready and In progress and writes { karten, ausgelassen, unlesbar } to
+      the file, each open entry with key, class, version, comments, state, locks with reason and the
+      allowed ways entschieden | aufgabe | frage | handgriff; stdout gets counts only. An entry
+      that already led to a task names it in aufgabe and aufgabeStand. It writes only two things to the
+      board (Issue #3890, A7 to A9): it completes a clean-up that stopped early, which the report of
+      apply names separately, and on a card the human brought back it clears once the checkboxes the AI
+      had ticked and notes "Decision open again" on the task that came out of it. If the board cannot
+      be read or a clean-up is already running, exit 1 without a file. read does not know --human: exit 1.
+  node board.mjs consolidate read --plan <json> --task <number>
+      Reads the files of one card at the state of the plan for the verdict (Issue #3762): JSON { stand,
+      nummer, dateien: [{ datei, inhalt, verlauf: [{ commit, datum, betreff }] } | { datei, grund }] }.
+      The card is a task of the plan or a covering card from abdeckung; commit and paths come from plan
+      and card, never from the command line, and git runs without a shell. Any other number: exit 1.
+  node board.mjs consolidate apply --plan <json> --verdicts <json>
+      Cleans up (Issue #3742, #3743, Plan #3737 E2 to E13, E16, E19, E20): --plan is the
+      output of prepare, --verdicts { aufgaben: [{ nummer, grund, heutige: [{ datei, passage }],
+      durch, sicherheitsfolge }], gruppen }, grund one of schon behoben | Gegenstand entfallen |
+      anderswo abgedeckt | unter der Schwelle | bleibt, sicherheitsfolge nein | ja | unsicher. Checks
+      every verdict itself, comments and moves only what is proven to Done; answers with the report
+      as text. State, steps and report are in .claude/konsolidierung.json. Exit 1 if one is already
+      running or it stops early. gruppen: [{ ursache, behebung, aufgaben: [{ nummer, sicherheitsfolge,
+      stellen: [{ datei, passage }] }] }] merges tasks of the same cause into a new one in Backlog or
+      extends the one already lying there.
+  node board.mjs consolidate apply --human --plan <json> --verdicts <json>
+      The same for the cards for a human (Issue #3888, #3889, Plan #3884 A2, A4 to A8): --plan is the output of
+      prepare --human, --verdicts { urteile: [{ karte, eintrag, weg, satz, grund, rueckweg, beruehrt,
+      durch, entwurf, vorlage, ausserhalb }] }, eintrag the key, or null on a single card, weg one of entschieden | aufgabe |
+      frage | handgriff, beruehrt with sicherheit, datenverlust, geld, vertraege, bestelltes and erleben,
+      each nein | ja | unsicher, durch the task behind a finding, ausserhalb nein | ja | unsicher only on
+      a single card, entwurf { titel, aufgabe, akzeptanzkriterium, umfang, stufe } only with the way
+      aufgabe: it becomes exactly one task per entry in Backlog, not released; the entry is ticked with
+      a reference to it, at an exceeded limit it stays open with the human. vorlage (Issue #3892,
+      A10, A11, E9) is required with frage, handgriff and with aufgabe at a limit, otherwise it is the
+      question in case the decision does not hold: { frage, moeglichkeiten: [{ name, folge, wirkung
+      schliessen | aufgabe, entwurf }], empfehlung { nummer, grund } or keineEmpfehlung, einzelheiten } or
+      { anlass, schritte, eingabe, einzelheiten }. It becomes one comment ## Question per entry on the
+      card; without the Pro part hosting the question is only in the report. A developer term or an
+      option without a consequence is rejected. Checks against the locks of now, writes comment and tick per decision and moves a
+      card without an open entry to Done; everything else stays open with the human. Answers with the
+      report as text; steps and report are in .claude/konsolidierung-mensch.json. Exit 1 if it stops early.
+      If the plan carries antwort { kennungen, text } for an entry, the human answered in their own words
+      (Issue #3893): entschieden and aufgabe are then allowed everywhere, need only satz (aufgabe also
+      entwurf) and settle the entry as the human's answer.
+  node board.mjs consolidate answers
+      Processes the answers to the questions on the cards for a human without AI (Issue #3893, Plan #3884
+      A12, A13, E2, E5); prepare --human does so at its start too. Per chosen option: create the task if
+      the question provides one (not released, never a second one), comment ## Answer being processed,
+      tick, and a card without an open entry moves to Done. If a step fails, the entry stays open, the
+      comment names the reason and the next call catches up. If the human settled the matter on the
+      board, the open question becomes ## Settled question. Answers in own words wait for the next
+      clean-up. An answer whose authority the board does not prove does not count; ## Note on the answer says so
+      once per question (Issue #4032).
+      JSON { eingearbeitet, aufgaben, gescheitert, eigeneWorte, erledigteFragen, ohneNachweis }; without the
+      Pro part hosting and on boards that do not mark the origin (GitHub, GitLab, local) nothing happens
+      and hinweis says so. Exit 1 if the board cannot be read or a clean-up is already running.
+
   node board.mjs app projects [--root <path>] [--settings <path>]
       JSON for the project picker of the desktop app: with --root the folder and its direct
       subfolders that carry a config, as in the settings UI; without it this computer's project
@@ -1027,7 +1300,25 @@ Usage:
       'push sicherung', 'push backup' in an English project) and runs code backup (Issue #2468);
       'kartenAdresse' is the address of a card on the board with the placeholder {nummer},
       otherwise null (Issue #2031); 'prioritaeten' maps every card number, also in Done, to its
-      priority { name, stufe } after app.priorities (Issue #2073).
+      priority { name, stufe } after app.priorities (Issue #2073); 'beimAnbieter' is true with
+      hosting.mode provider (Issue #4084).
+
+  node board.mjs app cards
+      JSON with every card of the project that is not archived, for the app's search:
+      { karten: [{ id, titel, art, stand }] } by number. titel is the raw title, art is
+      idee|anforderung|plan|stapel|mensch|aufgabe|vorhaben, stand is the column, null for an epic
+      and for a card without a column. Reads only; a failed read and hosting.mode provider end
+      with exit 1 and without a list (Issue #4084).
+
+  node board.mjs app card <id>
+      JSON with one card and its comments, for the card page of the app: { id, titel, art, stand,
+      text, kommentierbar, kommentare: [{ kennung, verfasser, zeit, vomKit, zaehlt, offen, technik }],
+      herkunftBekannt }. offen is the part in everyday language, technik the rest, null when empty;
+      only a comment proven to be from the kit is split, any other is offen unchanged. zaehlt says
+      whether an authorised person wrote it, herkunftBekannt whether the board marks what the kit
+      wrote, kommentierbar whether the app can comment there. An archived or unknown card gives
+      { ok: false, grund: "nicht-gefunden", id, meldung }; a failed read and hosting.mode provider
+      end with exit 1 and without output. Reads only (Issue #4086).
 
   node board.mjs app run-status
       JSON for the app's run view (Plan #1895 E11): 'laeuft' says whether a runner is alive,
@@ -1036,7 +1327,11 @@ Usage:
       protokoll, kostenUsd, angehalten }; a run without a live pulse is not alive. 'kostenUsd' is the
       usage from the run's result file, 'angehalten' marks a run that is no longer alive and stopped at
       its cost budget or with an aborted card (Issue #1957). 'board' lists the cards carrying a
-      run state label (run:*) with their state (Issue #1900).
+      run state label (run:*) with their state (Issue #1900). 'pruefprogramme' lists the review
+      programs not allowed on this computer, each as { pruefer, stand, aufruf, bisher, grund, meldung }
+      without secrets, 'bisher' only for the state abweichend, 'grund' and 'meldung' only for
+      im-projekt (Issue #3733); the field is missing when nothing is open
+      and with hosting.mode provider (Issue #3694).
 
   node board.mjs app outgoing --to <main|production>
       JSON for the step before push main and merge production (Plan #1895 A8): the commits that go
@@ -1079,8 +1374,25 @@ Usage:
       antworten with nr, fragetext and one of wahl, text, zurueckgestellt; for the way of an idea
       weg alone. On an idea never ja: true; the way only as its own answer once it is
       selectable. An outdated question writes nothing: ok: false, grund "ueberholt" with the new
-      points and geaendert, without an open question lage (Issue #3516). Rejected while
-      KIT_AGENT_MODEL is set.
+      points and geaendert, without an open question lage (Issue #3516). On a card for a human the
+      question of the entry that vorlage belongs to counts, or that of the field eintrag
+      (Issue #3899). Rejected while KIT_AGENT_MODEL is set.
+
+  node board.mjs app done <id> [--entry <key>]
+      Reports a manual step on a card for a human as done. On a collective report --entry names the
+      entry: its box is ticked, and after the last open entry the card moves to Done; on a single
+      card just the move. Returns the steps under schreiben without writing; if it is not possible,
+      ok: false with grund and meldung and an empty list (Issue #3899). Rejected while
+      KIT_AGENT_MODEL is set, like support and reopen.
+
+  node board.mjs app support <id> [--entry <key>]
+      Returns the comment "## Passed on to support" under schreiben and the finished, redacted text
+      to copy under text. The item stays open and can still be answered (Issue #3899).
+
+  node board.mjs app reopen <id> [--entry <key>]
+      Takes back a decision of the AI: from Done the move to Backlog, on a collective report the
+      emptied box, and once the comment "Decision open again" on the task that came from it, named
+      in aufgabe (Issue #3899).
 
   node board.mjs app talk <id> --text-file <path>
       Computes the human's message as one comment "## Conversation", blank line, text, without
@@ -1093,6 +1405,24 @@ Usage:
       JSON: ok, gesetzt, abgenommen, and grund with ok: false (Issue #2452). Rejected while
       KIT_AGENT_MODEL is set.
 
+  node board.mjs app start-target --kind ready|list|chain
+      Where a start of the app begins, read-only. JSON: server, the machine of the project
+      (pacer.projectMachine) if it is another one, else null and the board is not read;
+      karten, the cards that get one issue start-request each, in board order; hier, the runs
+      that end before the implementation and stay on this machine (Issue #3807).
+
+  node board.mjs app local-copy
+      Moves the main copy on your own machine forward to the state of the server, fast-forward
+      only. JSON: server (null if no other machine is the machine of the project), vorgezogen,
+      art (what stood in the way), eigeneCommits (commits the server does not have yet) and
+      technik. Does nothing while KIT_AGENT_MODEL is set (Issue #3810).
+
+  node board.mjs app server-status
+      Fetches the state of the server, read-only. JSON: server (null if no other machine is the
+      machine of the project), erreicht (false: the repository was not reachable, stand is the
+      last fetched copy), stand and stumm, true if the state is older than twice
+      pacer.intervalMinutes plus 10 minutes (Issue #3811).
+
   node board.mjs app unmark <id>
       Takes marking back: removes the chain label and the goal while the card is marked, carries
       no run-state label and no task has been created; otherwise ok: false with grund. JSON: ok,
@@ -1102,7 +1432,8 @@ Usage:
       JSON with the published app version from the asset app.json of the latest release of
       PRO_REPO (Plan #1918 E16): { ok: true, version, url } with the package of the running
       platform, otherwise { ok: false, grund }; without access or without the asset app.json
-      grund "nicht-pruefbar" with a meldung (Issue #1903, #1928).
+      grund "nicht-pruefbar" with a meldung (Issue #1903, #1928); karten: 1 tells the app that this
+      kit knows app cards and app card (Issue #4086).
 
   node board.mjs app brand
       JSON with the customer brand from app.brand: name, logo as a data URL (at most 512 KB;
@@ -1164,7 +1495,7 @@ export const { mergeKontextConfig, resolveKontextPaths, pickNoteFile, pickLatest
 // Einstieg fuer Dispatch und Formpruefung; exportiert waren sie nie und bleiben es nicht.
 const { KONTEXT_DEFAULTS, loadKontextConfig, kontextRepoName, heute, issueCreate,
   issueGet, issueList, issueEpics, issueActivity, issueMove, issueLabel,
-  issueComment, issueMelden, issueStand, issueAuftrag, issueUrsprung, issueUpdate, checkFormWege,
+  issueComment, issueMelden, issueStand, issueAuftrag, issueStartauftrag, issueUrsprung, issueUpdate, checkFormWege,
   titelMitArt } = await import("./board/dokumente.mjs");
 // Die Pakete eines Plans fuer `issue pinned-coverage` (Issue #2985); exportiert waren sie nie.
 const { auftragAlleKarten, herkunftNummern } = await import("./board/dokumente.mjs");
@@ -1186,7 +1517,7 @@ export const { nachtlaufAbbruchGrund, nachtlaufMeldung, sitzungProtokoll, wegmar
   sitzungMeldung } = await import("./board/melder.mjs");
 // Die Befehlsverteiler der beiden Melder braucht nur Dispatch; exportiert waren sie nie.
 const { dispatchNightrun, dispatchSitzung } = await import("./board/melder.mjs");
-export const { pruefeBashZeile, pruefeHintergrund, hookSchreibenPruefen } = await import("./board/hook.mjs");
+export const { pruefeBashZeile, pruefeHintergrund, pruefeHelfer, hookSchreibenPruefen } = await import("./board/hook.mjs");
 // Den Befehlsverteiler des Hooks braucht nur Dispatch; exportiert war er nie.
 const { dispatchHook } = await import("./board/hook.mjs");
 export const { SCHUTZ_AUSGESETZT, NACHPRUEFEN_KOMMANDO, NACHT_GESPERRT, rulesetSoll, schutzZustand, anleitung,
@@ -1214,7 +1545,7 @@ const { BEGRIFFE } = await import("./texte/entwicklerbegriffe.mjs");
 /** Ein Text des Einstiegs in der Projektsprache (Issue #1477, E13). */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
 /** Die Achsen von board.mjs, englisch wie jeder Name, den das Kommando annimmt (Issue #1557). */
-const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "overview", "notice", "doctor", "update", "release", "pro", "edition", "app", "config", "pacer", "publish-run", "publish-order", "tracker", "intake"];
+const ACHSEN = ["issue", "code", "context", "issue-review", "nightrun", "session", "hook", "scenarios", "names", "overview", "operating-model", "notice", "doctor", "update", "release", "pro", "edition", "app", "config", "pacer", "publish-run", "publish-order", "tracker", "reviewer", "intake", "consolidate"];
 /**
  * Bricht mit einer Meldung ab wie `fail` aus den Grundlagen, das Praefix in der Projektsprache.
  * `fail` selbst stellen die Grundlagen um (Issue #1483).
@@ -1316,8 +1647,11 @@ async function issueCheckForm(tracker, config, args) {
   const pflicht = hatDatei ? true : szenarienPflicht(id, config);
   // P15: eine Datei immer, eine Karte ab dem Stichtag ihres Anlagedatums (Issue #2985, Plan #2669 A4).
   const festgeschrieben = p15Pflicht({ datei: hatDatei, angelegt: eingabe.created });
+  // Der Hinweis auf einen fehlenden Block zum Gesamtbild gehoert zum Pro-Teil `foundations` (Issue #3914).
+  const { proLaden } = await import("./board/pro.mjs");
+  const gesamtbild = (await proLaden("foundations"))?.gesamtbild ?? null;
   const ergebnis = pruefeForm(body, title, config, dateien, configWurzel(),
-    { szenarien: pflicht === true, stichtagHinweis: pflicht === "ohne-stichtag", umfang: umfangPflicht(hatDatei, title), festgeschrieben });
+    { szenarien: pflicht === true, stichtagHinweis: pflicht === "ohne-stichtag", umfang: umfangPflicht(hatDatei, title), festgeschrieben, gesamtbild });
   // E9 (Issue #1662): das Warten als Feld neben ok, ohne Verstoss und ohne Einfluss auf den Exit.
   if (ergebnis.stufe === "fachlich") {
     const wartet = ereignisGrund(body);
@@ -1387,6 +1721,7 @@ async function issueCheckGeschuetzt(tracker, args) {
   const id = args._[0];
   if (id === undefined) abbruch(t("checkGeschuetztOhneId", { befehl: "issue check-protected" }));
   const issue = await tracker.getIssue(String(id));
+  // Kommentar-Herkunft: geprueft in geschuetztFreigabe -- sie zaehlt nur Vermerke, die nurVomKit dem Kit zuschreibt
   const kommentare = await tracker.kommentareStreng(String(id));
   const labels = issue.labels || [];
   const treffer = [
@@ -1433,6 +1768,7 @@ async function issueFragen(tracker, config, args) {
   const art = groomArt(issue.title);
   const fragen = fragenLesen(body, fragenSache(issue.title));
   const klaeren = traegtLabel(issue.labels, "klaeren");
+  // Kommentar-Herkunft: geprueft in stoppKommentar -- es zaehlen nur Kommentare, die die Tafel dem Kit zuschreibt
   const ausgabe = {
     einstieg: groomEinstieg({ ...issue, id: String(id) }, process.env, config),
     fragen,
@@ -1473,6 +1809,7 @@ async function issueTriage(tracker, args) {
     : null;
   const ablage = ablageLesen(configWurzel(), String(id), new Set(anhaenge?.geladen ?? []));
   if (anhaenge !== null) ablage.anhaenge = anhaenge;
+  // Kommentar-Herkunft: geprueft in standLesen -- ergebnisAusKommentaren dahinter nimmt `Fortsetzung:` nur vom Kit (nurVomKit)
   const ausgabe = {
     einstieg,
     ablage,
@@ -1503,7 +1840,9 @@ function szenarienStand(id, body, config, vollstaendig, art = "fachlich") {
 
 /** Die Kommentare einer Karte: mit der Karte geliefert, sonst streng vom Tracker gelesen. */
 async function kartenKommentare(tracker, id, issue) {
+  // Kommentar-Herkunft: weitergereicht
   if (Array.isArray(issue.comments)) return issue.comments;
+  // Kommentar-Herkunft: weitergereicht
   return tracker.kommentareStreng(id);
 }
 
@@ -1561,6 +1900,18 @@ async function issueStopQuestion(tracker, args) {
   const istAufgabe = ![istFachlich, istPlan, istIdee, istMensch, istStapel].some((ist) => ist(title ?? ""));
   const folgesatz = istAufgabe ? markerName("haltFolgesatz", prozessSprache()) : undefined;
   return issueComment(tracker, { _: [id], text: haltMeldungBauen({ ...daten, folgesatz, ziel: "board" }) });
+}
+
+/**
+ * `issue relabel-findings` (Issue #3786, Plan #3782): der Bestand der Auftragstreue bekommt sein
+ * neues Label. Das Ergebnis steht immer als JSON auf stdout, auch bei
+ * einem Fehler am Board, damit der Installer es lesen kann; dann Exit 1.
+ */
+async function issueBestandUmordnen(tracker) {
+  const { ordneBestandUm } = await import("./board/nacharbeiten-bestand.mjs");
+  const ergebnis = await ordneBestandUm(tracker);
+  out(ergebnis);
+  if (ergebnis.fehler.length > 0) process.exitCode = 1;
 }
 
 /**
@@ -1645,6 +1996,7 @@ async function dispatchIssue(command, args) {
     case "report":  return issueMelden(tracker, args);
     case "run-state": return issueStand(tracker, config, args);
     case "brief":   return issueAuftrag(tracker, args, AUFTRAG_GESCHUETZT);
+    case "start-request": return issueStartauftrag(tracker, args);
     case "origin":  return issueUrsprung(tracker, args);
     case "questions": return issueFragen(tracker, config, args);
     case "triage":  return issueTriage(tracker, args);
@@ -1658,6 +2010,7 @@ async function dispatchIssue(command, args) {
     case "history": return issueVorgeschichte(tracker, config, args, HELP);
     case "search":  return issueSuche(tracker, args);
     case "repair":  return issueReparatur(args);
+    case "relabel-findings": return issueBestandUmordnen(tracker);
     default:
       unbekannterBefehl("issue", command);
   }
@@ -2287,6 +2640,16 @@ async function aufnahme(command, args) {
 }
 
 /**
+ * Die Achse `consolidate` (Issue #3741 bis #3744, Plan #3737 E17): das Aufraeumen des Backlogs, in Community wie
+ * in Pro und mit wie ohne Aufsicht.
+ */
+async function aufraeumen(command, args) {
+  const { CONSOLIDATE_BEFEHLE, dispatchConsolidate } = await import("./board/konsolidierung.mjs");
+  if (!CONSOLIDATE_BEFEHLE.includes(command)) unbekannterBefehl("consolidate", command);
+  return dispatchConsolidate(command, args, { wurzel: configWurzel(), config: loadConfig, tracker: () => resolveTracker(loadConfig()) });
+}
+
+/**
  * Die Achse `tracker` (Issue #3447, Plan #3442 E2, E3): `status` und `confirm` fuer die bestaetigte
  * Aufgabentafel, lokal und ohne Netz, darum vor Proxy-Neustart und Config-Zwang. Die Arbeit tut
  * `trackerBefehl` aus kit/board/tafel-bestaetigung.mjs; `confirm` fragt nur am Terminal des Menschen.
@@ -2294,10 +2657,25 @@ async function aufnahme(command, args) {
 async function trackerAntwort(command, zusatz) {
   const { trackerBefehl } = await import("./board/tafel-bestaetigung.mjs");
   const antwort = await trackerBefehl(command, zusatz, { cfg: readWorkflowConfig() ?? {} });
-  if (antwort === null) return unbekannterBefehl("tracker", command);
+  fruehAusgeben("tracker", command, antwort);
+}
+
+/** Gibt `{ exit, stdout, stderr }` einer fruehen Achse aus; `null` heisst: diesen Befehl kennt sie nicht. */
+function fruehAusgeben(achse, command, antwort) {
+  if (antwort === null) return unbekannterBefehl(achse, command);
   if (antwort.stdout) process.stdout.write(`${antwort.stdout}\n`);
   if (antwort.stderr) process.stderr.write(`${antwort.stderr}\n`);
   process.exitCode = antwort.exit;
+}
+
+/**
+ * Die Achse `reviewer` (Issue #3693, Plan #3687 E8, E9): die erlaubten Pruefprogramme dieses Rechners,
+ * ohne Netz und ohne Tafel, darum ebenso frueh wie `tracker`. Die Arbeit tut `reviewerBefehl` aus
+ * kit/board/pruefer-erlaubnis.mjs; gefragt wird nur am Terminal des Menschen.
+ */
+async function reviewerAntwort(command, zusatz) {
+  const { reviewerBefehl } = await import("./board/pruefer-erlaubnis.mjs");
+  fruehAusgeben("reviewer", command, await reviewerBefehl(command, zusatz, { wurzel: configWurzel() }));
 }
 
 /**
@@ -2310,8 +2688,28 @@ async function taktgeberFrueh(command) {
   return true;
 }
 
+/** Die Befehle der Achse `issue`, die nur Laeufen ohne Aufsicht dienen (Issue #3910, Plan #3905 E6). */
+const LAUF_BEFEHLE = Object.freeze(["start-request", "run-state"]);
+
+/**
+ * Das Tor `runner` vor den Befehlen aus `LAUF_BEFEHLE`: in Community die Pro-Meldung und Exit 3, bevor
+ * die Tafel gelesen ist — Karte und Kommentare bleiben unberuehrt. In Pro antwortet der Befehl selbst.
+ * `KIT_RUNNER_CALL` setzt allein der Runner an seinen eigenen Aufrufen (`boardAufruf` in
+ * kit/night/grundlagen.mjs): Er arbeitet bis Issue #3912 auch in Community und schreibt seinen Laufstand.
+ */
+async function laufBefehlFrueh(command) {
+  if (!LAUF_BEFEHLE.includes(command) || process.env.KIT_RUNNER_CALL === "1") return false;
+  const { ausgabe, proMeldungText } = await import("./board/pro.mjs");
+  if (ausgabe({ wurzel: configWurzel() }) !== "community") return false;
+  proMeldungAusgeben("runner", proMeldungText);
+  return true;
+}
+
+/** Die Achsen, die ohne Netz und ohne Tafel antworten; sie nehmen ihre Argumente roh. */
+const LOKALE_ACHSEN = Object.freeze({ tracker: trackerAntwort, reviewer: reviewerAntwort });
+
 /** Die Achsen, deren Tor frueh antwortet und deren uebrige Befehle die Tafel lesen. */
-const ACHSEN_MIT_TOR = Object.freeze({ pacer: taktgeberFrueh, intake: aufnahmeFrueh });
+const ACHSEN_MIT_TOR = Object.freeze({ pacer: taktgeberFrueh, intake: aufnahmeFrueh, issue: laufBefehlFrueh });
 
 /**
  * Antwortet fuer die Achsen vor Proxy-Neustart und Config-Zwang; `true`, wenn eine geantwortet hat.
@@ -2341,8 +2739,8 @@ async function fruehAntworten(argv) {
     await laufZeitplan(argv[1]);
     return true;
   }
-  if (argv[0] === "tracker") {
-    await trackerAntwort(argv[1], argv.slice(2));
+  if (Object.hasOwn(LOKALE_ACHSEN, argv[0])) {
+    await LOKALE_ACHSEN[argv[0]](argv[1], argv.slice(2));
     return true;
   }
   if (PRO_ACHSEN.includes(argv[0])) {
@@ -2398,6 +2796,24 @@ async function configAntwort(command) {
     strengeVorgaben(normalisiereConfig(roh).config);
   const vorgaben = { pushUmfang, mutation, guete, sicherheit, codeReview, pruefer, auslieferungNachholen };
   return { strenge, vorgaben, abweichungen, zeile: strengeZeile({ strenge }, projektSprache(roh)) };
+}
+
+/**
+ * Die Achse `operating-model` (Issue #3838, Plan #3837 E1), ohne Unterbefehl und ohne Board: Anstoss
+ * und Ort des Projekts aus derselben Funktion wie die Auskunft in den Einstellungen der App.
+ */
+async function betriebsweiseAntwort() {
+  const [{ betriebsweise }, { rechnerErmitteln }, { ausgabe }] = await Promise.all([
+    import("./board/betriebsweise.mjs"), import("./board/rechner.mjs"), import("./board/ausgabe.mjs"),
+  ]);
+  const roh = readWorkflowConfig() ?? {};
+  const wurzel = configWurzel();
+  return betriebsweise({
+    config: normalisiereConfig(roh).config,
+    rechner: rechnerErmitteln({ repoRoot: wurzel, anlegen: false }),
+    fassung: ausgabe({ wurzel }),
+    sprache: projektSprache(roh),
+  });
 }
 
 async function main() {
@@ -2457,16 +2873,17 @@ function antworten(antwort) {
 }
 
 /**
- * Die Achsen, deren Antwort ein JSON auf stdout ist: `config`, `intake`, `notice`, `names` und `overview`; jede andere
+ * Die Achsen, deren Antwort ein JSON auf stdout ist: `config`, `intake`, `consolidate`, `notice`, `names`, `overview` und `operating-model`; jede andere
  * weist den Aufruf nach der Hilfe ab. Ein eigener Verteiler, damit `main` flach bleibt.
  */
 async function antwortAchse(axis, command, args) {
   if (axis === "config") return configAntwort(command);
   if (axis === "intake") return aufnahme(command, args);
+  if (axis === "consolidate") return aufraeumen(command, args);
   if (axis === "notice") {
     // Die Sammelmeldung je Lauf (Issue #2882): Eintraege sammeln und am Ende schreiben. Nur
     // flush braucht das Board; add schreibt allein die Ablage des Laufs.
-    const { dispatchNotice } = await import("./night/meldungen.mjs");
+    const { dispatchNotice } = await import("./board/sammelmeldung.mjs");
     const tracker = command === "flush" ? resolveTracker(loadConfig()) : null;
     return dispatchNotice(command, args, { tracker, root: configWurzel() });
   }
@@ -2477,10 +2894,14 @@ async function antwortAchse(axis, command, args) {
   }
   if (axis === "overview") {
     // Achse ohne Unterbefehl wie `names` (Issue #3001, Plan #2999 E3): das Gesamtbild im
-    // Projektverzeichnis, ohne Netz und ohne Board.
-    const { gesamtbild } = await import("./board/gesamtbild.mjs");
-    return gesamtbild(configWurzel(), projektSprache(readWorkflowConfig()));
+    // Projektverzeichnis, ohne Netz und ohne Board. Es ist der Pro-Teil `foundations` (Issue #3914):
+    // Ohne ihn eine leere Zeile und Exit 0 statt der Pro-Meldung, damit die Planung weiterlaeuft.
+    const { ausgabe, proLaden } = await import("./board/pro.mjs");
+    const teil = await proLaden("foundations");
+    if (teil === null) return { ausgabe: ausgabe({ wurzel: configWurzel() }), zeile: "" };
+    return teil.gesamtbild(configWurzel(), projektSprache(readWorkflowConfig()));
   }
+  if (axis === "operating-model") return betriebsweiseAntwort();
   process.stdout.write(HELP);
   return abbruch(t("unbekannteAchse", { achse: axis, erwartet: ACHSEN.join(" | ") }));
 }

@@ -26,7 +26,7 @@ Zwei Karten sind ein zulässiger Eingang, und die Nummer kommt als Argument: `/r
 
 ## Ablauf
 ### 1. Anforderung fachlich verdichten
-Extrahiere aus der Anforderung die fachliche Substanz. Frage nach, wenn Ziel oder Nutzen unklar sind — aber kläre nur Fachliches, keine Technik. **Gesamtbild.** Vor dem ersten Vorschlag ruft die Sitzung `node .claude/kit/board.mjs overview`, liest die vorhandenen Dokumente und verfährt nach Regel `R-big-picture`; der Block steht als Unterabschnitt `### Gesamtbild` am Ende von `## Ziel`.
+Extrahiere aus der Anforderung die fachliche Substanz. Frage nach, wenn Ziel oder Nutzen unklar sind — aber kläre nur Fachliches, keine Technik. **Gesamtbild.** Vor dem ersten Vorschlag ruft die Sitzung `node .claude/kit/board.mjs overview`, liest die vorhandenen Dokumente und verfährt nach Regel `R-big-picture`; der Block steht als Unterabschnitt `### Gesamtbild` am Ende von `## Ziel`. Nennt `overview` `ausgabe: community`, entfallen Lesen, Block und Hinweis ohne weitere Zeile.
 
 ### 2. Genau ein fachliches Issue anlegen
 Titel: `<Titel>` ohne Präfix — `--art requirement` an `issue check-form` und `issue create` stellt das Präfix `[Requirement]` voran; an ihm erkennen alle anderen Skills und der Runner fachliche Issues. Body im Story-Format mit fünf Abschnitten; außer `history` ist `false`, steht dazu `## Vorgeschichte` zwischen `## Nicht-Ziele` und `## Offene Fragen an den PO`, gesucht und geschrieben nach Regel `R-history`:

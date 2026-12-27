@@ -89,6 +89,8 @@ const NACHTLAUF_NACH_PRUEFUNG = {
 const NACHTLAUF_FEST = {
   uebersprungen: ["GREY", null],
   liegengeblieben: ["GREY", null],
+  // Hier nicht umgesetzt, sondern dem Server uebergeben (Issue #3805).
+  startauftrag: ["GREY", null],
   unbekannt: ["RED", "HARD_ABORT"],
   harterStopp: ["RED", "HARD_ABORT"],
   // Eine Einheit, die der Waechter eines verstummten Laufs abgeschlossen hat (Issue #1085,

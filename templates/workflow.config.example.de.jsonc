@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Ein neues Projekt setzt 8 Einstellungen; 92 weitere kann es setzen.
+// Ein neues Projekt setzt 8 Einstellungen; 95 weitere kann es setzen.
 // Beispieldatei zu .claude/workflow.config.json: jede Einstellung, die ein Projekt setzen kann, mit dem Satz der Einstellungsseite.
 // Das Kit liest diese Datei nie, und jedes Update erneuert sie — Änderungen hier gehen verloren.
 // Aktiv stehen die Einstellungen, die beim Einrichten nötig sind, mit Beispielwerten; alle übrigen stehen auskommentiert mit ihrer Vorgabe.
@@ -210,24 +210,24 @@
   // Welche Modelle Fachplan, Plan, Pakete und Code prüfen und wie viele je Stufe.
 
   // "issueReview": {
-    // Die Reviewer in der Reihenfolge, in der sie genommen werden; der Autor nie. Keine Vorgabe. Legt fest, welche Modelle Fachplan, Plan und Pakete prüfen; ohne Reviewer hält die Kette vor dem Start an, darum setzen, wenn die Vorlage fehlt oder andere Modelle prüfen sollen.
+    // Die Reviewer in der Reihenfolge, in der sie genommen werden; der Autor nie. Keine Vorgabe. Legt fest, welche Modelle Fachplan, Plan und Pakete prüfen; ohne Reviewer hält die Kette vor dem Start an, darum setzen, wenn die Vorlage fehlt oder andere Modelle prüfen sollen. Ein Eintrag mit `kind: "command"` startet auf einem Rechner erst, wenn du genau diesen Aufruf dort mit `node .claude/kit/board.mjs reviewer confirm` erlaubt hast.
     // `issueReview.reviewers[].name` — Kurzname, wird mit dem Autor-Modell des Issues verglichen. Keine Vorgabe.
     // `issueReview.reviewers[].kind` — 'claude' läuft als Subagent über das Agent-Tool, 'command' als beliebiges fremdes CLI (Prompt über stdin). Gültig: `claude`, `command`. Keine Vorgabe.
     // `issueReview.reviewers[].model` — Nur bei kind 'claude': Modell-Identifier. Keine Vorgabe.
     // `issueReview.reviewers[].command` — Nur bei kind 'command': Kommandozeile, z.B. 'codex exec --model gpt-5'. Keine Vorgabe.
     // `issueReview.reviewers[].readLimit` — Nur bei kind 'command': der Nur-Lese-Schalter des fremden Werkzeugs. Keine Vorgabe.
     // `issueReview.reviewers[].family` — Modellfamilie des Prüfers. Vorgabe: aus `model`, sonst `name`.
-    // `issueReview.reviewers[].env` — Nur bei kind 'command': weitere Variablen. Vorgabe: keine.
+    // `issueReview.reviewers[].env` — Nur bei kind 'command': weitere Variablen, außer den bei `reviewEnv` gesperrten. Vorgabe: keine.
     // "reviewers": [
     //   {
     //     "name": "opus",
     //     "kind": "claude",
-    //     "model": "claude-opus-5"
+    //     "model": "claude-opus-5-6"
     //   },
     //   {
     //     "name": "sonnet",
     //     "kind": "claude",
-    //     "model": "claude-sonnet-5"
+    //     "model": "claude-sonnet-5-6"
     //   },
     //   {
     //     "name": "fable",
@@ -258,13 +258,13 @@
     // "requiredBeforeReady": false
   // },
 
-  // Das Claude-Modell des Code-Reviews. Vorgabe: `claude-opus-5-5`. Das Claude-Modell, das den Code prüft; setzen, wenn ein anderes Modell als die Vorgabe prüfen soll.
-  // "reviewModel": "claude-opus-5-5",
+  // Das Claude-Modell des Code-Reviews. Vorgabe: `claude-opus-5-6`. Das Claude-Modell, das den Code prüft; setzen, wenn ein anderes Modell als die Vorgabe prüfen soll.
+  // "reviewModel": "claude-opus-5-6",
 
-  // Eine fremde CLI als Code-Reviewer, Gegenstück zu reviewModel. Vorgabe: nicht gesetzt, es prüft `reviewModel`. Lässt eine fremde CLI prüfen; setzen, wenn ein Modell eines anderen Anbieters prüfen soll. Kann das Kit Familie oder Leseschutz der CLI nicht bestimmen, startet die Prüfung nicht und nennt das fehlende Feld `reviewFamily` oder `reviewReadLimit`.
+  // Eine fremde CLI als Code-Reviewer, Gegenstück zu reviewModel. Vorgabe: nicht gesetzt, es prüft `reviewModel`. Lässt eine fremde CLI prüfen; setzen, wenn ein Modell eines anderen Anbieters prüfen soll. Kann das Kit Familie oder Leseschutz der CLI nicht bestimmen, startet die Prüfung nicht und nennt das fehlende Feld `reviewFamily` oder `reviewReadLimit`. Der Eintrag allein startet nichts: Die CLI läuft auf einem Rechner erst, wenn du genau diesen Aufruf dort mit `node .claude/kit/board.mjs reviewer confirm` erlaubt hast.
   // "reviewCommand": "",
 
-  // Weitere Variablen für reviewCommand. Vorgabe: keine. Setzen, wenn das Werkzeug eine eigene Anmeldung braucht.
+  // Weitere Variablen für reviewCommand. Vorgabe: keine. Setzen, wenn das Werkzeug eine eigene Anmeldung braucht. Gesperrt sind Variablen, über die ein Programm fremden Code nachlädt, etwa `NODE_OPTIONS`, `LD_PRELOAD` oder `PYTHONPATH`; mit ihnen lässt sich die CLI nicht erlauben.
   // "reviewEnv": [],
 
   // Umfang des Review-Materials. Gültig: `diff`, `full`. Vorgabe: `diff`. Diff seit dem letzten Push oder ganzer Quelltext; `full` setzen für ein Review des ganzen Projekts.
@@ -292,24 +292,24 @@
   // Welches Modell der automatische Lauf startet, im Ganzen und je Schwierigkeit eines Pakets.
 
   // "night": {
-    // Das Modell jeder Session des automatischen Laufs, die kein eigenes Modell hat. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell jeder Session ohne eigenes; setzen, wenn der automatische Lauf ein anderes Modell als die Vorgabe nehmen soll.
-    // "model": "claude-opus-5-5",
+    // Das Modell jeder Session des automatischen Laufs, die kein eigenes Modell hat. Vorgabe: `claude-opus-5-6`. Bestimmt das Modell jeder Session ohne eigenes; setzen, wenn der automatische Lauf ein anderes Modell als die Vorgabe nehmen soll.
+    // "model": "claude-opus-5-6",
     // "tiers": {
       // "hard": {
-        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell schwerer Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
-        // "model": "claude-opus-5-5",
+        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-6`. Bestimmt das Modell schwerer Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
+        // "model": "claude-opus-5-6",
         // Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI. Mehr Gründlichkeit kostet Zeit und Geld; setzen, wenn schwere Pakete gründlicher oder sparsamer arbeiten sollen.
         // "effort": ""
       // },
       // "medium": {
-        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell mittelschwerer Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
-        // "model": "claude-opus-5-5",
+        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-6`. Bestimmt das Modell mittelschwerer Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
+        // "model": "claude-opus-5-6",
         // Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI. Mehr Gründlichkeit kostet Zeit und Geld; setzen, wenn mittelschwere Pakete gründlicher oder sparsamer arbeiten sollen.
         // "effort": ""
       // },
       // "easy": {
-        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-5`. Bestimmt das Modell leichter Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
-        // "model": "claude-opus-5-5",
+        // Modell-ID für diese Stufe. Vorgabe: `claude-opus-5-6`. Bestimmt das Modell leichter Pakete; setzen, wenn sie ein anderes Modell als die Vorgabe bekommen sollen.
+        // "model": "claude-opus-5-6",
         // Gründlichkeit des Nachdenkens für diese Stufe, wird als --effort an die Claude-CLI gegeben. Gültig: `low`, `medium`, `high`, `xhigh`, `max`. Vorgabe: die Voreinstellung der Claude-CLI. Mehr Gründlichkeit kostet Zeit und Geld; setzen, wenn leichte Pakete gründlicher oder sparsamer arbeiten sollen.
         // "effort": ""
       // }
@@ -377,12 +377,18 @@
     // "preparationModel": "",
     // Wie viele Aufgaben eine vom Taktgeber gestartete Umsetzung höchstens bearbeitet. Werte: ab 1. Vorgabe: keine — ohne sie gilt die Grenze des Starts von Hand. Begrenzt, wie viele Aufgaben eine vom Taktgeber gestartete Umsetzung bearbeitet; setzen, wenn er je Durchgang weniger umsetzen soll als ein Start von Hand.
     // "maxTasks": 0,
+    // Die Zustimmung, dass das Kit technische Nacharbeiten selbst erledigt: Aufgaben aus dem Code-Review, aus der Sicherheitsprüfung und aus einer gescheiterten Prüfung, die sonst auf eine Freigabe warten, gibt das Kit selbst zur Umsetzung frei, und der Taktgeber setzt sie um. Vorgabe: `false`. Lässt das Kit Nacharbeiten aus seinen eigenen Prüfungen selbst freigeben und umsetzen; setzen, wenn niemand im Projekt diese Aufgaben beurteilen und einzeln freigeben soll.
+    // "followUps": false,
+    // Welcher Anteil der Kostengrenze je Tag des Taktgebers höchstens auf technische Nacharbeiten entfällt, in Prozent. Werte: 1 bis 100. Vorgabe: `100`. Begrenzt, wie viel der Kostengrenze je Tag auf Nacharbeiten entfällt, solange pacer.followUps eingeschaltet ist; setzen, wenn fachliche Arbeit am Tag Vorrang vor Nacharbeiten haben soll.
+    // "followUpsCostShare": 100,
     // Fester Abstand in Minuten, in dem der Taktgeber zusätzlich zum Ende jedes Laufs an der Reihe ist. Werte: ab 1. Vorgabe: `60`. Ändert, wie oft der Taktgeber außer am Ende eines Laufs an die Reihe kommt; setzen, wenn er öfter oder seltener nachsehen soll.
     // "intervalMinutes": 60,
     // Abstand in Minuten, in dem der Taktgeber nachsieht, ob Vorarbeit ansteht: neue Ideen, Antworten, Gesprächszüge und offene Fragen. Werte: ab 1. Vorgabe: `2`. Ändert, wie schnell der Taktgeber auf neue Ideen und Antworten reagiert; setzen, wenn er öfter oder seltener nachsehen soll.
     // "dialogMinutes": 2,
     // Der Rechner, auf dem der Taktgeber läuft, für alle Rechner des Projekts derselbe. Vorgabe: keiner — ohne ihn taktet kein Rechner. Ohne ihn taktet kein Rechner; den Rechner eintragen, auf dem der Taktgeber laufen soll.
-    // "machine": ""
+    // "machine": "",
+    // Ob der Rechner aus pacer.machine der Rechner des Projekts ist: Eingeschaltet setzt nur er Aufgaben dieses Projekts um, und die übrigen Rechner beginnen eine Umsetzung dort. Vorgabe: `false`. Lässt nur den Rechner des Taktgebers Aufgaben dieses Projekts umsetzen; setzen, wenn ein Server ohne Aufsicht der Rechner des Projekts sein soll.
+    // "projectMachine": false
   // },
 
   // "publishRun": {

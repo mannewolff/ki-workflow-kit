@@ -24,8 +24,10 @@ Schritt für Schritt bis zur ersten umgesetzten Karte führt [Die erste Stunde](
 
 Ab 6.0.0 gibt es das Kit in zwei Ausgaben:
 
-- **Community** steht unter MIT (`LICENSE`) und ist öffentlich zu beziehen.
-- **Pro** steht unter FSL-1.1-MIT (`LICENSE-PRO`) und ist für Lizenznehmer; eine Pro-Installation enthält Community in derselben Version.
+- **Community** trägt den ganzen Prozess im Gespräch mit der KI, von der Idee bis zum Veröffentlichen: Du stößt jeden Schritt selbst an. Sie steht unter MIT (`LICENSE`) und ist öffentlich zu beziehen.
+- **Pro** bringt dazu die Läufe ohne Aufsicht, die Auswertungen des Prozesses, die Gespräche zu den Projektgrundlagen und die Desktop-App. Sie steht unter FSL-1.1-MIT (`LICENSE-PRO`) und ist für Lizenznehmer; eine Pro-Installation enthält Community in derselben Version.
+
+Was zu welcher Ausgabe gehört, zeigt die Seite [Pro](https://docs.mwolff.org/pro).
 
 Die bis v5.4.0 veröffentlichten Stände bleiben unter GPL v3.
 
@@ -62,7 +64,7 @@ Gepflegt wird immer die **Quelle**, nie die Kopie unter `.claude/`:
 | `templates/workflow/<name>.md` (Kapitel) | `.claude/workflow/<name>.md` |
 | `templates/CLAUDE-Fachplan.md` | `.claude/CLAUDE-Fachplan.md` |
 | `templates/CLAUDE-Plan.md` | `.claude/CLAUDE-Plan.md` |
-| `kit/board.mjs`, `kit/night.mjs` | `.claude/kit/` |
+| `kit/board.mjs`, `kit/checks.mjs`, in Pro `kit/night.mjs` | `.claude/kit/` |
 
 Nach jeder Aenderung an einer Quelle muessen die eingebetteten Blobs in `install.mjs` neu gebacken werden:
 

@@ -18,8 +18,8 @@
  * `## Build-Dienst nachgetragen` an denselben Paketen nach und ersetzt nichts Gemeldetes (Issue
  * #1837, E5).
  *
- * Ein Teil von kit/board.mjs. Er importiert nie aus dem Einstieg, und den Runner laedt er nur
- * dynamisch (test/kit-importrichtung.test.mjs).
+ * Ein Teil von kit/board.mjs. Er importiert nie aus dem Einstieg und nie aus
+ * kit/night/ (test/kit-importrichtung.test.mjs).
  *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
@@ -28,8 +28,9 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { gitIm, volleKennung } from "./arbeitskopie.mjs";
+import { gitIm, paketeZwischen, volleKennung } from "./arbeitskopie.mjs";
 import { BoardError } from "./grundlagen.mjs";
+import { nurVomKit } from "./herkunft.mjs";
 import { markerName, markerWerte, meldungWort, projektSprache, text } from "./namen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-auslieferung.mjs.
@@ -188,6 +189,7 @@ function kommentarBauen({ e, stufe, ausgangWort, weitere }) {
  * Traegt die Karte diese Meldung schon (E14)? Mit Versuchsdatei zaehlt die Zeile `Versuch:`; ohne
  * sie, also bei der Wiederholung eines abgeschlossenen `end`, gleicher Stand mit gleichem Ausgang.
  * Der Nachtrag nennt weder Basis noch Ausgang, ihn bestimmt ohne Versuch allein der Commit.
+ * `kommentare` sind nur die des Kits (Issue #3944): Eine fremde Meldung kann ihr Verfasser wieder loeschen.
  */
 function schonGemeldet(kommentare, { sache, versuchId, sha, basis, ausgangWort }) {
   return kommentare.some(({ body }) => {
@@ -203,7 +205,7 @@ async function kartenMelden({ tracker, pakete, kommentar, sache, versuchId, sha,
   const nichtGemeldet = [];
   for (const karte of pakete) {
     try {
-      const kommentare = await tracker.kommentareStreng(karte); // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Karte fuer Karte, jede mit eigenem Ausgang (E8)
+      const kommentare = nurVomKit(await tracker.kommentareStreng(karte)); // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Karte fuer Karte, jede mit eigenem Ausgang (E8)
       if (!schonGemeldet(kommentare, { sache, versuchId, sha, basis, ausgangWort })) {
         await tracker.commentIssue(karte, kommentar, versuchId ? `${versuchId}${schluesselZusatz}-${karte}` : undefined); // eslint-disable-line no-await-in-loop -- NOSONAR S9382: siehe oben
       }
@@ -315,7 +317,6 @@ export async function deliveryEnd({ commit, base, way, outcome, model, buildResu
 
   const sha = kennung(wurzel, commit);
   const basis = kennung(wurzel, base);
-  const { paketeZwischen } = await import("../night/kitstand.mjs");
   const pakete = paketeZwischen(wurzel, basis, sha);
 
   const sprache = projektSprache(config);

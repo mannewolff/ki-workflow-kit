@@ -42,3 +42,20 @@ Review je offenem Hotfix gehört zu `push main` und läuft hier nicht.
 
 Steht `auslieferungNachholen` auf `false` oder scheitert die Abfrage, entfällt der Absatz. Ein
 Hotfix (`/hotfix-production`) prüft davon unberührt wie bisher.
+
+**Zu Schritt 7.**
+
+**Die Sicherheitsprüfung über den Release-Commit** (Issue #3724). Nur mit Build-Dienst, auf beiden
+Wegen. Hat das Nachholen schon ein Urteil für denselben Baum geliefert, entfällt der zweite Lauf,
+und ein `ja` auf dessen Ausfall gilt weiter. Derselbe Baum ist es, wenn `baum` in
+`<pfad>/.claude/sicherheit-nachweis.json` gleich der Ausgabe ist von:
+
+```bash
+git -C <pfad> rev-parse HEAD^{tree}
+```
+
+Die Schritte von `sicherheit.md` gelten hier so: „weiter mit Schritt 6“ heißt weiter mit dem Push auf
+den Prüfzweig; „kein Commit, kein Push, weiter mit Schritt 8“ heißt kein Push, kein PR, weiter mit
+Schritt 8, der Release-Commit geht mit dem Worktree; was die Datei Schritt 9 zuweist, nennt
+Schritt 12, nach einem `ja` auf den Ausfall „ohne Sicherheitsprüfung ausgeliefert“ mit dem Grund. Das
+Review je offenem Hotfix läuft auch hier nicht.

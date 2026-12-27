@@ -50,6 +50,13 @@ Er liefert das **Urteil** (`darf beginnen` oder `darf nicht beginnen` samt Grund
 
 - **`beginnen`** — weiter mit Schritt 2.
 - **`bleibt`** — stoppen, den Grund aus dem Urteil melden, die Karte nicht bewegen und nicht kommentieren.
+- **`aufDemServer`** (Pro) — der Server ist der Rechner des Projekts, hier beginnt keine Umsetzung. Für die Karte in Ready schreibt der Skill den Startauftrag; sie wird nicht bewegt und sonst nicht kommentiert:
+
+  ```bash
+  node .claude/kit/board.mjs issue start-request <id>
+  ```
+
+  Er nennt das Urteil mit dem Namen des Servers und endet; Tests schreibt er nicht. Scheitert der Aufruf, nennt er dessen Grund dazu.
 - **`backlog`** — der Kommentar, den der Auftrag unter „Kommentar fuer die Karte (woertlich)" liefert, geht unverändert ans Issue, danach zieht die Karte nach Backlog, und der Skill endet:
 
   ```bash
@@ -97,7 +104,7 @@ Gelesen wird der Auftrag aus Schritt 1; ein weiteres `issue get` braucht es nich
 - Testdatei(en) gegen das Akzeptanzkriterium schreiben — so, dass sie beim jetzigen Stand des Codes fehlschlagen (rot).
 - Keine Produktionslogik. Kein Stub, keine Mock-Implementierung, die den Test schon grün macht.
 - Bestehende Test-Muster und -Helfer des Projekts wiederverwenden.
-- Ohne Aufsicht (gesetztes `KIT_AGENT_MODEL`) gibt es keine Hintergrundarbeit: Der Hook `bash-check` weist einen Bash-Aufruf mit `run_in_background` ab (Issue #1081) — den Befehl im Vordergrund aufrufen und auf ihn warten. Interaktiv bleibt Hintergrundarbeit erlaubt.
+- **Pro.** Ohne Aufsicht (gesetztes `KIT_AGENT_MODEL`) gibt es keine Hintergrundarbeit: Der Hook `bash-check` weist einen Bash-Aufruf mit `run_in_background` ab (Issue #1081) — den Befehl im Vordergrund aufrufen und auf ihn warten. Interaktiv bleibt Hintergrundarbeit erlaubt.
 
 **Nur die Tests des Pakets laufen lassen.** Die volle Suite ist der teuerste Einzelposten einer Session — sie mehrfach zu starten, kostet Minuten und bringt nichts dazu:
 

@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import { istMensch, zerlegeAbschnitte, abschnittsTitel, CHECK_FORM_ABSCHNITTE } from "./dokumente.mjs";
 import { SPRACHEN, erkenneLabel, labelName, erkenneMarker, leseMarker, markerName, ueberschriftZeile, UEBERSCHRIFTEN,
   normUeberschrift, ueberschriftName, prozessSprache, text } from "./namen.mjs";
+import { nurVomKit } from "./herkunft.mjs";
 import { meldungBauen } from "./meldung.mjs";
 import { szenarienVerstossIn } from "./szenarien.mjs";
 import { pruefeVertraege } from "./vertraege.mjs";
@@ -178,7 +179,7 @@ export function pfadTokens(zeilen) {
     let i = 0;
     while (i < laeufe.length) {
       const auf = laeufe[i];
-      const zu = laeufe.findIndex((l, j) => j > i && l[0].length === auf[0].length);
+      const zu = laeufe.findIndex((l, j) => j > i && l[0].length === auf[0].length);  // eslint-disable-line no-loop-func -- laeuft sofort, noch in derselben Runde
       if (zu === -1) {
         i += 1;
         continue;
@@ -337,10 +338,15 @@ function freigegebenePfade(body) {
  * #1424). `Label kit:geschuetzt nicht gesetzt` gibt nie frei — dort
  * fehlt das Label, weil das Setzen scheiterte, nicht weil ein Mensch es abnahm. Ohne Treffer
  * gibt es nichts freizugeben: `false`.
+ *
+ * Es zaehlt nur ein Kommentar, den die Tafel dem Kit zuschreibt (`vonKi: true`, Issue #3940):
+ * Kommentieren darf jeder, und den Wortlaut kann jeder abschreiben. Der Aufrufer gibt `vonKi`
+ * mit. Kennzeichnet die Tafel die Herkunft nicht (GitHub, GitLab, lokale Karten), gibt kein
+ * Kommentar frei; dort nimmt der Mensch den Pfad im Text der Karte mit ` (nur genannt)` aus.
  */
 export function geschuetztFreigabe(treffer, kommentare, labels) {
   if (treffer.length === 0 || traegtLabel(labels, "geschuetzt")) return false;
-  return kommentare.some((k) => {
+  return nurVomKit(kommentare).some((k) => {
     const pfade = freigegebenePfade(k.body);
     return pfade !== null && treffer.every((t) => pfade.has(t.pfad));
   });
@@ -606,7 +612,7 @@ const MANUELLE_PRUEFUNG_ZEILE = ueberschriftZeile("manuellePruefung", 3, { anfan
 
 // Eine Entscheidungszeile im Kontext, die die Guetemess-Konvention aufhebt: Sie handelt
 // von einem Vollauf oder einer Guetemessung und beantwortet das mit `Gewaehlt: ja`.
-const GUETE_BEZUG = /vollauf|g(ü|ue)temessung|mutationspruefung|mutationspr(ü|ue)fung/i;
+const GUETE_BEZUG = /vollauf|g(ü|ue)temessung|mutationspr(ü|ue)fung/i;
 
 // Die Antwort ist das erste Wort nach dem **ersten** `Gewaehlt:` der Zeile — nicht irgendein
 // `Gewaehlt: ja` im Text. Ein Paket, das diese Regel selbst baut, zitiert den Wortlaut naemlich

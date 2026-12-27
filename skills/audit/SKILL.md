@@ -28,7 +28,7 @@ node .claude/kit/board.mjs edition gate audit
 
 ### 2. Nur mit einem Menschen
 
-**Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`) beginnt der Skill nicht: Das Ja gibt nur ein Mensch. Er meldet das in einem Satz und endet, ohne Vorschlag, ohne Sitzung des Audits und ohne Datei. Der Runner startet kein Audit.
+**Pro.** **Unbeaufsichtigt** (gesetztes `KIT_AGENT_MODEL`) beginnt der Skill nicht: Das Ja gibt nur ein Mensch. Er meldet das in einem Satz und endet, ohne Vorschlag, ohne Sitzung des Audits und ohne Datei. Der Runner startet kein Audit.
 
 ### 3. Letztes Ergebnis zeigen (nur ohne Argument)
 

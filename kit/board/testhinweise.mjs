@@ -26,7 +26,6 @@ import { escapeRegex, pruefeFachlich, pruefePlan, pruefeIssue, pruefeStapel } fr
 import { zerlegeAbschnitte, abschnittsTitel, normalisiereZeilenenden, herkunftNummern, istStapel } from "./dokumente.mjs";
 import { stufeAusTitel } from "./issue-review.mjs";
 import { erkennePraefix, erkenneUeberschrift, leseMarker, text, ueberschriftZeile } from "./namen.mjs";
-import { gesamtbild } from "./gesamtbild.mjs";
 import { vorgeschichteAktiv } from "./vorgeschichte.mjs";
 import { stichtagHinweis as stichtagText } from "./szenarien.mjs";
 
@@ -137,7 +136,7 @@ export function nennungsVerzeichnis(dateien) {
   return { endstuecke, staemme };
 }
 
-const NENNUNG_TOKEN = /[A-Za-z0-9_./-]+/g;
+const NENNUNG_TOKEN = /[\w./-]+/g;
 
 /** Punkt, Bindestrich und Schraegstrich am Tokenende gehoeren zum Satz, nicht zur Datei. */
 function ohneSatzzeichenAmEnde(token) {
@@ -261,9 +260,12 @@ export function versionierteDateien() {
  *
  * Liegt in `wurzel` die Grobspezifikation oder das Architekturdokument und traegt das Dokument
  * keinen Block zum Gesamtbild, kommt `{ art: "gesamtbild", meldung }` dazu (Issue #3004, Plan
- * #2999 E12) — kein Gate, ohne `baustein` und `test`.
+ * #2999 E12) — kein Gate, ohne `baustein` und `test`. Ob sie liegen, sagt die Option `gesamtbild`,
+ * die Funktion aus dem Pro-Teil `foundations` (Issue #3914): Der Aufrufer laedt sie, weil diese
+ * Pruefung synchron bleibt. Ohne sie, wie in Community, liest die Pruefung keines der Dokumente
+ * und meldet keinen fehlenden Block.
  */
-export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".", { szenarien = false, stichtagHinweis = false, umfang = false, festgeschrieben = false } = {}) {
+export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".", { szenarien = false, stichtagHinweis = false, umfang = false, festgeschrieben = false, gesamtbild = null } = {}) {
   // Die Karte eines Stapels hat ihre eigene Stufe (Issue #3629, Plan #3395 E17); stufeAusTitel
   // bleibt bei den Stufen der Pruefrunden, die Karte des Stapels wird nicht geprueft.
   const stufe = istStapel(title) ? "stapel" : stufeAusTitel(title);
@@ -278,7 +280,7 @@ export function pruefeForm(body, title, config = {}, dateien = [], wurzel = ".",
   const hinweise = stufe === "plan" ? pruefeTestNennung(abschnitte, normalisiereZeilenenden(body), dateien, config) : [];
   const vorgeschichte = vorgeschichteHinweis(body, stufe, config);
   if (vorgeschichte) hinweise.push(vorgeschichte);
-  const gesamtbildFehlt = gesamtbildHinweis(body, title, stufe, wurzel);
+  const gesamtbildFehlt = gesamtbild === null ? null : gesamtbildHinweis(body, title, stufe, () => gesamtbild(wurzel));
   if (gesamtbildFehlt) hinweise.push(gesamtbildFehlt);
   if (stufe === "fachlich" && stichtagHinweis) hinweise.push({ art: "szenarien-stichtag", meldung: stichtagText() });
   if (hinweise.length > 0) ergebnis.hinweise = hinweise;
@@ -332,12 +334,12 @@ function traegtGesamtbild(body) {
 
 /**
  * Der Hinweis auf einen fehlenden Block zum Gesamtbild, oder null (Issue #3004, Plan #2999 E12):
- * nur, wenn in `wurzel` mindestens eines der beiden Dokumente liegt — sie sind freiwillig.
+ * nur, wenn laut `lies`, das erst hier die Dokumente liest, mindestens eines der beiden liegt — sie sind freiwillig.
  */
-function gesamtbildHinweis(body, title, stufe, wurzel) {
+function gesamtbildHinweis(body, title, stufe, lies) {
   const inhalt = normalisiereZeilenenden(body);
   if (!gesamtbildPflicht(inhalt, title, stufe) || traegtGesamtbild(inhalt)) return null;
-  const { grobspezifikation, architektur } = gesamtbild(wurzel);
+  const { grobspezifikation, architektur } = lies();
   if (!grobspezifikation.vorhanden && !architektur.vorhanden) return null;
   return { art: "gesamtbild", meldung: text(TEXTE, "gesamtbildFehlt") };
 }

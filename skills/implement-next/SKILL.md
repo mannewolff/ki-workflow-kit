@@ -7,10 +7,10 @@ user-invocable: true
 
 # Implement Next
 
-Kapitel interaktiv: documents, implementation
+Kapitel interaktiv: documents, implementation, server
 Kapitel unbeaufsichtigt: documents, implementation, runner
 
-Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, implementation`, unbeaufsichtigt `Geladen: Kern, documents, implementation, runner`.
+Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, documents, implementation, server`, unbeaufsichtigt `Geladen: Kern, documents, implementation, runner`.
 
 Ersetzt Schritt 5 durch eine feinere Gangart: **Genau ein** Ready-Issue wird vollständig umgesetzt, lokal committet und nach In review verschoben — danach endet der Skill. Welches Issue, entscheidet das Argument: mit `#N` ist es verbindlich vorgegeben, ohne Argument ist es das oberste in Ready. Kernbaustein des unbeaufsichtigten Betriebs (der Runner startet pro Issue eine frische Session mit `/implement-next #N`), interaktiv genauso nutzbar („mach genau eins").
 
@@ -57,6 +57,13 @@ Der Auftrag liefert in einem Zug das **Urteil** (`darf beginnen` oder `darf nich
 
 - **`beginnen`** — weiter mit Schritt 1.
 - **`bleibt`** — die Karte wird nicht bewegt und nicht kommentiert. Der Skill meldet den Grund aus dem Urteil; liegt die Karte nicht (mehr) in Ready, mit der Meldung oben. Mit Argument endet er damit ergebnislos, ohne Argument geht er zum nächsten Ready-Issue.
+- **`aufDemServer`** (Pro) — der Server ist der Rechner des Projekts, hier beginnt keine Umsetzung (Regel `R-server-start-request`). Für die Karte in Ready schreibt der Skill den Startauftrag; sie wird nicht bewegt und sonst nicht kommentiert:
+
+  ```bash
+  node .claude/kit/board.mjs issue start-request <id>
+  ```
+
+  Er nennt das Urteil mit dem Namen des Servers und endet, mit und ohne Argument. Scheitert der Aufruf, nennt er dessen Grund dazu.
 - **`backlog`** — die Karte ist keine Umsetzungsaufgabe oder trägt eine offene Frage an einen Menschen. Der Kommentar, den der Auftrag unter „Kommentar fuer die Karte (woertlich)" liefert, geht unverändert ans Issue, danach zieht die Karte nach Backlog:
 
   ```bash
@@ -103,7 +110,9 @@ node .claude/kit/board.mjs issue move <id> in_progress
 
 **Pro.** **In einer Paket-Arbeitskopie.** Ist `KIT_PACKAGE_WORKTREE=1` gesetzt, setzt der Runner das Paket gleichzeitig mit anderen in einer eigenen Arbeitskopie um, und die Karte bleibt bis zur Übernahme in Ready (Plan #1404, E5, E18). Dann gilt dreierlei anders: Der Skill zieht die Karte **nicht** nach In progress (dieser Schritt entfällt), er committet in Schritt 5 auf den losgelösten Kopf der Arbeitskopie, ohne einen Branch anzulegen oder zu wechseln, und er meldet in Schritt 6 mit `issue report <id> … --no-move`. `--no-move` legt den Bericht ab, ohne die Karte zu ziehen, und nimmt den Start der Arbeitskopie aus `KIT_PACKAGE_BASE` als Bezugspunkt für Laufzeile und Commit-Suche; beide Variablen setzt der Runner, die Session nie.
 
-**Pro.** **Behebung einer Fundkarte.** Ist `KIT_FINDING_FIX=1` gesetzt, behebt der Veröffentlichungslauf eine Karte mit `kit:review-finding` aus seiner ersten Runde; nach Ready zieht das Kit sie nie, der Runner hat sie aus dem Backlog nach In progress gezogen. Dann erwartet `issue brief <id>` die Karte in In progress, die Meldung „liegt nicht (mehr) in Ready“ aus Schritt 0 gilt nicht, und Schritt 1 entfällt. Die Variable setzt der Runner, die Session nie.
+**Pro.** **Behebung einer Fundkarte.** Ist `KIT_FINDING_FIX=1` gesetzt, behebt der Veröffentlichungslauf eine Karte mit `kit:review-finding` aus seiner ersten Runde; auf diesem Weg zieht das Kit sie nie nach Ready (anders als eine technische Nacharbeit, die das Kit nach Zustimmung selbst freigibt: Regel `R-stop-go`, ausgeführt als R-pacer-follow-ups im Kapitel `remote-operation`), der Runner hat sie aus dem Backlog nach In progress gezogen. Dann erwartet `issue brief <id>` die Karte in In progress, die Meldung „liegt nicht (mehr) in Ready“ aus Schritt 0 gilt nicht, und Schritt 1 entfällt. Die Variable setzt der Runner, die Session nie.
+
+**Pro.** **Fortsetzung am erschöpften Kontingent.** Ist `KIT_SESSION_RESUME=1` gesetzt, endete die vorige Sitzung zu dieser Karte am erschöpften Kontingent, und der Runner setzt die begonnene Aufgabe nach dem Warten fort (Kapitel `server`, „Warten auf Kontingent“). Der Auftrag nennt das in einer Zeile `Fortsetzung:`. Die Session setzt auf dem Stand der Arbeitskopie fort, den die vorige hinterließ, statt neu zu beginnen. Außerhalb einer Paket-Arbeitskopie erwartet `issue brief <id>` die Karte dann in In progress, und Schritt 1 entfällt; nennt der Auftrag `Spalte: ready`, endete die vorige Sitzung vor dem Zug, und Schritt 1 läuft wie sonst. In einer Paket-Arbeitskopie bleibt die Karte in Ready, und Schritt 1 entfällt. Die Variable setzt der Runner, die Session nie.
 
 ### 2. Issue vollständig lesen
 
@@ -124,8 +133,8 @@ Gelesen wird der Auftrag aus Schritt 0. Er trägt Aufgabe, Kommentare und Zusamm
 - Lang laufende Build-, Test- und Mutationstest-Kommandos (`mvn verify`, PIT, Testcontainers-ITs) mit explizit gesetztem, großzügigem Timeout aufrufen statt mit dem generischen Default — siehe die Timeout-Leitplanke in Regel `R-guardrail-generous-timeout`.
 - Einen im Hintergrund gestarteten Pflichtcheck vor Abschluss des Berichts immer aktiv abwarten — nie mit einer bloßen Ankündigung wie "ich melde mich, sobald der Lauf durch ist" enden, siehe die Leitplanke zum Hintergrund-Check in Regel `R-guardrail-waiting`.
 - Allgemeiner, und darum die Regel hinter der Zeile davor: **Keine Session endet mit laufender eigener Arbeit** — gleich welcher, nicht nur bei einem Pflichtcheck. Wer einen langen Lauf angestossen hat, wartet auf sein Ergebnis oder bricht ihn ab und meldet den Abbruch als Fehlschlag; eine Schlussmeldung, die nur sagt, dass noch gewartet wird, ist kein Abschluss, sondern der Fehlschlag selbst (Issue #754). Wer wartet, prueft dabei zweierlei: ob das Ergebnis da ist und ob der Lauf **noch existiert** — eine Warteschleife ohne die zweite Pruefung wartet im Fehlerfall ihre volle Laenge ab, und ein Lauf, den es nicht mehr gibt, ist ein Fehlschlag und wird als solcher gemeldet, nicht als Zeitablauf (Issue #983).
-- Ohne Aufsicht (gesetztes `KIT_AGENT_MODEL`) gibt es keine Hintergrundarbeit: Der Hook `bash-check` weist einen Bash-Aufruf mit `run_in_background` ab (Issue #1081) — den Befehl im Vordergrund aufrufen und auf ihn warten. Interaktiv bleibt Hintergrundarbeit erlaubt.
-- Meldet `checks.mjs run` `Pruefung festgefahren:` (Exitcode 3), endet die Sitzung ohne weitere Änderung: kein Fix, kein weiterer Lauf, kein Commit, kein Bericht. Die Bremse greift nur unbeaufsichtigt; den Rest — Stash, Vermerk `## Nachtlauf: an einer Pruefung festgefahren`, Backlog — übernimmt der Runner. Interaktiv meldet derselbe Lauf nur `Hinweis: festgefahren an …`, und der Mensch entscheidet.
+- **Pro.** Ohne Aufsicht (gesetztes `KIT_AGENT_MODEL`) gibt es keine Hintergrundarbeit: Der Hook `bash-check` weist einen Bash-Aufruf mit `run_in_background` ab (Issue #1081) — den Befehl im Vordergrund aufrufen und auf ihn warten. Interaktiv bleibt Hintergrundarbeit erlaubt.
+- **Pro.** Meldet `checks.mjs run` `Pruefung festgefahren:` (Exitcode 3), endet die Sitzung ohne weitere Änderung: kein Fix, kein weiterer Lauf, kein Commit, kein Bericht. Die Bremse greift nur unbeaufsichtigt; den Rest — Stash, Vermerk `## Nachtlauf: an einer Pruefung festgefahren`, Backlog — übernimmt der Runner. Interaktiv meldet derselbe Lauf nur `Hinweis: festgefahren an …`, und der Mensch entscheidet.
 - Nach jedem erledigten Punkt des Akzeptanzkriteriums eine eigene Ausgabezeile `FORTSCHRITT: AK<n> — <halber Satz>` schreiben, in laufendem Text waehrend der Arbeit und nicht am Ende gesammelt. `<n>` ist die Position des Punkts in der Aufzaehlung unter `## Akzeptanzkriterium`, ohne den Block `### Manuelle Pruefung` — die Kriterien sind im Vier-Abschnitt-Format unnummeriert. Grund: Am Zeitlimit wird die Sitzung gekillt, und nur was sie unterwegs gesagt hat, steht nach dem Ende des Laufs im Protokoll.
 
 **Nur die Tests des Pakets laufen lassen.** Die volle Suite ist der teuerste Einzelposten einer Session — sie mehrfach zu starten, kostet Minuten und bringt nichts dazu:

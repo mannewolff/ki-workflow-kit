@@ -29,10 +29,10 @@
 
 // Der Katalog der Einstellungsarten (Issue #2595, Plan #2593 E1), weitergereicht fuer jeden, der
 // die Namenstabelle schon laedt.
-// Ein Import, kein zweiter: kit/settings.mjs schreibt genau eine Nennung des Nachbarn um.
-import { EINSTELLUNGEN, artVon } from "./config-arten.mjs";
+// kit/settings.mjs schreibt beide Nennungen des Nachbarn auf die eingebettete Fassung um.
+import { EINSTELLUNGEN } from "./config-arten.mjs";
 
-export { artVon };
+export { artVon } from "./config-arten.mjs";
 
 /** Je Pfad des Schemas der englische Name seines letzten Glieds. */
 export const SCHLUESSEL = Object.freeze({
@@ -218,9 +218,14 @@ export const SCHLUESSEL = Object.freeze({
   "taktgeber.vorarbeitSeit": "preparationSince",
   "taktgeber.vorarbeitModell": "preparationModel",
   "taktgeber.hoechstzahl": "maxTasks",
+  // Nacharbeiten selbst erledigen und ihr Anteil an der Tagesgrenze (Issue #3784, Plan #3782 A1, A2).
+  "taktgeber.nacharbeiten": "followUps",
+  "taktgeber.nacharbeitenAnteil": "followUpsCostShare",
   "taktgeber.tageskostenUsd": "dailyCostUsd",
   "taktgeber.abstandMinuten": "intervalMinutes",
   "taktgeber.rechner": "machine",
+  // Der Rechner des Projekts (Issue #3798, Plan #3796 E1).
+  "taktgeber.rechnerDesProjekts": "projectMachine",
   "taktgeber.dialogMinuten": "dialogMinutes",
   // Der Veroeffentlichungslauf (Issue #2697, Plan #2642 E3): Endzeit und Kostendeckel je Lauf.
   veroeffentlichungsLauf: "publishRun",

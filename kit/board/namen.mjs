@@ -225,6 +225,18 @@ export function erkenneLabel(name) {
   return typeof name === "string" ? LABEL_SACHE.get(name) ?? null : null;
 }
 
+/**
+ * Ob die Karte eine Fundkarte ist: `kit:review-finding` (Code-Review) oder `kit:fidelity-finding`
+ * (Auftragstreue), gleich in welcher Sprache (Issue #3785, Plan #3782). Altkarten der Auftragstreue
+ * tragen noch `kit:review-finding` und gelten darum weiter. `labels` sind Namen oder `{ name }`.
+ */
+export function istFundkarte(karte) {
+  return (karte?.labels ?? []).some((l) => {
+    const sache = erkenneLabel(typeof l === "string" ? l : l?.name);
+    return sache === "reviewFinding" || sache === "fidelityFinding";
+  });
+}
+
 /** Die Art des Titel-Praefixes am Anfang des Titels, gleich in welcher Sprache; sonst `null`. */
 export function erkennePraefix(titel) {
   if (typeof titel !== "string") return null;
@@ -286,6 +298,24 @@ export const MARKER = Object.freeze({
   // Die Abweisung eines Funds durch den Menschen (Issue #2539, Plan #2533 E6): Ein Kommentar,
   // der damit beginnt, an einer Karte in Done haelt denselben Fund kuenftig zurueck.
   abgewiesen: eintrag("Abgewiesen:", "Rejected:"),
+  // Das Aufraeumen des Backlogs (Issue #3741, Plan #3737 E9, E10): der Kommentar an einer Aufgabe, die
+  // das Kit selbst nach Done zieht, mit dem Stand, an dem es gemessen hat, und die Zeile der
+  // zusammengefuehrten Aufgabe mit ihren Ursprungsaufgaben.
+  aufgeraeumt: eintrag("## Aufgeräumt", "## Cleaned up"),
+  geprueftStand: eintrag("Geprüfter Stand:", "Checked state:"),
+  zusammengefuehrtAus: eintrag("Zusammengeführt aus:", "Merged from:"),
+  // Die Ursache dieser Aufgabe in Worten (Issue #3743, E7); `Ursache:` nennt dagegen ein Pruefkommando.
+  gemeinsameUrsache: eintrag("Gemeinsame Ursache:", "Shared cause:"),
+  // Die Karten fuer einen Menschen (Issue #3886, Plan #3884 A7, A8, A10, A14, E5): die Entscheidung der KI,
+  // die Frage, die sich ohne Antwort erledigt hat, das Weitergeben, darunter Schluessel und Abdruck des
+  // Eintrags; `Aus Meldung:` steht im Kontext der Aufgabe, die aus einem Eintrag entstand. `Version:` ist
+  // schon die der Veroeffentlichung, darum heisst der Abdruck englisch `Entry version:`.
+  kiEntschieden: eintrag("## KI hat entschieden", "## AI has decided"),
+  erledigteFrage: eintrag("## Erledigte Frage", "## Settled question"),
+  anSupportWeitergegeben: eintrag("## An den Support weitergegeben", "## Passed on to support"),
+  eintrag: eintrag("Eintrag:", "Entry:"),
+  fassung: eintrag("Fassung:", "Entry version:"),
+  ausMeldung: eintrag("Aus Meldung:", "From notice:"),
   // Eine Karte, die der Veroeffentlichungslauf aus dem Stand genommen hat (Issue #2701, Plan #2642
   // E7): Grund und je Commit eine Patch-Kennung im Kommentar `## Veröffentlichungslauf`. Daran
   // lassen kit/night/kartenpruefung.mjs und kit/worktree.mjs ihre Commits aus.
@@ -393,10 +423,20 @@ export const MARKER = Object.freeze({
   // mit dem Schluessel `begonnen` oder `eingearbeitet`; die App liest den Kommentar.
   einarbeitungAntwort: eintrag("## Einarbeitung der Antwort", "## Answer being processed"),
   antwortenListe: eintrag("Antworten:", "Answers:"),
+  // Der Hinweis an einer Karte fuer einen Menschen, dass eine Antwort nicht zaehlt, weil die Tafel die
+  // Berechtigung nicht belegt (Issue #4032); `Antwort auf:` nennt die Kennung der Rueckfrage, daran steht er je Rueckfrage nur einmal.
+  antwortHinweis: eintrag("## Hinweis zur Antwort", "## Note on the answer"),
+  antwortAuf: eintrag("Antwort auf:", "Answer to:"),
   // Der Grund, warum der Taktgeber nicht vorbereitet, im Kommentar `## Taktgeber` (Issue #3513,
   // Plan #3510 A6, E9): `Grund: <Schluessel>` (`WARTE_GRUENDE` in kit/board/dialog.mjs) und `Weiter: <Zeit>`.
   warteGrund: eintrag("Grund:", "Reason:"),
   weiterAb: eintrag("Weiter:", "Resumes:"),
+  // Die Fassung, in der ein Mensch eine Aufgabe freigegeben hat (Issue #3715): kit/board/dokumente.mjs
+  // schreibt den Vermerk beim Zug nach Ready, `issue brief` und der Runner pruefen ihn vor jedem Beginn.
+  freigegebeneFassung: eintrag("## Freigegebene Fassung", "## Approved version"),
+  // Der Start von Hand, den der Rechner des Projekts uebernimmt (Issue #3804, Plan #3796 E2): Auftrag
+  // des eigenen Rechners und Antwort des Servers. kit/board/dokumente.mjs schreibt und liest ihn.
+  startauftrag: eintrag("## Startauftrag", "## Start request"),
   // Der Anstoss des Menschen, eine Sache vorzubereiten, als Kommentar (Issue #3592, Plan #3581 E4).
   vorbereitenLassen: eintrag("## Vorbereiten lassen", "## Prepare this"),
   // Die Meldungen zu Commit, Uebertragung und Veroeffentlichung, die kanban-kit je Zeilenanfang
@@ -408,6 +448,16 @@ export const MARKER = Object.freeze({
   buildNachgetragen: eintrag("## Build-Dienst nachgetragen", "## Build service recorded"),
   veroeffentlichung: eintrag("## Veröffentlichung", "## Release"),
   versuch: eintrag("Versuch:", "Attempt:"),
+  // Die Nacharbeiten, die das Kit nach Zustimmung selbst freigibt (Issue #3785, Plan #3782 A5, A7,
+  // E6): der Vermerk der Freigabe mit Zeitpunkt, Fund und Kosten des Tages, der Fall fuer den
+  // Support und der Halt an Anteil oder Tagesgrenze. `Versuch:` oben zaehlt die Freigaben.
+  nacharbeitFreigegeben: eintrag("## Nacharbeit freigegeben", "## Follow-up approved"),
+  brauchtSupport: eintrag("## Braucht den Support", "## Needs support"),
+  nacharbeitenAngehalten: eintrag("## Nacharbeiten angehalten", "## Follow-ups paused"),
+  freigegeben: eintrag("Freigegeben:", "Approved:"),
+  fund: eintrag("Fund:", "Finding:"),
+  kostenHeute: eintrag("Kosten heute:", "Cost today:"),
+  grenzeErreicht: eintrag("Grenze erreicht:", "Limit reached:"),
   basis: eintrag("Basis:", "Base:"),
   weg: eintrag("Weg:", "Way:"),
   buildDienst: eintrag("Build-Dienst:", "Build service:"),
@@ -871,7 +921,7 @@ export const ALTNAMEN = Object.freeze({
     issue: Object.freeze({ melden: "report", stand: "run-state", auftrag: "brief", ursprung: "origin",
       "check-geschuetzt": "check-protected", vorgeschichte: "history", fragen: "questions" }),
     code: Object.freeze({ schutz: "protection" }),
-    "issue-review": Object.freeze({ pruefauftrag: "review-brief" }),
+    "issue-review": Object.freeze({ pruefauftrag: "review-brief", arten: "kinds" }),
     nightrun: Object.freeze({ melden: "report" }),
     session: Object.freeze({ melden: "report" }),
     hook: Object.freeze({ "bash-pruefen": "bash-check" }),

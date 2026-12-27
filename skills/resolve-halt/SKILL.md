@@ -100,4 +100,4 @@ Die Entscheidung entsteht nur aus dem, was der Mensch in seinem eigenen Zug als 
 - `app decide` nie aufrufen — das tut allein der Klick des Menschen in der App. Ausgenommen ist der Board-Dialog, dort mit der Entscheidung des Menschen aus seinem Zug.
 - `/requirement` nicht selbst starten — daraus wird `art: "anforderung"` im Block.
 - Keinen Durchlauf starten oder fortsetzen und keine Datei im Projekt ändern.
-- Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen.
+- **Pro.** Unbeaufsichtigt (`KIT_AGENT_MODEL` gesetzt) ohne `KIT_DIALOG=board`: nicht beginnen.

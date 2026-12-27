@@ -25,10 +25,10 @@ import { join } from "node:path";
 const PRO_SEITE = Object.freeze({ de: "https://docs.mwolff.org/pro", en: "https://docs.mwolff.org/en/pro" });
 
 /**
- * Die Pro-Funktionen, vor die ein Skript `edition gate` stellt (E4). Runner, Kette, Prueflauf,
- * die Vorbereitung von `push main` und der Vergleich der Pruefbereiche sind seit Issue #2012
- * Community (Plan #2008 A7) und haben kein Tor mehr; `doctor` und das eigene Aktualisieren
- * `update` sind seit Issue #2014 Pro, das gleichzeitige Umsetzen `parallel` seit Issue #2015, die
+ * Die Pro-Funktionen, vor die ein Skript `edition gate` stellt (E4). Laeufe ohne Aufsicht `runner`,
+ * die Auswertungen `effort`, `effectiveness` und `findings` und die Gespraeche zu den
+ * Projektgrundlagen `grill` und `architecture` gehoeren zu Pro (Issue #3910, Plan #3905).
+ * `doctor` und das eigene Aktualisieren `update` sind seit Issue #2014 Pro, das gleichzeitige Umsetzen `parallel` seit Issue #2015, die
  * Pruefplaetze je Rechner `check-slots` seit Issue #2016, die Uebernahme des Urteils des
  * Build-Diensts in `push main` `build-verdict` seit Issue #2017, `hotfix` und das Zurueckkehren
  * `rollback` seit Issue #2053 (Plan #2038 A5), der Taktgeber `pacer` seit Issue #2439 (Plan #2427 A10),
@@ -37,19 +37,45 @@ const PRO_SEITE = Object.freeze({ de: "https://docs.mwolff.org/pro", en: "https:
  * ueber den Bestand `audit` seit Issue #3354 (Plan #3348 E1), die Aufnahme einer Fundliste `intake`
  * seit Issue #3631 (Plan #3395 E13).
  */
-export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback", "pacer", "code-review-auto", "hosting", "audit", "intake"]);
+export const PRO_FUNKTIONEN = Object.freeze(["app", "doctor", "update", "parallel", "check-slots", "build-verdict", "hotfix", "rollback", "pacer", "code-review-auto", "hosting", "audit", "intake", "runner", "effort", "effectiveness", "findings", "grill", "architecture"]);
 
 /**
  * Die Pro-Einstellungen (E3) mit englischem Namen, als Pfad in der Config oder als Name einer
- * Umgebungsvariable. Paarungen, Pruefstufen, die uebrigen `night.*`, `checkRun` und
- * `KIT_PLAN_REVIEWER` sind seit Issue #2012 Community; `night.concurrentPackages` gehoert seit
- * Issue #2015 zum Pro-Teil `parallel`, `KIT_FULL_CHECKS_MAX` und `KIT_FULL_CHECKS_DIR` seit Issue
+ * Umgebungsvariable. Paarungen, Pruefstufen und `KIT_PLAN_REVIEWER` sind Community, ebenso
+ * `night.models` und `night.stuckAfter`, die auch begleitete Schritte lesen; was nur Laeufe ohne
+ * Aufsicht und die Auswertungen lesen, gehoert zu Pro (Issue #3910, Plan #3905 E1).
+ * `night.concurrentPackages` gehoert seit Issue #2015 zum Pro-Teil `parallel`, `KIT_FULL_CHECKS_MAX` und `KIT_FULL_CHECKS_DIR` seit Issue
  * #2016 zum Pro-Teil `check-slots`, `hotfixMinutes` und `runsInstance` seit Issue #2050 zu Hotfix und
  * Zurueckkehren, `hosting` und `pacer.dialogMinutes` seit Issue #2524 zum Fernbetrieb (Plan #2521
  * E20), `pacer.preparation` und `pacer.preparationModel` seit Issue #3591 zur Vorarbeit des
  * Taktgebers. Weitere Namen, die eine Pro-Erweiterung uebergeht, reicht der Aufrufer als `zusaetzlich`.
  */
-export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT_FULL_CHECKS_MAX", "KIT_FULL_CHECKS_DIR", "hotfixMinutes", "runsInstance", "pacer", "hosting", "pacer.dialogMinutes", "pacer.preparation", "pacer.preparationModel"]);
+export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT_FULL_CHECKS_MAX", "KIT_FULL_CHECKS_DIR", "hotfixMinutes", "runsInstance", "pacer", "hosting", "pacer.dialogMinutes", "pacer.preparation", "pacer.preparationModel",
+  "night.chain", "night.model", "night.tiers", "night.tierRule", "night.status", "night.implementationNightMin", "night.implementationCostUsd",
+  "night.goalImplementationMin", "night.logRetentionDays", "checkRun", "effectiveness", "findings"]);
+
+/**
+ * Die Pro-Einstellungen, die in einer eingelesenen Config deutsch heissen: englischer Pfad ->
+ * deutscher Pfad. Dieser Teil kennt die Namenstabelle nicht (nur `node:*`); ein Test vergleicht die
+ * Paare mit SCHLUESSEL aus kit/board/config-namen.mjs.
+ */
+export const PRO_EINSTELLUNGEN_DEUTSCH = Object.freeze({
+  pacer: "taktgeber",
+  hosting: "fernbetrieb",
+  "pacer.dialogMinutes": "taktgeber.dialogMinuten",
+  "pacer.preparation": "taktgeber.vorarbeit",
+  "pacer.preparationModel": "taktgeber.vorarbeitModell",
+  "night.chain": "night.kette",
+  "night.model": "night.modell",
+  "night.tiers": "night.stufen",
+  "night.tierRule": "night.stufenRegel",
+  "night.status": "night.stand",
+  "night.goalImplementationMin": "night.zielUmsetzungMin",
+  "night.logRetentionDays": "night.protokollFristTage",
+  checkRun: "pruefLauf",
+  effectiveness: "wirksamkeit",
+  findings: "befunde",
+});
 
 /**
  * Die Pro-Teile (E1), Pfade relativ zum Repo des Kits. `dateien` sind feste Dateien, die erste
@@ -58,9 +84,9 @@ export const PRO_EINSTELLUNGEN = Object.freeze(["night.concurrentPackages", "KIT
  * `installiert: false` kennzeichnet einen Teil ohne installierte Datei: Er kommt als Download
  * (`STAMPED_DOWNLOADS` in tools/sync-blobs.mjs), `proVorhanden` gilt fuer ihn nicht.
  *
- * Runner, die Auswertungen `effort`, `effectiveness` und `findings` und der Vergleich der
- * Pruefbereiche sind seit Issue #2012 Community (Plan #2008 A1); die Auswertungen startet
- * `pro run` weiter ueber die Liste `AUSWERTUNGEN` in kit/board/pro.mjs (E3). `doctor` und das
+ * Ein Pfad darf zu mehreren Teilen gehoeren: `runner` nennt kit/night/ und seine Texte als Ganzes,
+ * `parallel`, `card-check`, `pacer` und `hosting` nennen daraus die Dateien, die sie einzeln laden.
+ * `auswertung: true` kennzeichnet die Auswertungen, die `pro run` startet. `doctor` und das
  * eigene Aktualisieren samt Projektliste sind seit Issue #2014 Pro (Plan #2008 A2), das
  * gleichzeitige Umsetzen mehrerer Pakete in eigenen Arbeitskopien seit Issue #2015 (A3), die
  * Plaetze fuer volle Prueflaeufe je Rechner seit Issue #2016 (A3, E1), das Urteil des
@@ -83,7 +109,7 @@ export const PRO_TEILE = Object.freeze({
   }),
   // Die Achse `app` fuer die Desktop-App (Issue #1898, Plan #1895 A11), installiert mit Pro.
   app: Object.freeze({
-    dateien: Object.freeze(["kit/board/app.mjs", "kit/board/vorhaben.mjs", "kit/texte/board-app.mjs"]),
+    dateien: Object.freeze(["kit/board/app.mjs", "kit/board/app-karten.mjs", "kit/board/kommentar-anzeige.mjs", "kit/board/vorhaben.mjs", "kit/texte/board-app.mjs"]),
     muster: Object.freeze([]),
   }),
   // Die Achse `doctor` (Issue #2014, Plan #2008 A2).
@@ -94,6 +120,40 @@ export const PRO_TEILE = Object.freeze({
   // Die Achse `update`: Projekt, alle Projekte und die Projektliste (Issue #2014, Plan #2008 A2).
   update: Object.freeze({
     dateien: Object.freeze(["kit/board/update.mjs", "kit/board/projektliste.mjs", "kit/texte/board-update.mjs"]),
+    muster: Object.freeze([]),
+  }),
+  // Die Achse `runner`: Laeufe ohne Aufsicht mit ihren Texten und Startskripten (Issue #3912, Plan #3905 A1).
+  // `kit/bin/checkrun.sh` gehoert nicht dazu, es startet nur den Prueflauf.
+  runner: Object.freeze({
+    dateien: Object.freeze(["kit/night.mjs", "kit/bin/runner.sh", "kit/bin/chain.sh", "kit/bin/check.sh", "kit/bin/pacer.sh", "kit/bin/publish-run.sh"]),
+    muster: Object.freeze(["kit/night/", "kit/texte/night-*.mjs"]),
+  }),
+  // Die Auswertungen `effort`, `effectiveness` und `findings` (Issue #3913, Plan #3905 A1). Die Artenliste
+  // der Funde braucht jedes Review; sie liegt in kit/board/arten.mjs und gehoert zu Community (E5).
+  effort: Object.freeze({
+    dateien: Object.freeze(["kit/effort.mjs", "kit/texte/effort.mjs"]),
+    muster: Object.freeze([]),
+    auswertung: true,
+  }),
+  effectiveness: Object.freeze({
+    dateien: Object.freeze(["kit/effectiveness.mjs"]),
+    muster: Object.freeze([]),
+    auswertung: true,
+  }),
+  findings: Object.freeze({
+    dateien: Object.freeze(["kit/findings.mjs", "kit/texte/findings.mjs"]),
+    muster: Object.freeze([]),
+    auswertung: true,
+  }),
+  // Das Gesamtbild aus Grobspezifikation und Architekturdokument fuer die Planung, `board.mjs overview` und der
+  // Hinweis der Formpruefung (Issue #3914, Plan #3905 A1). Die Dateinamen der Dokumente stehen in
+  // kit/board/grundlagen.mjs und gehoeren zu Community. Dazu die Gespraeche der Skills /grill und
+  // /architecture, deren SKILL.md als Einstieg mit Tor in Community bleibt (Issue #3916, A6).
+  foundations: Object.freeze({
+    dateien: Object.freeze([
+      "kit/board/gesamtbild.mjs", "kit/texte/board-gesamtbild.mjs",
+      "skills/grill/conversation.de.md", "skills/grill/conversation.en.md", "skills/architecture/conversation.md",
+    ]),
     muster: Object.freeze([]),
   }),
   // Die Achse `parallel`: das gleichzeitige Umsetzen im Runner (Issue #2015, Plan #2008 A3).
@@ -170,6 +230,21 @@ export const PRO_TEILE = Object.freeze({
   }),
 });
 
+/**
+ * Die Einstiege, an deren Stelle Community die Ersatzdatei kit/pro-hinweis.mjs traegt, wenn der
+ * Installer sie nicht mitbringt: Dateiname unter `.claude/kit/` -> Pro-Funktion der Meldung
+ * (Issue #3911, Plan #3905 A4).
+ */
+export const PRO_EINSTIEGE = Object.freeze({
+  "night.mjs": "runner",
+  "effort.mjs": "effort",
+  "effectiveness.mjs": "effectiveness",
+  "findings.mjs": "findings",
+});
+
+/** Die Kennung der Ersatzdatei, ihre Zeile nach der Lizenzkennung. SYNC: Zeile 2 in kit/pro-hinweis.mjs. */
+export const ERSATZ_KENNUNG = "// claude-workflow-kit pro-hinweis";
+
 /** Die Beigaben, die allein Pro ausliefert: der Lizenztext von Pro (Plan #1918, E11). */
 export const PRO_BEIGABEN = Object.freeze(["LICENSE-PRO"]);
 
@@ -233,6 +308,26 @@ export function uebergangeneEinstellungen(config, { env = process.env, zusaetzli
   const gesetzt = PRO_EINSTELLUNGEN.filter((name) => eingestellt(wert(name)));
   const imBlock = (name) => gesetzt.some((block) => name.startsWith(`${block}.`));
   return [...gesetzt.filter((name) => !imBlock(name)), ...zusaetzlich];
+}
+
+/** Eine Kopie von `block` ohne den Wert am Pfad `teile`; ohne ihn `block` selbst. */
+function ohnePfad(block, [name, ...rest]) {
+  if (!istObjekt(block) || !Object.hasOwn(block, name)) return block;
+  if (rest.length > 0) return { ...block, [name]: ohnePfad(block[name], rest) };
+  const { [name]: _, ...uebrig } = block;
+  return uebrig;
+}
+
+/**
+ * Die Config, wie sie in dieser Ausgabe wirkt (Issue #3910, Plan #3905 E1, E2): in `community` ohne
+ * die Pro-Einstellungen, gleich ob sie englisch (`night.tiers`) oder deutsch (`night.stufen`) da
+ * stehen, sonst `config` unveraendert. Die Eingabe wird nicht veraendert.
+ */
+export function wirksameEinstellungen(config, art) {
+  if (art !== "community") return config;
+  return PRO_EINSTELLUNGEN.filter((name) => !UMGEBUNGS_NAME.test(name))
+    .flatMap((name) => [name, PRO_EINSTELLUNGEN_DEUTSCH[name] ?? name])
+    .reduce((rest, pfad) => ohnePfad(rest, pfad.split(".")), config);
 }
 
 /** Die Zeile der uebergangenen Einstellungen (E9): ohne Namen keine, sonst Schluessel und Namen. */

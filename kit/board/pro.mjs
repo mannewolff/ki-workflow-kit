@@ -2,9 +2,9 @@
 /**
  * board/pro.mjs — der Lader der Pro-Teile (Issue #1855, Plan #1853 E1, E2): die Liste aus board/ausgabe.mjs
  * `PRO_TEILE`, die Ladepruefung `proVorhanden`, das Laden `proLaden` und der Befehl `pro`
- * mit `pro run <auswertung> -- <argumente>` und `pro list`. Die Auswertungen, die `pro run`
- * startet, sind seit Issue #2012 Community und stehen in der eigenen Liste `AUSWERTUNGEN`
- * (Plan #2008 E3); `pro run` bleibt ihr Aufruf, weil Skills und Runner ihn so nennen.
+ * mit `pro run <auswertung> -- <argumente>` und `pro list`. `pro run` startet die Pro-Teile mit
+ * `auswertung: true`; in Community nennt es Pro in einer Zeile, und der Schritt laeuft weiter
+ * (Issue #3913, Plan #3905 A4).
  *
  * Das Kit laeuft interaktiv ohne die Pro-Teile (#1814). Diese Datei ist die eine Stelle, die
  * weiss, was ein Pro-Teil ist und ob er in der installierten Kopie liegt. Sie selbst gehoert
@@ -23,7 +23,7 @@
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -31,15 +31,15 @@ import { spawnSync } from "node:child_process";
 import { configWurzel, fail, out, readWorkflowConfig } from "./grundlagen.mjs";
 import { prozessSprache, text } from "./namen.mjs";
 import { mitEnglischenNamen } from "./config-namen.mjs";
-import { ausgabe, proMeldung, PRO_FUNKTIONEN, PRO_TEILE, uebergangeneEinstellungen, uebergangenZeile } from "./ausgabe.mjs";
+import { ausgabe, ERSATZ_KENNUNG, proMeldung, PRO_FUNKTIONEN, PRO_TEILE, uebergangeneEinstellungen, uebergangenZeile, wirksameEinstellungen } from "./ausgabe.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-pro.mjs.
 import { TEXTE } from "../texte/board-pro.mjs";
 
 export { TEXTE };
 // Die Listen der Pro-Teile liegen in board/ausgabe.mjs, damit der Installer sie laden kann (Plan #1918, E10).
-export { ausgabe, proMeldung, PRO_FUNKTIONEN, PRO_TEILE, uebergangeneEinstellungen, uebergangenZeile };
-export { PRO_EINSTELLUNGEN, PRO_BEIGABEN } from "./ausgabe.mjs";
+export { ausgabe, ERSATZ_KENNUNG, proMeldung, PRO_FUNKTIONEN, PRO_TEILE, uebergangeneEinstellungen, uebergangenZeile, wirksameEinstellungen };
+export { PRO_EINSTELLUNGEN, PRO_EINSTIEGE, PRO_BEIGABEN } from "./ausgabe.mjs";
 
 /** Ein Text dieses Teils in der Projektsprache. */
 const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
@@ -47,16 +47,8 @@ const t = (schluessel, werte) => text(TEXTE, schluessel, werte);
 /** Das Kit-Verzeichnis, in dem board.mjs liegt: in einem Projekt `.claude/kit/`, im Repo `kit/`. */
 const KIT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-/**
- * Die Auswertungen, die `pro run` startet (Issue #2012, Plan #2008 E3), mit ihren Dateien wie in
- * `PRO_TEILE`; die erste ist die Hauptdatei. Sie gehoeren zu Community. Fehlt die Hauptdatei,
- * steht die Zeile „<Auswertung>: nicht installiert" da.
- */
-export const AUSWERTUNGEN = Object.freeze({
-  effort: Object.freeze({ dateien: Object.freeze(["kit/effort.mjs", "kit/texte/effort.mjs"]) }),
-  effectiveness: Object.freeze({ dateien: Object.freeze(["kit/effectiveness.mjs"]) }),
-  findings: Object.freeze({ dateien: Object.freeze(["kit/findings.mjs", "kit/texte/findings.mjs"]) }),
-});
+/** Die Namen der Auswertungen, die `pro run` startet. */
+const AUSWERTUNGEN = Object.freeze(Object.keys(PRO_TEILE).filter((teil) => PRO_TEILE[teil].auswertung === true));
 
 function teilVon(teil) {
   if (!Object.hasOwn(PRO_TEILE, teil)) {
@@ -73,13 +65,18 @@ function hauptdatei(teil, kitDir) {
   return imKit(teilVon(teil).dateien[0], kitDir);
 }
 
+/** Ist die Datei die Ersatzdatei mit dem Hinweis auf Pro (kit/pro-hinweis.mjs), erkannt an ihrer zweiten Zeile? */
+const istErsatzdatei = (pfad) => readFileSync(pfad, "utf-8").split(/\r?\n/, 2)[1] === ERSATZ_KENNUNG;
+
 /**
- * Liegt die Hauptdatei des Teils neben board.mjs? `null` fuer einen Teil mit
+ * Liegt die Hauptdatei des Teils neben board.mjs? Die Ersatzdatei an ihrer Stelle zaehlt nicht
+ * (Issue #3911). `null` fuer einen Teil mit
  * `installiert: false` — fuer ihn ist die Frage nicht anwendbar. Ein unbekannter Teil wirft.
  */
 export function proVorhanden(teil, kitDir = KIT_DIR) {
   if (teilVon(teil).installiert === false) return null;
-  return existsSync(hauptdatei(teil, kitDir));
+  const datei = hauptdatei(teil, kitDir);
+  return existsSync(datei) && !istErsatzdatei(datei);
 }
 
 /**
@@ -103,24 +100,28 @@ export async function proLaden(teil, kitDir = KIT_DIR, wurzel = configWurzel()) 
   return import(pathToFileURL(hauptdatei(teil, kitDir)).href);
 }
 
-/** Die Zeile „<Auswertung>: nicht installiert" (#1814, Kriterium 6), eine je Schritt und Auswertung. */
+/** Die Zeile „<Auswertung>: nicht installiert" (#1814, Kriterium 6), wenn einer Pro-Installation die Datei fehlt. */
 export function nichtInstalliertZeile(teil) {
   return t("nichtInstalliert", { auswertung: t("auswertung_" + teil) });
 }
 
-/** `pro run <auswertung> -- <argumente>`: startet die CLI der Auswertung und reicht ihren Exit-Code weiter. */
+/**
+ * `pro run <auswertung> -- <argumente>`: startet die CLI der Auswertung und reicht ihren Exit-Code weiter.
+ * In Community steht statt dessen genau eine Zeile zu Pro da, Exit 0, gleich welche Datei noch liegt
+ * (Issue #3913): Der Schritt, der sie ruft, laeuft weiter.
+ */
 function proRun([teil, ...rest], kitDir) {
-  const zulaessig = Object.keys(AUSWERTUNGEN).join(", ");
+  const zulaessig = AUSWERTUNGEN.join(", ");
   if (teil === undefined) fail(t("teilFehlt", { zulaessig }));
-  if (!Object.hasOwn(AUSWERTUNGEN, teil)) fail(t("teilUnbekannt", { teil, zulaessig }));
-  const datei = imKit(AUSWERTUNGEN[teil].dateien[0], kitDir);
-  if (!existsSync(datei)) {
-    process.stdout.write(`${nichtInstalliertZeile(teil)}\n`);
+  if (!AUSWERTUNGEN.includes(teil)) fail(t("teilUnbekannt", { teil, zulaessig }));
+  if (!proVerfuegbar(teil, kitDir)) {
+    const zeile = ausgabe({ wurzel: configWurzel() }) === "community" ? proMeldungText(teil) : nichtInstalliertZeile(teil);
+    process.stdout.write(`${zeile}\n`);
     process.exitCode = 0;
     return;
   }
   const argumente = rest[0] === "--" ? rest.slice(1) : rest;
-  const kind = spawnSync(process.execPath, [datei, ...argumente], { stdio: "inherit" });
+  const kind = spawnSync(process.execPath, [hauptdatei(teil, kitDir), ...argumente], { stdio: "inherit" });
   if (kind.error) throw kind.error;
   process.exitCode = kind.status ?? 1;
 }

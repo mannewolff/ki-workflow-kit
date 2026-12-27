@@ -10,7 +10,7 @@
  * Die Texte dieses Teils an den Menschen (Issue #1478, #1479, Plan #1420 E13). Vertragswerte
  * (E14) stehen nicht hier: die Feldnamen der JSON-Ausgaben, die `art` der Label-Hinweise und
  * der Abhaengigkeits-Hinweise, die Folge des Auftrags (`beginnen`, `bleibt`, `backlog`,
- * `geschuetzt`), der Befund einer Voraussetzung im JSON, die Werte von `bericht` und
+ * `geschuetzt`, `aufDemServer`), die Zeilen des Startauftrags (`Abdruck:`, `Art:`, `Von:`, `Zeit:`), der Befund einer Voraussetzung im JSON, die Werte von `bericht` und
  * `kommentar`, die `aktion` der Ursprungsdokumente und die Marker, die das Kit an die Karten
  * schreibt (`Autor-Modell:`, `Kit-Stand:`, `Bericht-Lauf:`, `## Laufstand`).
  */
@@ -30,7 +30,17 @@ export const TEXTE = Object.freeze({
     idErforderlich: "id ist erforderlich: board.mjs {aufruf}",
     statusErforderlich: "status ist erforderlich: board.mjs issue move <id> <status>",
     abdruckUngueltig: "--if-content braucht den Abdruck der Karte aus app inbox (64 Hex-Zeichen).",
+    fassungFreigegeben: "Diese Aufgabe ist in ihrer jetzigen Fassung freigegeben. Ändert jemand danach Titel oder Text, beginnt sie erst nach einer neuen Freigabe.",
+    fassungAufgehoben: "Die frühere Freigabe dieser Aufgabe gilt nicht mehr.",
+    fassungNichtAufgehoben: "Hinweis: Der Vermerk der freigegebenen Fassung an Karte {id} bleibt stehen, sie beginnt nur in dieser Fassung: {grund}",
+    fassungFremd: "Karte {id} trägt einen Kommentar „{kopf}“ zu einer anderen Fassung, den die Tafel nicht dem Kit zuschreibt. Lösche ihn an der Karte und gib sie danach neu frei; bis dahin beginnt sie nicht.",
     fassungGeaendert: "Titel oder Text der Karte {id} haben sich seit der Bestaetigung geaendert; sie wird nicht bewegt.",
+    fassungZurueckgezogen: "Karte {id} traegt nach dem Zug nicht nachweislich die bestaetigte Fassung; sie ist nicht freigegeben und liegt wieder im Backlog.",
+    fassungNichtZurueckgezogen: "Karte {id} traegt nach dem Zug nicht nachweislich die bestaetigte Fassung; sie ist nicht freigegeben, liess sich aber nicht ins Backlog zuruecklegen: {grund}",
+    fassungImZugGeaendert: "Titel oder Text der Karte {id} haben sich waehrend des Zugs geaendert; die neue Fassung ist nicht freigegeben.",
+    zustandGeaendert: "Karte {id} wurde seit der Auswahl bewegt, gesperrt oder anders gekennzeichnet; das Kit gibt sie nicht frei.",
+    zustandZurueckgezogen: "Karte {id} wurde waehrend des Zugs gesperrt oder anders gekennzeichnet; sie ist nicht freigegeben und liegt wieder im Backlog.",
+    zustandNichtZurueckgezogen: "Karte {id} wurde waehrend des Zugs gesperrt oder anders gekennzeichnet; sie ist nicht freigegeben, liess sich aber nicht ins Backlog zuruecklegen: {grund}",
     statusUngueltig: "Ungueltiger Status '{status}'. Gueltig: {gueltig}",
     epicsNichtUnterstuetzt: "epics wird von diesem Tracker nicht unterstuetzt (verfuegbar bei: local, toolbox)",
     activityBeides: "--ids und eine Einzelnummer schliessen sich aus: board.mjs issue activity <id> | issue activity --ids <n,n,...>",
@@ -70,6 +80,10 @@ export const TEXTE = Object.freeze({
       + "Den Eintrag entfernen, den Abschlusslauf `node .claude/kit/checks.mjs run --finish {nummer}` fahren, dann den Aufruf wiederholen. Karte, Bericht und Stuecke bleiben unberuehrt.",
     meldenPruefblockVeraltet: "Bericht fuer Issue {id} nicht gemeldet: Der Pruefblock in {pfad} stammt nicht aus dem letzten Abschlusslauf der Karte (die Kennung fehlt oder passt nicht zu .claude/checks-summary.json). "
       + "Den Abschlusslauf `node .claude/kit/checks.mjs run --finish {nummer}` fahren, dann den Aufruf wiederholen. Karte, Bericht und Stuecke bleiben unberuehrt.",
+    meldenPruefblockZuGross: "Bericht fuer Issue {id} nicht gemeldet: Mit eingesetztem Pruefblock hat er {groesse} Bytes, die Grenze ist {grenze} Bytes, auch mit gezaehlten Zeilen 'behalten:' und 'zustand:'. "
+      + "Den eigenen Text kuerzen oder statt [[checks]] die wichtigen Zeilen des Blocks von Hand uebernehmen, dann den Aufruf wiederholen. Karte, Bericht und Stuecke bleiben unberuehrt.",
+    pruefblockBehalten: "behalten: {anzahl} Zeilen, einzeln in `{pfad}`",
+    pruefblockZustand: "zustand: {anzahl} Zeilen ({zustaende}), einzeln in `{pfad}`",
     meldenKeinZug: "Kein Zug von Issue {id} nach in_progress in .claude/{datei} — ohne Laufkennung kein Bericht. Nichts geschrieben.",
     meldenKeinCommit: "Issue {id} nicht gemeldet: Seit dem Zug nach In progress ({seit}) nennt kein Commit \"Issue #{nummer}\". "
       + "Entweder committen und den Aufruf wiederholen, oder --without-commit '<Begruendung>' fuer Arbeit ohne Aenderung im Repo. "
@@ -97,7 +111,6 @@ export const TEXTE = Object.freeze({
     berichtKommentareUnlesbar: "Kommentare von Issue {id} nicht lesbar — kein Bericht geschrieben, Karte bleibt: {grund}",
     berichtOhneKommentarId: "der Bericht dieses Laufs traegt keine Kommentar-ID.",
     berichtNichtAbgelegt: "Bericht fuer Issue {id} nicht abgelegt, Karte bleibt in In progress: {grund}",
-    berichtNichtGefunden: "Bericht dieses Laufs nicht gefunden.",
     ursprungPlan: "Plan #{id}",
     ursprungFachlich: "Fachliche Anforderung #{id}",
     ursprungStapel: "Karte des Stapels #{id}",
@@ -124,6 +137,7 @@ export const TEXTE = Object.freeze({
     backlogMensch: "Menschenschritt — wird nicht implementiert, die Karte wartet auf einen Menschen und ist nicht gescheitert.",
     backlogStapel: "Karte eines Stapels aus /intake — sammelt die Aufgaben einer Fundliste und wird nicht implementiert; "
       + "umgesetzt werden die Aufgaben, die an ihr haengen.",
+    backlogFassung: "Titel oder Text haben sich seit der Freigabe geaendert — die Karte wird in dieser Fassung nicht implementiert und braucht eine neue Freigabe.",
     backlogKlaeren: "Traegt {label} — eine offene Entscheidung wartet auf einen Menschen, wird nicht implementiert.",
     backlogGeschuetzt: "Traegt {label} — eine menschliche Handlung an einer geschuetzten Datei wartet, wird nicht implementiert. "
       + "Das Label nimmt nur ein Mensch ab.",
@@ -169,9 +183,25 @@ export const TEXTE = Object.freeze({
     urteilNichtInSpalte: "Issue #{id} liegt nicht (mehr) in {erwartet}, sondern in {wo}.",
     urteilKeineSpalte: "keiner bestimmbaren Spalte",
     urteilPraefix: "Titel-Praefix {praefix} — wird nicht implementiert.",
+    urteilFassung: "Titel oder Text haben sich seit der Freigabe geaendert — die Karte braucht eine neue Freigabe.",
     urteilKlaeren: "Label {label} — eine offene Entscheidung wartet.",
     urteilGeschuetztLabel: "Label {label} — eine menschliche Handlung an einer geschuetzten Datei wartet; das Label bleibt.",
     urteilVoraussetzung: "Voraussetzung {liste} (unerfuellt ist, was in Backlog, Ready oder In progress liegt, und ein Arbeitspaket in In review ohne Commit).",
+    urteilAufDemServer: "Der Server {server} ist der Rechner des Projekts, hier beginnt keine Umsetzung. "
+      + "Schritt: `node .claude/kit/board.mjs issue start-request {id}` schreibt den Startauftrag, danach endet die Sitzung.",
+    urteilAufDemServerInArbeit: "Der Server {server} ist der Rechner des Projekts, hier geht keine Umsetzung weiter. "
+      + "Schritt: Lege die Karte zurück nach Ready und starte sie von dort, dann beginnt sie auf dem Server.",
+    startauftragAufruf: "issue start-request <id> [--kind ready|list|chain|repair] [--if-content <abdruck>]",
+    startauftragArtUngueltig: "--kind braucht einen dieser Werte: {arten}",
+    startauftragOhneServer: "Kein Startauftrag: Dieses Projekt hat keinen Server als Rechner des Projekts (pacer.projectMachine mit pacer.machine, nur in Pro).",
+    startauftragAbgelehnt: "Kein Startauftrag an Karte {id}: {grund}",
+    startauftragGeschrieben: "Diese Aufgabe wurde von Hand gestartet. Sie beginnt auf dem Server, sobald er sie übernimmt.",
+    startauftragReparatur: "Diese Reparatur beginnt auf dem Server, sobald er sie übernimmt.",
+    startauftragFassung: "Titel oder Text haben sich seit der Bestätigung beim Start geändert.",
+    startauftragZeile: "Startauftrag an #{id} geschrieben — beginnt auf dem Server {server}",
+    startauftragSchonOffen: "Startauftrag an #{id} ist schon offen — beginnt auf dem Server {server}",
+    startauftragFehler: "Startauftrag an #{id} nicht geschrieben: {grund}",
+    startauftragVorschau: "Hier beginnt keine Umsetzung: Ein echter Lauf schreibt statt jeder Umsetzung einen Startauftrag an den Server {server}.",
     auftragKopfUrteil: "Urteil",
     auftragKopfAufgabe: "Aufgabe",
     auftragKopfPlan: "Plan-Entscheidungen",
@@ -200,7 +230,7 @@ export const TEXTE = Object.freeze({
     auftragAusPlan: "aus dem Plan #{plan}",
     auftragFehlt: "fehlt (siehe Lücken)",
     auftragQuelle: "Fachliche Quelle: Issue #{quelle} ({herkunft})",
-    auftragAufruf: "issue brief <id> [--column ready|in_progress] [--json]",
+    auftragAufruf: "issue brief <id> [--column ready|in_progress] [--hotfix] [--json]",
     auftragSpalteUngueltig: "--column '{spalte}' ist keine erwartbare Spalte (ready | in_progress).",
     paketNichtLesbar: "Paket {id} nicht lesbar: {grund}",
     checkFormWege: "check-form nimmt genau einen Eingabeweg: eine Kartennummer <id> ODER "
@@ -221,7 +251,17 @@ export const TEXTE = Object.freeze({
     idErforderlich: "id is required: board.mjs {aufruf}",
     statusErforderlich: "status is required: board.mjs issue move <id> <status>",
     abdruckUngueltig: "--if-content needs the digest of the card from app inbox (64 hex characters).",
+    fassungFreigegeben: "This task is approved in its current version. If someone changes the title or text afterwards, it only starts after a new approval.",
+    fassungAufgehoben: "The earlier approval of this task no longer applies.",
+    fassungNichtAufgehoben: "Note: the record of the approved version on card {id} stays, it only starts in that version: {grund}",
+    fassungFremd: "Card {id} carries a comment \"{kopf}\" for another version that the board does not attribute to the kit. Delete it on the card and approve the card again; until then it does not start.",
     fassungGeaendert: "Title or text of card {id} have changed since the confirmation; it is not moved.",
+    fassungZurueckgezogen: "After the move, card {id} does not provably carry the confirmed version; it is not approved and is back in the backlog.",
+    fassungNichtZurueckgezogen: "After the move, card {id} does not provably carry the confirmed version; it is not approved, but it could not be put back into the backlog: {grund}",
+    fassungImZugGeaendert: "Title or text of card {id} changed during the move; the new version is not approved.",
+    zustandGeaendert: "Card {id} was moved, blocked or labelled differently since the selection; the kit does not approve it.",
+    zustandZurueckgezogen: "Card {id} was blocked or labelled differently during the move; it is not approved and is back in the backlog.",
+    zustandNichtZurueckgezogen: "Card {id} was blocked or labelled differently during the move; it is not approved, but it could not be put back into the backlog: {grund}",
     statusUngueltig: "Invalid status '{status}'. Valid: {gueltig}",
     epicsNichtUnterstuetzt: "epics is not supported by this tracker (available with: local, toolbox)",
     activityBeides: "--ids and a single number exclude each other: board.mjs issue activity <id> | issue activity --ids <n,n,...>",
@@ -261,6 +301,10 @@ export const TEXTE = Object.freeze({
       + "Remove the entry, run the completion check `node .claude/kit/checks.mjs run --finish {nummer}`, then repeat the call. Card, report and pieces stay untouched.",
     meldenPruefblockVeraltet: "Report for issue {id} not filed: the check block in {pfad} does not come from the card's last completion check (the run stamp is missing or does not match .claude/checks-summary.json). "
       + "Run the completion check `node .claude/kit/checks.mjs run --finish {nummer}`, then repeat the call. Card, report and pieces stay untouched.",
+    meldenPruefblockZuGross: "Report for issue {id} not filed: with the check block inserted it has {groesse} bytes, the limit is {grenze} bytes, even with the lines 'kept:' and 'state:' counted. "
+      + "Shorten your own text or copy the important lines of the block by hand instead of [[checks]], then repeat the call. Card, report and pieces stay untouched.",
+    pruefblockBehalten: "kept: {anzahl} lines, each in `{pfad}`",
+    pruefblockZustand: "state: {anzahl} lines ({zustaende}), each in `{pfad}`",
     meldenKeinZug: "No move of issue {id} to in_progress in .claude/{datei} — no report without a run stamp. Nothing written.",
     meldenKeinCommit: "Issue {id} not reported: since the move to In progress ({seit}) no commit names \"Issue #{nummer}\". "
       + "Either commit and repeat the call, or use --without-commit '<reason>' for work without a change in the repo. "
@@ -288,7 +332,6 @@ export const TEXTE = Object.freeze({
     berichtKommentareUnlesbar: "Comments of issue {id} not readable — no report written, the card stays: {grund}",
     berichtOhneKommentarId: "the report of this run carries no comment ID.",
     berichtNichtAbgelegt: "Report for issue {id} not filed, the card stays in In progress: {grund}",
-    berichtNichtGefunden: "Report of this run not found.",
     ursprungPlan: "Plan #{id}",
     ursprungFachlich: "Requirement #{id}",
     ursprungStapel: "Intake card #{id}",
@@ -315,6 +358,7 @@ export const TEXTE = Object.freeze({
     backlogMensch: "Human step — not implemented, the card waits for a human and has not failed.",
     backlogStapel: "Intake card from /intake — collects the tasks of a findings list and is not implemented; "
       + "the tasks attached to it are what gets implemented.",
+    backlogFassung: "Title or text have changed since the approval — the card is not implemented in this version and needs a new approval.",
     backlogKlaeren: "Carries {label} — an open decision waits for a human, not implemented.",
     backlogGeschuetzt: "Carries {label} — a human action on a protected file is waiting, not implemented. "
       + "Only a human removes the label.",
@@ -360,9 +404,25 @@ export const TEXTE = Object.freeze({
     urteilNichtInSpalte: "Issue #{id} is not (or no longer) in {erwartet}, but in {wo}.",
     urteilKeineSpalte: "no determinable column",
     urteilPraefix: "Title prefix {praefix} — not implemented.",
+    urteilFassung: "Title or text have changed since the approval — the card needs a new approval.",
     urteilKlaeren: "Label {label} — an open decision is waiting.",
     urteilGeschuetztLabel: "Label {label} — a human action on a protected file is waiting; the label stays.",
     urteilVoraussetzung: "Prerequisite {liste} (unmet is what lies in Backlog, Ready or In progress, and a work package in In review without a commit).",
+    urteilAufDemServer: "The server {server} is the machine of the project, no implementation starts here. "
+      + "Step: `node .claude/kit/board.mjs issue start-request {id}` writes the start request, then the session ends.",
+    urteilAufDemServerInArbeit: "The server {server} is the machine of the project, no implementation continues here. "
+      + "Step: put the card back to Ready and start it from there, then it begins on the server.",
+    startauftragAufruf: "issue start-request <id> [--kind ready|list|chain|repair] [--if-content <digest>]",
+    startauftragArtUngueltig: "--kind needs one of these values: {arten}",
+    startauftragOhneServer: "No start request: this project has no server as the machine of the project (pacer.projectMachine with pacer.machine, Pro only).",
+    startauftragAbgelehnt: "No start request on card {id}: {grund}",
+    startauftragGeschrieben: "This task was started by hand. It begins on the server as soon as the server takes it.",
+    startauftragReparatur: "This repair begins on the server as soon as the server takes it.",
+    startauftragFassung: "Title or text have changed since the confirmation at the start.",
+    startauftragZeile: "Start request on #{id} written — begins on the server {server}",
+    startauftragSchonOffen: "Start request on #{id} is already open — begins on the server {server}",
+    startauftragFehler: "Start request on #{id} not written: {grund}",
+    startauftragVorschau: "No implementation begins here: a real run writes a start request to the server {server} instead of each implementation.",
     auftragKopfUrteil: "Verdict",
     auftragKopfAufgabe: "Task",
     auftragKopfPlan: "Plan decisions",
@@ -391,7 +451,7 @@ export const TEXTE = Object.freeze({
     auftragAusPlan: "from the plan #{plan}",
     auftragFehlt: "missing (see gaps)",
     auftragQuelle: "Requirement: Issue #{quelle} ({herkunft})",
-    auftragAufruf: "issue brief <id> [--column ready|in_progress] [--json]",
+    auftragAufruf: "issue brief <id> [--column ready|in_progress] [--hotfix] [--json]",
     auftragSpalteUngueltig: "--column '{spalte}' is not an expected column (ready | in_progress).",
     paketNichtLesbar: "Package {id} not readable: {grund}",
     checkFormWege: "check-form takes exactly one input path: a card number <id> OR "

@@ -2,13 +2,20 @@
 
 ## Modus `prepare` (unbeaufsichtigt)
 
+**Pro.** Erster Schritt, vor allem anderen, ist das Tor. Exit 3 heißt Community: Die Session gibt die
+Ausgabe des Tors unverändert weiter und endet; kein weiterer Befehl läuft. Exit 0 heißt weiter.
+
+```bash
+node .claude/kit/board.mjs edition gate runner
+```
+
 `/push-main prepare` startet der Runner am Ende eines Laufs, wenn eine Kette das
 Ziel „Veröffentlichung vorbereitet" erreicht hat (Plan #1243, A5). Die Session läuft in der
 Hauptkopie, während der Runner die Umsetzungssperre hält: Nichts baut mehr. Sie fährt alles,
 was vor dem Veröffentlichen ohne Menschen und ohne Push geht, und hält das Ergebnis fest.
-Der nächste `push main` übernimmt den Stand, wenn er sich nicht geändert hat (Schritt 3). Der Modus
-gehört zu Community: In Pro gibt es keine Vorbereitung, an ihre Stelle tritt die Prüfung je Karte
-(Plan #2145, E14).
+Der nächste volle Weg von `push main` übernimmt den Stand, wenn er sich nicht geändert hat
+(Schritt 3); mit Build-Dienst ist das `/push-main full`, ohne ihn jedes `push main`. Der Modus
+gehört zu Pro; dort tritt die Prüfung je Karte an ihre Stelle (Plan #3905, E10).
 
 **Schritte 1 bis 6** wie oben, mit diesen Abweichungen:
 
@@ -31,7 +38,7 @@ gehört zu Community: In Pro gibt es keine Vorbereitung, an ihre Stelle tritt di
 - **Schritt 5:** der volle Prüflauf der Push-Stufe. Auf dem Weg über den Build-Dienst ist
   Schritt 5 der Nachweislauf der Paketstufe aus dem Abschnitt „Weg über den Build-Dienst"
   (`checks.mjs run --in <pfad> --since HEAD --finish --retry`), danach der Commit (E17). Der volle Lauf im Build-Dienst
-  bleibt offen; ihn fährt der nächste `push main` in Schritt 7 über den Prüfzweig. Ein Wackler hält hier nicht an und wird
+  bleibt offen; ihn fährt das nächste `/push-main full` in Schritt 7 über den Prüfzweig. Ein Wackler hält hier nicht an und wird
   nicht erfragt: Er wird ein Eintrag der Sammelmeldung wie in `red-run.md`, Schritt 3 des
   Absatzes zum Wackler (Plan #2858, E9).
   Danach die Sicherheitsprüfung wie in Schritt 5, mit Karten wie dort, aber ohne Frage:
@@ -68,6 +75,5 @@ auf einen Vorab-Zweig: kein Prüfzweig, kein Vorab-Zweig, kein Tag. Die Session 
 lokalen Commit im Worktree; was nur mit einem Push ginge, ist offen.
 
 **Nach der Session bringt der Runner nichts auf den Prüfzweig** (Plan #2145, E14). Der volle
-Lauf im Build-Dienst bleibt offen, und der nächste `push main` fährt ihn auf dem Weg über den
-Build-Dienst. Bis Plan #2145 brachte der Runner in Pro den vorbereiteten Commit selbst auf den
-Prüfzweig und hielt das Urteil fest; das entfällt mit der Vorbereitung in Pro.
+Lauf im Build-Dienst bleibt offen, und das nächste `/push-main full` fährt ihn auf dem Weg
+über den Build-Dienst.

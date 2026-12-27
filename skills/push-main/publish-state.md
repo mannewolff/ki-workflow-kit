@@ -273,6 +273,8 @@ welchem Grund nicht und ob der Prüfzweig gelöscht ist. Hat das Projekt einen M
 eingerichtet, steht `Mutationstest: im Build-Dienst gelaufen, Ergebnis im Build-Log` dort. Der
 CI-Hinweis entfällt: Der Build-Dienst hat vor dem Push geprüft. Den Hinweis auf den nächsten Schritt,
 die Sammelmeldung (`notice flush`) und die Schlusszeile zu `nichtGemeldet` gibt der Skill wie in Schritt 9.
+Nur nach gelungener Übertragung räumt er zuletzt das Backlog nach `consolidate.md` auf; der Bericht
+davon steht vor der Schlusszeile.
 
 **Im Veröffentlichungslauf** (Pro, Plan #2642, A4, E15). Denselben Weg ohne Rückfrage fährt der
 Veröffentlichungslauf mit `node .claude/kit/worktree.mjs publish-run --run <id>`, ohne Sitzung und

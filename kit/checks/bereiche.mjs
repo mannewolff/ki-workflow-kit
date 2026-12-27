@@ -269,7 +269,8 @@ function bestandPruefen(config, aufbereitet, jeDatei) {
 }
 
 /** Die Wurzel eines Elements im Wald der Vereinigung, mit Pfadverkuerzung. */
-function wurzelVon(eltern, x) {
+function wurzelVon(eltern, element) {
+  let x = element;
   while (eltern.get(x) !== x) {
     eltern.set(x, eltern.get(eltern.get(x)));
     x = eltern.get(x);

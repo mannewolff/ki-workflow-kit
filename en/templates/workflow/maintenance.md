@@ -38,7 +38,7 @@ The yardstick applies to all supplied instructions, also to those that remain un
 ---
 
 ## Tools beside the process
-<!-- de: c14bc230043a -->
+<!-- de: 066a4806e8dd -->
 
 <!-- rule: R-tools-beside-process -->
 
@@ -55,7 +55,7 @@ The eight steps above are the process from the white paper. What stands here is 
 | `/requirement` | Requirement as a business issue for grooming with the PO |
 | `/issue-review` | have a requirement, a plan document **or** a work package checked — one command, three stages |
 | `/groom` | decide the open questions of a reviewed business plan with the PO: all at once with recommendations, the human objects only where needed |
-| `/resolve-halt` | talk through a halt of the automatic run with the human; writes nothing to the card |
+| `/resolve-halt` | talk through a halt with the human, in Pro also one of the automatic run; writes nothing to the card |
 | `/retro` | AI retrospective, consolidate memory |
 | `/document` | Session end: write the daily log and the project note |
 
@@ -80,57 +80,57 @@ The eight steps above are the process from the white paper. What stands here is 
 ---
 
 ## Effort of the process
-<!-- de: 3a5b71ceaee9 -->
+<!-- de: 6bc4ca378725 -->
 
 <!-- rule: R-effort-report -->
 
-Every unattended run writes its evaluation to `.claude/aufwand.md`; it lies there completely, even if nothing stands out. A finding appears unasked at exactly two places: in the closing block of the run log `.claude/night-run-<date>.log` and at the start of `/push-main`. The finding holds nothing up anywhere and is no gate. At the start of every run the runner deletes the daily logs `.claude/night-run-<date>.log` and the run folders under `.claude/protokolle/` that are older than `night.logRetentionDays` days (default 14); `night-run-*.json` and the `.tsv` files with the key figures remain.
+**Pro.** Every unattended run writes its evaluation to `.claude/aufwand.md`; it lies there completely, even if nothing stands out. A finding appears unasked at exactly two places: in the closing block of the run log `.claude/night-run-<date>.log` and at the start of `/push-main`. The finding holds nothing up anywhere and is no gate. At the start of every run the runner deletes the daily logs `.claude/night-run-<date>.log` and the run folders under `.claude/protokolle/` that are older than `night.logRetentionDays` days (default 14); `night-run-*.json` and the `.tsv` files with the key figures remain.
 
 <!-- rule: R-effort-terms -->
 
-Three terms carry the evaluation: **thinking** is the time in which the model works; **tool work** is the time in which something else works for the run; a **check** is an entry from `buildChecks`, multiple executions of the same entry are summed up. Time that cannot be assigned to either side is a third item of its own.
+**Pro.** Three terms carry the evaluation: **thinking** is the time in which the model works; **tool work** is the time in which something else works for the run; a **check** is an entry from `buildChecks`, multiple executions of the same entry are summed up. Time that cannot be assigned to either side is a third item of its own.
 
 <!-- rule: R-implementation-target-mark -->
 
-A block of its own shows the **target mark of the implementation**: how many implementations lie above the mark of the respective run and by how much, averaged over the overruns. Timeout aborts stand separately in it and enter no average — their completion time is unknown.
+**Pro.** A block of its own shows the **target mark of the implementation**: how many implementations lie above the mark of the respective run and by how much, averaged over the overruns. Timeout aborts stand separately in it and enter no average — their completion time is unknown.
 
 <!-- rule: R-effort-config -->
 
-Number of runs and thresholds stand optionally in the config block `workload`; if it is missing, the built-in defaults apply.
+**Pro.** Number of runs and thresholds stand optionally in the config block `workload`; if it is missing, the built-in defaults apply.
 
 ---
 
 ## Effectiveness of the checks
-<!-- de: c8d194afcd5a -->
+<!-- de: 045cea3493ff -->
 
 <!-- rule: R-effectiveness-report -->
 
-What the mandatory checks yield stands in `.claude/wirksamkeit.md` for humans and in `.claude/wirksamkeit.json` for the output places; both lie there completely, even if nothing stands out. Per check it says how often it ran, how often it objected and how much time it cost, plus the rate of returns from "In review". A finding appears unasked at the same two places as the effort finding: in the closing block of the run log and at the start of `/push-main`. The finding holds nothing up anywhere and is no gate.
+**Pro.** What the mandatory checks yield stands in `.claude/wirksamkeit.md` for humans and in `.claude/wirksamkeit.json` for the output places; both lie there completely, even if nothing stands out. Per check it says how often it ran, how often it objected and how much time it cost, plus the rate of returns from "In review". A finding appears unasked at the same two places as the effort finding: in the closing block of the run log and at the start of `/push-main`. The finding holds nothing up anywhere and is no gate.
 
 <!-- rule: R-effectiveness-terms -->
 
-Four terms carry the evaluation: an **execution** is a run of a check for a work package — one line in the execution log; a **run** is an unattended run; **objected** means that an execution did not end green — a check that did not even start is no execution; a **return** is every move from "In review" back, no matter who triggers it. From this follows the difference that matters: "never objected" is a result of many executions, "not run" is none at all — only the first says something about the check. A **flaky** check is one that was first red and then green in the single repetition: such a pair counts as one flake and not as an objection; red that stayed red in the repetition counts as one objection, red without repetition as before, and taken-over results create no cases. From three flakes in the time window on, a check is marked as a **repair candidate** — information, not a gate.
+**Pro.** Four terms carry the evaluation: an **execution** is a run of a check for a work package — one line in the execution log; a **run** is an unattended run; **objected** means that an execution did not end green — a check that did not even start is no execution; a **return** is every move from "In review" back, no matter who triggers it. From this follows the difference that matters: "never objected" is a result of many executions, "not run" is none at all — only the first says something about the check. A **flaky** check is one that was first red and then green in the single repetition: such a pair counts as one flake and not as an objection; red that stayed red in the repetition counts as one objection, red without repetition as before, and taken-over results create no cases. From three flakes in the time window on, a check is marked as a **repair candidate** — information, not a gate.
 
 <!-- rule: R-completion-scope-metrics -->
 
-What reducing the completion scope yields stands there as a key figure block of its own: the **average check time per card** — calculated over the **completion runs** of this card —, next to it the comparison value the same runs would have cost without the omissions of the completion, and per omitted check what it cost at publication. The reference quantity is the card, not the run; an average per run would be a different number. Only completion runs count — check times during the work and at publication stay out. If the basis is missing, it says "not measured" and no 0. Like the rest of the report the block is information and not a gate.
+**Pro.** What reducing the completion scope yields stands there as a key figure block of its own: the **average check time per card** — calculated over the **completion runs** of this card —, next to it the comparison value the same runs would have cost without the omissions of the completion, and per omitted check what it cost at publication. The reference quantity is the card, not the run; an average per run would be a different number. Only completion runs count — check times during the work and at publication stay out. If the basis is missing, it says "not measured" and no 0. Like the rest of the report the block is information and not a gate.
 
 <!-- rule: R-effectiveness-config -->
 
-Window, rate and minimum quantities stand optionally in the config block `effectiveness`; if it is missing, the built-in defaults apply.
+**Pro.** Window, rate and minimum quantities stand optionally in the config block `effectiveness`; if it is missing, the built-in defaults apply.
 
 <!-- rule: R-effectiveness-measurement-limits -->
 
-Two measurement limits belong to the picture: the post-check of the runner runs past `checks.mjs` and therefore does not count; the salvage pre-check, by contrast, runs `checks.mjs` and counts (since Issue #919). And a card the kit never moved does not stand in the denominator of the return rate — what came about without the process, the process does not measure either.
+**Pro.** Two measurement limits belong to the picture: the post-check of the runner runs past `checks.mjs` and therefore does not count; the salvage pre-check, by contrast, runs `checks.mjs` and counts (since Issue #919). And a card the kit never moved does not stand in the denominator of the return rate — what came about without the process, the process does not measure either.
 
 ---
 
 ## Finding density of the code analysis
-<!-- de: 5a1687c57d84 -->
+<!-- de: dbcc9d2fbdb2 -->
 
 <!-- rule: R-finding-density -->
 
-**Pro.** **Finding density of the code analysis.** The rule applies in Pro with the check per card in the build service (`pushCheck.location` `buildService`); in Community and in Pro without a build service nothing changes. With every verdict of the code analysis, green or red, the measuring step "Measure code analysis findings" (in German „Funde der Codeanalyse messen“) runs: it writes the findings of the new code in the fixed form from rule `R-card-code-analysis` (`Finding:`, `Findings incomplete:`) and the line `Changed lines: <n>` (in German `Geänderte Zeilen: <n>`) — counted only in files the code analysis assesses, without tests — and ends green; with GitLab it is a job of its own with this name. Findings of the types `BUG`, `VULNERABILITY` and `CODE_SMELL` count; `SECURITY_HOTSPOT` does not count. A verdict is incomplete with `Findings incomplete:`, with a finding without a type or without the line `Changed lines:`. Each machine keeps its verdicts since the last publication in `.claude/befunddichte.json`. The first verdict of a card is the one of the first full check that contains the card, whichever machine the card was made on and whether the check ran in the publish run, on `push main` or by hand. If this check contains several cards and a finding cannot be attributed to any of them, the reason `not-attributable` below applies; taking out the commit of a finding card counts like any removal (`cards-removed`). `worktree.mjs attempt` completes the measurement on the outcome `pushed`, exactly one per publication, and sends it as raw numbers to the configured Toolbox tracker; a failed send stays in the queue and is repeated on the next pass. A measurement does not count and then names its reason: `no-measurement` (the verdict carries no measuring lines), `missing-before` (no verdict before the first fix), `missing-final` (no verdict about the published state), `cards-removed` (cards taken out before publishing), `incomplete` (a verdict is incomplete), `not-attributable` (the findings cannot be attributed to the cards). The measurement is information: it halts nothing and releases nothing.
+**Pro.** **Finding density of the code analysis.** The rule applies in Pro with the check per card in the build service (`pushCheck.location` `buildService`); in Community and in Pro without a build service nothing changes. With every verdict of the code analysis, green or red, the measuring step "Measure code analysis findings" (in German „Funde der Codeanalyse messen“) runs: it writes the findings of the new code in the fixed form from rule `R-card-code-analysis` (`Finding:`, `Findings incomplete:`) and the line `Changed lines: <n>` (in German `Geänderte Zeilen: <n>`) — counted only in files the code analysis assesses, without tests — and ends green; with GitLab it is a job of its own with this name. Findings of the types `BUG`, `VULNERABILITY` and `CODE_SMELL` count; `SECURITY_HOTSPOT` does not count. A verdict is incomplete with `Findings incomplete:`, with a finding without a type or without the line `Changed lines:`. Each machine keeps its verdicts since the last publication in `.claude/befunddichte.json`. The first verdict of a card is the one of the first full check that contains the card, whichever machine the card was made on and whether the check ran in the publish run, on `push main` or by hand. If this check contains several cards and a finding cannot be attributed to any of them, the reason `not-attributable` below applies; taking out the commit of a finding card counts like any removal (`cards-removed`). `worktree.mjs attempt` completes the measurement on the outcome `pushed`, exactly one per publication, and sends it as raw numbers to the configured Toolbox tracker; a failed send stays in the queue and is repeated on the next pass. A measurement does not count and then names its reason: `no-measurement` (the verdict carries no measuring lines), `missing-before` (no verdict before the first fix), `missing-final` (no verdict about the published state), `cards-removed` (cards taken out before publishing), `incomplete` (a verdict is incomplete), `not-attributable` (the findings cannot be attributed to the cards). If the project's own analysis gave the verdict (line `Analysis:` from rule `R-card-code-analysis`), the message carries `analysis` with `own` and `analysisSince` with the day of the switch as `YYYY-MM-DD`; if both are missing, the measurement comes from SonarQube. If the first verdict and the published state come from different analyses, the measurement does not count (`missing-before`) and carries `analysis` with `mixed`, along with `analysisSince`. The measurement is information: it halts nothing and releases nothing.
 
 ---
 
@@ -146,11 +146,20 @@ The file is the only project-local place the skills read from. Fields: `codeHost
 ---
 
 ## Confirmed task board
-<!-- de: f79d8d1a6bd3 -->
+<!-- de: 9737bc558507 -->
 
 <!-- rule: R-confirmed-board -->
 
-The kit sends an access key for the task board only to the address recorded as confirmed on the machine outside the project: the field `host` in `<TBX_CONFIG_DIR | ~/.config/toolbox-cli>/config.json`, whichever access source the key comes from. The address in the shared settings alone never suffices. The ways there are setup, the update, the step `tracker confirm` of the board command (`node .claude/kit/board.mjs tracker confirm`) and the login with `tbx auth login`, which writes the same place. **No silent remembering:** only a human at the terminal can confirm, never a session (set `KIT_AGENT_MODEL` or `KIT_APP_SESSION`); there is no option for it, piped input does not count as an answer, and the default is No. Only `https://…` or `http://` on the own machine (localhost, 127.0.0.0/8, [::1]) can be confirmed. If the confirmation is missing or does not match the address in the shared settings, session start and committing show the message and carry on; automatic runs abort before the first access to the board and name the reason on the machine and in the desktop app, not on the board. The completion of a package whose pinned places can be read neither confirmed from the board nor from the file `.claude/berichte/<n>.festgeschrieben.json` stays red, and its commit does not succeed; every other commit succeeds. **Pro.** The setup check, `update run` and `update all` (at most one question per call), the pacer, the publish run and the check per card name the same missing or mismatched confirmation; the three runs abort before the first access to the board.
+The kit sends an access key for the task board only to the address recorded as confirmed on the machine outside the project: the field `host` in `<TBX_CONFIG_DIR | ~/.config/toolbox-cli>/config.json`, whichever access source the key comes from. The address in the shared settings alone never suffices. The ways there are setup, the update, the step `tracker confirm` of the board command (`node .claude/kit/board.mjs tracker confirm`) and the login with `tbx auth login`, which writes the same place. **No silent remembering:** only a human at the terminal can confirm, never a session (set `KIT_AGENT_MODEL` or `KIT_APP_SESSION`); there is no option for it, piped input does not count as an answer, and the default is No. Only `https://…` or `http://` on the own machine (localhost, 127.0.0.0/8, [::1]) can be confirmed. If the confirmation is missing or does not match the address in the shared settings, session start and committing show the message and carry on; in Pro, automatic runs abort before the first access to the board and name the reason on the machine and in the desktop app, not on the board. The completion of a package whose pinned places can be read neither confirmed from the board nor from the file `.claude/berichte/<n>.festgeschrieben.json` stays red, and its commit does not succeed; every other commit succeeds. **Pro.** The setup check, `update run` and `update all` (at most one question per call), the pacer, the publish run and the check per card name the same missing or mismatched confirmation; the three runs abort before the first access to the board.
+
+---
+
+## Allowed reviewer programs
+<!-- de: 3f73e019b6ee -->
+
+<!-- rule: R-allowed-reviewer-program -->
+
+A foreign reviewer program from `reviewCommand` or `issueReview.reviewers`, whether from the shared or the personal settings, starts only if the human has allowed exactly this call on this machine: the program at the place where it is found and all arguments after it including the read limit. If anything in it changes, the permission no longer applies; if only the program itself changes, it still does. Reviewers with `kind: claude` need no permission. The permission is stored outside the project in `~/.config/claude-workflow-kit/pruefprogramme.json` and applies on the machine to every project; a change to the settings never allows anything. **Only a human allows and revokes:** at the terminal with `node .claude/kit/board.mjs reviewer confirm` and `reviewer revoke`, at setup and on the update, never a session (set `KIT_AGENT_MODEL`, `KIT_APP_SESSION` or `CLAUDECODE`). The default is No, and there is no option that skips the question. What cannot be allowed: a call whose program or named file lies in the project, starters such as `npx`, an interpreter such as `node` or `python3` whose first argument is not the absolute path of a script outside the project (otherwise it loads code from the project through `-m` or `--require`), and entries with variables through which a program loads foreign code. Without permission the reviewer drops out and the run continues; the message and the collective report name the reason and the step. If no reviewer runs for a review, the review does not count as done. **Pro.** The human can also allow and revoke in the dialog of the app, only for the machine it runs on. The setup check names a reviewer program that is not allowed, with the step; `update run` and `update all` ask about every call not yet allowed, at most once per update call about the same one.
 
 ---
 

@@ -37,6 +37,11 @@
  *     derselben Ursache bekommt einen Kommentar statt einer zweiten. In der Liste des Runners steht
  *     sie unter der Art `wackler`; die Pruefung je Karte legt nur Eintraege der Art `ursache`
  *     beiseite, ein spaeteres gruenes Ergebnis erledigt sie also nicht (Fachplan #3091, Kriterium 9).
+ *   - Aufgeraeumte Karten (Issue #3746, Plan #3737, E14): Hat das Kit eine Karte derselben Ursache nach
+ *     Done gezogen, entscheidet ihr Verbleib (kit/board/konsolidierung-verbleib.mjs). Fuehrt sie zu einer
+ *     offenen Zielaufgabe, bekommt diese den Kommentar (`aufgeraeumteSuchen`); sonst nennt die neue Karte
+ *     sie mit `Frühere Karte: #N`. Die Zielaufgabe kommt nie in die Liste des Runners: Sie wartet auf
+ *     das GO des Menschen.
  *
  * Das Board erreicht dieses Modul allein ueber die Kommandozeile von board.mjs (`issue list |
  * get | create | comment | move`) — dieselben Gates wie fuer jede Karte, und ein Test setzt
@@ -55,6 +60,7 @@ import { fileURLToPath } from "node:url";
 import { BoardError } from "./grundlagen.mjs";
 import { meldungBauen } from "./meldung.mjs";
 import { traegtLabel } from "./geschuetzt.mjs";
+import { nummerVon, verbleibSchritte } from "./konsolidierung-verbleib.mjs";
 import { labelName, markerName, markerWerte, prozessSprache, text, ueberschriftName } from "./namen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-reparatur.mjs.
@@ -153,10 +159,23 @@ function plaeneAus(body) {
 /** Die erste Plannummer eines Bodys, sonst `null`: der Plan eines Pakets. */
 const planAus = (body) => plaeneAus(body)[0] ?? null;
 
-/** Die Ursache aus der Zeile `Reparatur: <cmd>[ — <testdatei>]` eines Bodys, sonst `null`. */
-function pruefungAus(body) {
-  const wert = markerWerte(body, "reparatur")[0];
-  return wert === undefined ? null : wert.trim();
+/**
+ * Die Ursachen aus allen Zeilen `Reparatur: <cmd>[ — <testdatei>]` eines Bodys (Issue #3746): Eine
+ * zusammengefuehrte Aufgabe traegt je Ursprungsaufgabe eine. Ein Fund im Codeblock zaehlt nicht.
+ */
+function ursachenAus(body) {
+  let zaunOffen = null;
+  const frei = String(body ?? "").split(/\r\n|\r|\n/).filter((zeile) => {
+    const inhalt = zeile.trim();
+    const zeichen = /^(?:`{3,}|~{3,})/.exec(inhalt)?.[0] ?? null;
+    if (zaunOffen === null) {
+      zaunOffen = zeichen;
+      return zeichen === null;
+    }
+    if (zeichen === inhalt && zeichen.startsWith(zaunOffen)) zaunOffen = null;
+    return false;
+  });
+  return markerWerte(frei.join("\n"), "reparatur").map((wert) => wert.trim());
 }
 
 // --- Die Ursache (Issue #2990, Plan #2669, A10, E10) ---
@@ -481,6 +500,9 @@ function titelVon(g) {
   return kartentitelKuerzen(g.jePlan && g.plan ? t("titel", { was, plan: g.plan }) : t("titelOhnePlan", { was }));
 }
 
+/** Die Zeile `Frühere Karte: #N` nach einer aufgeraeumten Karte derselben Ursache (Issue #3746), sonst keine. */
+const fruehereZeile = (g, sprache) => (g.frueher ? [`${markerName("fruehereKarte", sprache)} #${g.frueher}`] : []);
+
 /**
  * Der Body der Karte in den vier Abschnitten eines Arbeitspakets; `## Kontext` beginnt mit dem Teil
  * fuer den PO (Issue #2296, Plan #2238 A5, E5). `selbst` sagt, ob das Kit die Karte ohne GO umsetzt.
@@ -491,6 +513,7 @@ function kartenBody(g, sprache, selbst) {
     t("kontextEinleitung", { was: g.beschreibung || `\`${g.cmd}\`` }),
     "",
     `${markerName("reparatur", sprache)} ${g.ursache}`,
+    ...fruehereZeile(g, sprache),
     ...g.plaene.map((plan) => `${markerName("plan", sprache)} Issue #${plan}`),
     ...fallZeilen(g.faelle ?? [], sprache),
     "",
@@ -562,12 +585,12 @@ function vorhandeneKarte(karten, g, imReview, liste) {
   const merkmale = liste
     ? (k) => {
       const e = eintragVon(k);
-      return e ? { ursache: e.ursache, plaene: plaeneDesEintrags(e), alt: !Array.isArray(e.plaene) } : { ursache: null };
+      return e ? { ursachen: [e.ursache], plaene: plaeneDesEintrags(e), alt: !Array.isArray(e.plaene) } : { ursachen: [] };
     }
-    : (k) => ({ ursache: pruefungAus(k.body), plaene: plaeneAus(k.body), alt: !k.neu });
+    : (k) => ({ ursachen: ursachenAus(k.body), plaene: plaeneAus(k.body), alt: !k.neu });
   const passend = (genau) => (k) => {
     const m = merkmale(k);
-    return genau ? gehoertZurGruppe(g, m.ursache, m.plaene, false) : gehoertZurGruppe(g, m.ursache, m.plaene, m.alt);
+    return m.ursachen.some((ursache) => gehoertZurGruppe(g, ursache, m.plaene, !genau && m.alt));
   };
   const reihenfolge = [...karten.filter(passend(true)), ...karten.filter((k) => !passend(true)(k) && passend(false)(k))];
   for (const k of reihenfolge) {
@@ -575,6 +598,119 @@ function vorhandeneKarte(karten, g, imReview, liste) {
     if (spalte !== "done") return { id: String(k.id), spalte, karte: k, geaendert: Boolean(liste) && herkunftDerKarte(k, eintragVon(k)) === "geaendert" };
   }
   return null;
+}
+
+// --- Die aufgeraeumte Karte derselben Ursache (Issue #3746, Plan #3737, E14) ---
+//
+// Was am Board zu lesen ist, steht als Generator da: Er nennt mit `yield` die Argumente eines Aufrufs und
+// bekommt die Antwort, ein Fehler des Boards kommt als Ausnahme herein. `issue repair` fragt asynchron
+// (`schritteAsync`), die Pruefung je Karte synchron (`schritteFahren`).
+
+const SPALTEN = ["backlog", "ready", "in_progress", "in_review", "done"];
+
+/** Faehrt einen solchen Generator mit dem synchronen `board` und liefert sein Ergebnis. */
+export function schritteFahren(lauf, board) {
+  let stand = lauf.next();
+  while (!stand.done) {
+    let antwort;
+    try {
+      antwort = board(...stand.value);
+    } catch (e) {
+      stand = lauf.throw(e);
+      continue;
+    }
+    stand = lauf.next(antwort);
+  }
+  return stand.value;
+}
+
+/** `schritteFahren` mit einem Board, dessen Antwort ein Promise sein darf. */
+async function schritteAsync(lauf, board) {
+  let stand = lauf.next();
+  while (!stand.done) {
+    let antwort;
+    try {
+      antwort = await board(...stand.value);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: jeder Schritt haengt an der Antwort des vorigen
+    } catch (e) {
+      stand = lauf.throw(e);
+      continue;
+    }
+    stand = lauf.next(antwort);
+  }
+  return stand.value;
+}
+
+const gleicheNummer = (nummer) => (k) => nummerVon(k?.id) === nummer;
+
+/** Die Spalte der Karte `nummer`: aus der Gesamtliste `alle`, ohne Angabe dort (GitHub) aus den Spaltenlisten; sonst `null`. */
+function* spalteSuchen(nummer, alle) {
+  const bekannt = alle.find(gleicheNummer(nummer))?.status;
+  if (bekannt) return bekannt;
+  for (const spalte of SPALTEN) {
+    const liste = (yield ["issue", "list", "--status", spalte]) ?? [];
+    if (liste.some((k) => k.status === spalte && gleicheNummer(nummer)(k))) return spalte;
+  }
+  return null;
+}
+
+/** Die Karte `nummer` mit Text, Kommentaren und Spalte (`status`, sonst gesucht); laesst sie sich nicht lesen, `null`. */
+function* karteLesen(nummer, alle, status = null) {
+  try {
+    const karte = yield ["issue", "get", nummer];
+    return { ...karte, id: nummer, status: status ?? (yield* spalteSuchen(nummer, alle)) };
+  } catch {
+    return null;
+  }
+}
+
+/** Der Verbleib einer gelesenen Karte; jede weitere Stufe liest das Board. */
+function* verbleibLesen(karte, alle) {
+  const lauf = verbleibSchritte(karte);
+  let stand = lauf.next();
+  while (!stand.done) stand = lauf.next(yield* karteLesen(stand.value, alle));
+  return stand.value;
+}
+
+/**
+ * Die Karten derselben Ursache, die das Kit aufgeraeumt hat, die juengste zuerst: `ziel` ist die offene
+ * Aufgabe, zu der eine von ihnen fuehrt (`{ id, status, … }`), sonst `null` und `frueher` die juengste von
+ * ihnen. `kandidat(k)` waehlt aus der Liste der Spalte Done, `passt(karte)` prueft die gelesene Karte. Eine
+ * Karte ohne den Kommentar des Aufraeumens zaehlt nicht. Laesst sich Done nicht lesen, gibt es keine: Im
+ * Zweifel entsteht eine neue Karte.
+ */
+export function* aufgeraeumteSuchen({ alle = [], kandidat, passt = () => true }) {
+  let erledigt;
+  try {
+    erledigt = (yield ["issue", "list", "--status", "done"]) ?? [];
+  } catch {
+    return { ziel: null, frueher: null };
+  }
+  let frueher = null;
+  for (const { id } of erledigt.filter((k) => k?.status === "done" && kandidat(k)).sort((a, b) => Number(b.id) - Number(a.id))) {
+    const karte = yield* karteLesen(nummerVon(id), alle, "done");
+    const stand = karte !== null && passt(karte) ? yield* verbleibLesen(karte, alle) : null;
+    if (stand === null) continue;
+    if (stand.offen) return { ziel: stand.karte, frueher: null };
+    frueher ??= karte.id;
+  }
+  return { ziel: null, frueher };
+}
+
+/**
+ * Die Auswahl fuer `aufgeraeumteSuchen` zur Gruppe `g`. Mit `liste` zaehlt nur eine Karte aus ihr, gleich
+ * welcher Art; ohne sie die Zeilen `Reparatur:` im Body. Nennt die Liste von Done keinen Body (GitHub),
+ * waehlt der Titel vor, den das Kit dieser Ursache gibt, und der gelesene Body entscheidet.
+ */
+function auswahlVon(g, liste) {
+  if (liste) {
+    return {
+      kandidat: (k) => ["reparatur", "wackler"].map((art) => liste.eintrag(k.id, art)).filter(Boolean)
+        .some((e) => gehoertZurGruppe(g, e.ursache, plaeneDesEintrags(e), !Array.isArray(e.plaene))),
+    };
+  }
+  const passt = (k) => ursachenAus(k.body).some((ursache) => gehoertZurGruppe(g, ursache, plaeneAus(k.body), true));
+  const titel = [titelVon(g), wacklerTitel(g)];
+  return { passt, kandidat: (k) => (typeof k.body === "string" ? passt(k) : titel.some((x) => String(k.title ?? "").endsWith(x))) };
 }
 
 // --- Die Karte zu einem Wackler (Issue #3138, Plan #3123, E13, E14) ---
@@ -621,6 +757,7 @@ function wacklerBody(g, sprache) {
     t("wacklerKontext", { cmd: g.cmd }),
     "",
     `${markerName("reparatur", sprache)} ${g.ursache}`,
+    ...fruehereZeile(g, sprache),
     ...erstlaufZeilen(g),
   ].join("\n");
   return [
@@ -687,12 +824,25 @@ async function vorhandeneBehandeln(board, vorhanden, g, ergebnis) {
   if (!OFFEN.has(vorhanden.spalte) && vorhanden.spalte !== "in_review") return false;
   const zurueck = vorhanden.spalte === "in_review";
   await board("issue", "comment", vorhanden.id, "--text", g.wackler ? wacklerKommentar(g, zurueck) : kommentarText(g, zurueck));
-  ergebnis.kommentiert.push(kurzVon(vorhanden.id, g));
+  ergebnis.kommentiert.push({ ...kurzVon(vorhanden.id, g), ...(vorhanden.zielaufgabe ? { zielaufgabe: true } : {}) });
   if (zurueck) {
     await board("issue", "move", vorhanden.id, "backlog");
     ergebnis.zurueck.push(kurzVon(vorhanden.id, g));
   }
   return true;
+}
+
+/**
+ * Der Fund der Gruppe an einer Karte, die es schon gibt, Rueckgabe `true`: an der vorhandenen derselben
+ * Ursache, sonst an der offenen Zielaufgabe, zu der eine aufgeraeumte fuehrt (Issue #3746). Fuehrt sie zu
+ * keiner, merkt sich die Gruppe die aufgeraeumte als `frueher`.
+ */
+async function amBoardBehandeln(board, karten, g, { imReview, liste, ergebnis }) {
+  const vorhanden = vorhandeneKarte(karten, g, imReview, liste);
+  if (vorhanden && await vorhandeneBehandeln(board, vorhanden, g, ergebnis)) return true;
+  const { ziel, frueher } = await schritteAsync(aufgeraeumteSuchen({ alle: karten, ...auswahlVon(g, liste) }), board);
+  g.frueher = frueher;
+  return ziel !== null && vorhandeneBehandeln(board, { id: ziel.id, spalte: ziel.status, zielaufgabe: true }, g, ergebnis);
 }
 
 /**
@@ -715,7 +865,8 @@ async function karteAnlegen(board, g, { sprache, selbst, modell, liste }) {
  * Legt aus der Zusammenfassung `summe` die Reparaturkarten an oder kommentiert die vorhandenen.
  * Rueckgabe `{ angelegt, kommentiert, zurueck, angehalten, handgriffe, wackler }`; `angelegt` je Karte
  * `{ id, titel, cmd, ursache, plan, plaene }`, `kommentiert`, `zurueck` und `angehalten` je Karte
- * `{ id, cmd, ursache, plan, plaene }` (`plan` nur bei genau einem Plan, sonst `null`),
+ * `{ id, cmd, ursache, plan, plaene }` (`plan` nur bei genau einem Plan, sonst `null`); `zielaufgabe: true`
+ * sagt, dass der Kommentar an die Aufgabe ging, zu der eine aufgeraeumte Karte fuehrt (Issue #3746),
  * `handgriffe` je Fund an der Umgebung `{ cmd, handgriff }`. Ein Fehler des Boards wirft. `selbst`
  * sagt, ob das Kit die neuen Karten ohne GO umsetzt, wie nach einer Vorbereitung; das sagt der Teil
  * fuer den PO. `liste` (`{ eintrag, eintragen }`, Issue #2321) setzt der Runner: Dann zaehlen nur
@@ -762,8 +913,7 @@ export async function reparaturKarten(summe, { board = boardAufruf(process.cwd()
 
   for (const g of gruppen) {
     const ziel = g.wackler ? ergebnis.wackler : ergebnis;
-    const vorhanden = vorhandeneKarte(karten, g, imReview, liste);
-    if (vorhanden && await vorhandeneBehandeln(board, vorhanden, g, ziel)) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Kommentar vor dem Zug, Board-Schreibzugriffe in fester Reihenfolge
+    if (await amBoardBehandeln(board, karten, g, { imReview, liste, ergebnis: ziel })) continue;  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Kommentar vor dem Zug, Board-Schreibzugriffe in fester Reihenfolge
     const { titel, ...neu } = await karteAnlegen(board, g, { sprache, selbst, modell, liste });  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: die naechste Gruppe prueft die eben angelegte Karte als vorhanden
     karten.push({ ...neu, status: "backlog", neu: true });
     ziel.angelegt.push({ titel, ...kurzVon(neu.id, g) });

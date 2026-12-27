@@ -20,10 +20,11 @@ node .claude/kit/worktree.mjs check-preparation
 ```
 
 Das Kommando holt selbst nichts; es vergleicht die Datei `.claude/push-vorbereitung.json`
-mit dem eben geholten Stand (Plan #1243, E10). Gefragt wird `check-preparation` nur in Community,
-wo eine Kette mit dem Ziel „Veröffentlichung vorbereitet“ den Stand unbeaufsichtigt vorbereitet (#1995).
-In Pro entfällt er: Dort gibt es keine Vorbereitung (Plan #2145, E14), und der Worktree entsteht
-auf dem lokalen `<mainBranch>` wie bei `uebernehmen: false`.
+mit dem eben geholten Stand (Plan #1243, E10). Die Vorbereitung gehört zu Pro; dort
+tritt die Prüfung je Karte an ihre Stelle (Plan #3905, E10). In Pro übernimmt der volle Weg eine gültige
+Vorbereitung (`uebernehmen: true`), mit Build-Dienst also `/push-main full`; der Weg über `publish-state`
+erreicht diesen Schritt nicht. In Community meldet `check-preparation` keine Vorbereitung, und der
+Worktree entsteht auf dem lokalen `<mainBranch>` wie bei `uebernehmen: false`.
 
 **Die Netz-Schritte des Kits** (Plan #2579, E8). Holen und Übertragen gehen in `push main` über
 eigene Schritte des Kits: `worktree.mjs fetch` holt `<mainBranch>` in die Hauptkopie,
@@ -160,9 +161,12 @@ Prüfzweig, das Warten auf den Build-Dienst und der Push auf `<mainBranch>` nur 
 wie im Abschnitt „Weg über den Build-Dienst" (Plan #1243, E17). Den Mutationstest hat der vorbereitende
 Lauf über genau diesen Stand gefahren; sein Ergebnis nennt der Bericht in Schritt 9 aus dem
 Feld `mutation` von `check-preparation` (Plan #1671, E4). Ein offener Punkt `Gewackelt: <cmd> …` (ein Wackler im Lauf der Vorbereitung) wird nicht
-erfragt (Plan #2858, E9): Der Skill nennt die Prüfung und die Reparaturkandidaten aus
-`pro run effectiveness -- candidates`, schreibt den Eintrag der Sammelmeldung wie in `red-run.md`
-und pusht in Schritt 7 weiter. Die Fortschrittszeilen zählen die entfallenen Schritte nicht mit.
+erfragt (Plan #2858, E9): Der Skill nennt die Prüfung, schreibt den Eintrag der Sammelmeldung
+wie in `red-run.md` und pusht in Schritt 7 weiter. Die Fortschrittszeilen zählen die
+entfallenen Schritte nicht mit.
+
+**Pro.** Zu einem solchen Punkt nennt er auch die Reparaturkandidaten aus
+`pro run effectiveness -- candidates`.
 
 **Abhängigkeiten im frischen Worktree.** Er trägt nur, was versioniert ist, plus das
 gespiegelte `.claude/`. Braucht ein Pflichtcheck Abhängigkeiten **im Projektverzeichnis**

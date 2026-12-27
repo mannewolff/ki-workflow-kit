@@ -97,8 +97,13 @@ Autor-Modelle der gelesenen Karten, Dauer und Kosten des Laufs dieses Anlaufs, f
 Zahl und, wenn kein Code-Review lief, den Grund. Darunter stehen die Zeilen aus `messungZeilen`. Je vermerktem Fund nennt er „vermerkt, baut #N“
 bzw. den Ausgang der Nachprüfung. Dazu nennt er jeden Eintrag aus `gemeldet` und den
 Eintrag zum Ausfall als „in die Sammelmeldung“. Hat der Mensch auf `rot` mit `ja` geantwortet, steht
-dort „ohne grünes Code-Review veröffentlicht“ mit dem `ergebnis`. Ohne Prüfung je Karte entfällt der
-Absatz.
+dort „ohne grünes Code-Review veröffentlicht“ mit dem `ergebnis`. Das Feld `codeReview` trägt die
+Zählung der Funde von Code-Review und Auftragstreue als `fundzaehlung` (Plan #3768 E7): Bei
+`fundzaehlung.ok === false` nennt der Bericht in einem Satz, dass das Zählen der Funde für die Frage
+nach einer maschinellen Prüfung gescheitert ist, mit dem Grund aus `fundzaehlung.grund`; nichts hält
+deshalb an. Je Eintrag in `fundzaehlung.ideen` mit `angelegt` oder `ergaenzt` nennt er die Idee mit
+Nummer (`karte`) und Titel (`node .claude/kit/board.mjs issue get <karte>`), als neu angelegt oder
+ergänzt. Ohne Prüfung je Karte entfällt der Absatz.
 
 **Nach einem Push mit `ja`** hält ein eigener Aufruf, allein in der Zeile, das an den gelesenen
 Karten und in `.claude/code-review.json` fest (`veroeffentlichtMitJa`); er startet kein Code-Review:

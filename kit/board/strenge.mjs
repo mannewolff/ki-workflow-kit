@@ -254,7 +254,11 @@ function mutationsAbschwaechungen(altC, neuC) {
   return liste;
 }
 
-const taktgeberVon = (c) => (istObjekt(c?.taktgeber) ? c.taktgeber : {});
+/** Der Block `pacer` der normalisierten Config, leer ohne. */
+export const taktgeberVon = (c) => (istObjekt(c?.taktgeber) ? c.taktgeber : {});
+
+/** Ob das Vorhaben beim Anbieter laeuft (`hosting.mode: "provider"`, normalisiert `fernbetrieb.art`). */
+export const istBeimAnbieter = (config) => config?.fernbetrieb?.art === "provider";
 
 /**
  * Ob die Vorarbeit des Taktgebers im Projekt gilt (Issue #3591, Regel `R-pacer-preparation`), ueber
@@ -264,17 +268,18 @@ const taktgeberVon = (c) => (istObjekt(c?.taktgeber) ? c.taktgeber : {});
  */
 export function vorarbeitGilt(config) {
   if (config?.issueTracker !== "toolbox") return false;
-  return config.fernbetrieb?.art === "provider" || taktgeberVon(config).vorarbeit === true;
+  return istBeimAnbieter(config) || taktgeberVon(config).vorarbeit === true;
 }
 
 /** Die Zustimmungen des Taktgebers, die nur ein Mensch erteilt. */
-const ZUSTIMMUNGEN = Object.freeze(["stufe3", "vorarbeit"]);
+const ZUSTIMMUNGEN = Object.freeze(["stufe3", "vorarbeit", "nacharbeiten"]);
 
 /**
  * Die Zustimmungen zum selbsttaetigen Umsetzen freigegebener Aufgaben (`pacer.stage3`, intern
  * `taktgeber.stufe3`, Issue #3506) und zur Vorarbeit (`pacer.preparation`, intern
- * `taktgeber.vorarbeit`, Issue #3591) gibt nur ein Mensch: Der Taktgeber nimmt allein `true` als
- * Zustimmung. Ihr Einschalten zaehlt darum wie eine Abschwaechung — der Hook write-check und das
+ * `taktgeber.vorarbeit`, Issue #3591) und dazu, technische Nacharbeiten selbst freizugeben
+ * (`pacer.followUps`, intern `taktgeber.nacharbeiten`, Issue #3784) gibt nur ein Mensch: Das Kit
+ * nimmt allein `true` als Zustimmung. Ihr Einschalten zaehlt darum wie eine Abschwaechung — der Hook write-check und das
  * Commit-Gate halten es an, die Einstellungen verlangen eine Bestaetigung. Das Ausschalten ist keine.
  * Ebenso zaehlt jedes Vorverlegen des Zeitpunkts der Zustimmung (`vorverlegung`).
  */
@@ -315,7 +320,8 @@ function vorverlegung(alt, neu) {
  * an“ — ohne `kind` oder mit `mutation` — auf „gibt nur einen Hinweis“ wechselt
  * (`buildChecks[].kind`, Issue #3384, #3467), dazu das Einschalten der Zustimmung zum
  * selbsttaetigen Umsetzen (`taktgeber.stufe3`, Issue #3506) oder zur Vorarbeit
- * (`taktgeber.vorarbeit`) und das Vorverlegen ihres Zeitpunkts (`taktgeber.vorarbeitSeit`, Issue #3591).
+ * (`taktgeber.vorarbeit`) und das Vorverlegen ihres Zeitpunkts (`taktgeber.vorarbeitSeit`, Issue #3591)
+ * sowie das Einschalten der Nacharbeiten (`taktgeber.nacharbeiten`, Issue #3784).
  */
 export function strengeVergleich(alt, neu) {
   const altC = istObjekt(alt) ? alt : {};

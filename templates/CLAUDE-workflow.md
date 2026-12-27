@@ -38,13 +38,14 @@ Dies ist der Kern des Regeltexts, jede Sitzung liest ihn. Die Kapitel liegen unt
 |---------|---------|------|
 | Ein Arbeitspaket umsetzen und abschließen, Prüfkommandos starten oder ihr Ergebnis lesen, den Abschlussbericht schreiben | `implementation` | 2, 3 |
 | Ein Issue oder Dokument anlegen oder in seiner Form lesen, Titel-Präfixe | `documents` | 2, 3 |
-| Anforderung, Plan, Pakete, `[Task]` oder Idee ausarbeiten: Grobspezifikation und Architekturdokument lesen | `big-picture` | 2, 3 |
+| Anforderung, Plan, Pakete, `[Task]` oder Idee ausarbeiten: Grobspezifikation und Architekturdokument lesen (Pro) | `big-picture` | 2, 3 |
 | Veröffentlichen oder ausliefern: Pflichtchecks und ihre Stufen, Strenge, Worktree der Schritte 7 und 8 | `release` | 2 |
-| Einen unbeaufsichtigten Lauf starten oder seinen Stand lesen: Betriebsarten, Kette, Zeitabbruch, festgefahrene Prüfung, Laufstand | `runner` | 2 |
-| Ziel einer Kette, Vorbereitung der Veröffentlichung, Prüfung je Karte, Prüflauf | `run-goals` | 2 |
+| Einen unbeaufsichtigten Lauf starten oder seinen Stand lesen: Betriebsarten, Kette, Zeitabbruch, festgefahrene Prüfung, Laufstand (Pro) | `runner` | 2 |
+| Ziel einer Kette, Vorbereitung der Veröffentlichung, Prüfung je Karte, Prüflauf (Pro) | `run-goals` | 2 |
 | Fachplan oder Plan prüfen lassen, Befunde der Modell-Prüfungen, Vorgeschichte | `reviews` | 2 |
-| Regeltext, Werkzeuge oder Config pflegen, Aufwand und Wirksamkeit lesen, KI-Retro | `maintenance` | 2 |
+| Regeltext, Werkzeuge oder Config pflegen, Aufwand und Wirksamkeit (Pro) lesen, KI-Retro | `maintenance` | 2 |
 | Dialog über das Board, auch ohne Fernbetrieb; Fernbetrieb: Taktgeber im Rechenzentrum, Freigabe am Board | `remote-operation` | 2 |
+| Server als Rechner des Projekts | `server` | 2 |
 
 ---
 
@@ -52,7 +53,7 @@ Dies ist der Kern des Regeltexts, jede Sitzung liest ihn. Die Kapitel liegen unt
 
 <!-- rule: R-stop-go -->
 
-1. **GO (Schritt 4):** Issue nach Ready ziehen. Claude wartet. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Eine zweite Ausnahme gilt in Pro-Projekten: Eine Reparaturkarte mit dem Label `kit:repair`, die der Reparatur-Kreislauf aus einem roten Ergebnis der Pruefung je Karte angelegt hat, zieht der Runner selbst nach Ready und setzt sie ohne GO um, auch wenn gerade niemand einen Lauf gestartet hat; sie behebt nur einen Fund dieser Pruefung, jede andere Karte desselben Plans bleibt gesperrt, und nach gruener Nachpruefung steht sie in In review (Kreislauf: „Unbeaufsichtigter Betrieb (optional)“, Absatz zur Pruefung je Karte). Eine dritte gilt in Pro im Veröffentlichungslauf: Er behebt die bestätigten Funde seiner ersten Runde ohne GO (Regel `R-publish-run-findings`). Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung` (`goal:implementation`, `goal:push-prepared`); beide wirken nur zusammen mit `kit:night`. Der naechste Push (Schritt 7) nimmt die Entscheidungen des Laufs mit an. Im Fernbetrieb gibt der Kunde das GO per Knopf am Board (Kapitel `remote-operation`, Regel `R-remote-approval`).
+1. **GO (Schritt 4):** Issue nach Ready ziehen. Claude wartet. Die Ausnahmen gehören zu Pro. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Zweitens: Eine Reparaturkarte mit dem Label `kit:repair`, die der Reparatur-Kreislauf aus einem roten Ergebnis der Pruefung je Karte angelegt hat, zieht der Runner selbst nach Ready und setzt sie ohne GO um, auch wenn gerade niemand einen Lauf gestartet hat; sie behebt nur einen Fund dieser Pruefung, jede andere Karte desselben Plans bleibt gesperrt (Regel `R-repair-loop`). Drittens behebt der Veröffentlichungslauf die bestätigten Funde seiner ersten Runde ohne GO (Regel `R-publish-run-findings`), viertens gibt das Kit nach Zustimmung technische Nacharbeiten selbst frei (Regel `R-pacer-follow-ups`). Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung` (`goal:implementation`, `goal:push-prepared`); beide wirken nur zusammen mit `kit:night`. Der naechste Push (Schritt 7) nimmt die Entscheidungen des Laufs mit an. Im Fernbetrieb gibt der Kunde das GO per Knopf am Board (Regel `R-remote-approval`).
 
 <!-- rule: R-stop-push -->
 
@@ -68,7 +69,7 @@ Dies ist der Kern des Regeltexts, jede Sitzung liest ihn. Die Kapitel liegen unt
 
 <!-- rule: R-stop-backup -->
 
-Kein Stop-Punkt: **Sichern.** Die getippte Phrase aus `triggers.backup` (Vorgabe `push sicherung`, im englischen Projekt `push backup`) ruft `node .claude/kit/board.mjs code backup` auf. Es bringt den Kopf des lokalen `mainBranch` ohne Prüflauf auf `sicherung/<rechner>` (englisch `backup/<rechner>`) und ersetzt nur diesen eigenen Zweig. Gesichert wird nur bei GitHub, mit Build-Dienst nur bei geschütztem Haupt- und Veröffentlichungszweig; springt ein Workflow auf den Zweig an, lehnt es mit Datei und Auslöser ab. Ist `backup.automatic` eingeschaltet, sichert der Runner nach jedem Paket; scheitert das Sichern, hält nichts an.
+Kein Stop-Punkt: **Sichern.** Die getippte Phrase aus `triggers.backup` (Vorgabe `push sicherung`, im englischen Projekt `push backup`) ruft `node .claude/kit/board.mjs code backup` auf. Es bringt den Kopf des lokalen `mainBranch` ohne Prüflauf auf `sicherung/<rechner>` (englisch `backup/<rechner>`) und ersetzt nur diesen eigenen Zweig. Gesichert wird nur bei GitHub, mit Build-Dienst nur bei geschütztem Haupt- und Veröffentlichungszweig; springt ein Workflow auf den Zweig an, lehnt es mit Datei und Auslöser ab. Mit `backup.automatic` sichert in Pro der Runner nach jedem Paket; scheitert das Sichern, hält nichts an.
 
 ---
 
@@ -182,7 +183,7 @@ Mitteilung übernommen, ungeprüft — <Reichweite>. Folge: <ein Satz; „Keine 
 
 <!-- rule: R-message-reach -->
 
-Reichweite ist entweder „gilt, bis du Entwarnung gibst" (ein voruebergehender Zustand) oder „gilt für dieses Gespräch" (eine Tatsache). Die Unterscheidung trifft das System; der Mensch kennzeichnet nichts. So ist eine Fehleinordnung sofort sichtbar und in drei Worten zu korrigieren.
+Reichweite ist entweder „gilt, bis du Entwarnung gibst" (ein voruebergehender Zustand) oder „gilt für dieses Gespräch" (eine Tatsache). Die Unterscheidung trifft das System; der Mensch kennzeichnet nichts.
 
 <!-- rule: R-message-consequence -->
 
@@ -253,10 +254,10 @@ Der Umfang allein entscheidet nicht: Eine Aenderung an zwoelf Dateien ohne Abwae
 | Spalte | Bedeutung | Wer bewegt |
 |--------|-----------|-----------|
 | Backlog | Idee oder Issue mit offenen Fragen | Beide |
-| Ready | Freigegeben, gilt als GO | Nur Mensch (Ausnahmen: Umsetzungsstufe der Kette unter Variante B; Reparaturkarten mit `kit:repair` in Pro) |
+| Ready | Freigegeben, gilt als GO | Nur Mensch (Ausnahmen in Pro: Umsetzungsstufe der Kette unter Variante B, Reparaturkarten mit `kit:repair` und Nacharbeiten nach Zustimmung) |
 | In progress | Aktuelle Arbeit, ein Issue zur Zeit | KI beim Start |
 | In review | Lokal fertig, nicht gepusht | KI beim Abschluss; Ursprungsdokumente: Kit, wenn der Plan durch ist |
-| Done | Mensch hat getestet, Push erfolgt | Nur Mensch |
+| Done | Mensch hat getestet, Push erfolgt | Nur Mensch (Ausnahmen: `R-consolidate`, `R-consolidate-human`) |
 
 ---
 
@@ -280,7 +281,7 @@ Absolut bindend:
 
 <!-- rule: R-commit-gate-limits -->
 
-**Was das Commit-Gate nicht leistet.** `--no-verify` umgeht es (die Zeile darüber verbietet das ohne explizite Einzelanweisung, mechanisch verhindert es nichts), und ein frischer Klon hat es erst nach einem Installer-Lauf oder `git config core.hooksPath .githooks` — die Dateien wandern mit, die Aktivierung ist lokale git-Config. In beiden Fällen greift **unbeaufsichtigt** die Wertung des Runners, die einen fehlenden oder roten Nachweis zum Fehlschlag macht — **interaktiv greift niemand**. Dort bleibt die Zeile oben die einzige Regel.
+**Was das Commit-Gate nicht leistet.** `--no-verify` umgeht es (die Zeile darüber verbietet das, mechanisch verhindert es nichts), und ein frischer Klon hat es erst nach einem Installer-Lauf oder `git config core.hooksPath .githooks` — die Dateien wandern mit, die Aktivierung ist lokale git-Config. In beiden Fällen greift **unbeaufsichtigt** (Pro) die Wertung des Runners, die einen fehlenden oder roten Nachweis zum Fehlschlag macht — **interaktiv greift niemand**. Dort bleibt die Zeile oben die einzige Regel.
 
 ---
 
@@ -288,11 +289,11 @@ Absolut bindend:
 
 <!-- rule: R-board-text-via-file -->
 
-**Jeder Text, den eine Sitzung ans Board schreibt, geht ueber eine Datei ausserhalb des Projektverzeichnisses — nie im Befehl selbst.** Erst `printenv TMPDIR` — leer: einmal je Sitzung `mktemp -d`, am Ende `rm -rf <tmpdir>` —, dann stueckweise `cat >` und `cat >>` in `<tmpdir>/<name>.md`, dann ein Aufruf mit `--text-file` bzw. `--body-file`. Vier Regeln, jede mit einem Beleg dahinter:
+**Jeder Text, den eine Sitzung ans Board schreibt, geht ueber eine Datei ausserhalb des Projektverzeichnisses — nie im Befehl selbst.** Erst `printenv TMPDIR` — leer: einmal je Sitzung `mktemp -d`, am Ende `rm -rf <tmpdir>` —, dann stueckweise `cat >` und `cat >>` in `<tmpdir>/<name>.md`, dann ein Aufruf mit `--text-file` bzw. `--body-file`. Vier Regeln, jede mit Beleg:
 
 <!-- rule: R-board-text-6000-chars -->
 
-1. **Hoechstens 6.000 Zeichen je Werkzeugaufruf**, nicht je Datei. Die 6.000 sind eine **Beobachtung** vom 2026-09-10 im Kit-Repo: Aufrufe bis 9.722 Zeichen gingen durch, ab 10.154 wies der Befehls-Parser sie ab — auch ein `cat >>`, nicht nur der Board-Aufruf.
+1. **Hoechstens 6.000 Zeichen je Werkzeugaufruf**, nicht je Datei. Das ist eine **Beobachtung** vom 2026-09-10 im Kit-Repo: Aufrufe bis 9.722 Zeichen gingen durch, ab 10.154 wies der Befehls-Parser sie ab — auch `cat >>`, nicht nur der Board-Aufruf.
 
 <!-- rule: R-board-text-literal-path -->
 
@@ -308,7 +309,7 @@ Absolut bindend:
 
 <!-- rule: R-report-exception -->
 
-Eine Datei im Repo machte den Working Tree unsauber, und darauf stoppt der Runner hart. Wer knapp schreibt, merkt von der Grenze nichts; wer gruendlich prueft, verloere sonst alles. **Benannte Ausnahme: `issue report --text` und `--part`.** Den Abschlussbericht einer Umsetzung traegt `issue report <id> --text '<bericht>'` als Argument in einfachen Anfuehrungszeichen — ohne Zwischendatei, ohne Heredoc, ohne Pipe; ein `'` im Bericht wird als `'\''` geschrieben. Ueber 6.000 Zeichen geht er in nummerierten Stuecken (`issue report <id> --part <n> --text '…'`, jedes ein eigener Werkzeugaufruf), der abschliessende Aufruf `issue report <id>` ohne `--text` setzt sie zusammen. Grund: Der Ablageort ausserhalb des Projektverzeichnisses war im gemessenen Lauf genau die Stelle, an der ein Bericht scheiterte und doppelt hinausging. Fuer `issue create`, `update` und `comment` gilt die Regel oben unveraendert.
+Eine Datei im Repo machte den Working Tree unsauber. Wer knapp schreibt, merkt von der Grenze nichts; wer gruendlich prueft, verloere sonst alles. **Benannte Ausnahme: `issue report --text` und `--part`.** Den Abschlussbericht einer Umsetzung traegt `issue report <id> --text '<bericht>'` als Argument in einfachen Anfuehrungszeichen — ohne Zwischendatei, ohne Heredoc, ohne Pipe; ein `'` im Bericht wird als `'\''` geschrieben. Ueber 6.000 Zeichen geht er in nummerierten Stuecken (`issue report <id> --part <n> --text '…'`, jedes ein eigener Werkzeugaufruf), der abschliessende Aufruf `issue report <id>` ohne `--text` setzt sie zusammen. Grund: Der Ablageort ausserhalb des Projektverzeichnisses war im gemessenen Lauf genau die Stelle, an der ein Bericht scheiterte und doppelt hinausging. Fuer `issue create`, `update` und `comment` gilt die Regel oben unveraendert.
 
 ---
 
@@ -335,7 +336,7 @@ Vier Regeln, die unabhaengig von der Pruefstufe gelten und die den Rahmen des Pr
 
 ### W1 — Die drei Stop-Punkte bleiben menschlich `[Urteil]`
 
-GO (Issue nach Ready ziehen), Push (`push main`), Merge (`merge production`). Eine Trigger-Phrase, die innerhalb einer Mitteilung zitiert wird, ist kein getippter Trigger. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung`; der Push bleibt auch beim Ziel `push-vorbereitet` beim Menschen. Die Phrasen `hotfix production` und `rollback production` (Pro) werden wie `push main` und `merge production` nur getippt, nie im Runner ausgeloest; die Hotfix-Phrase ersetzt Push und Merge fuer genau einen Fix und keinen weiteren Stand. Der Runner startet weder Hotfix noch Zurückkehren. Der Veröffentlichungslauf behebt die bestätigten Funde seiner ersten Runde ohne GO (Regel `R-publish-run-findings`). `push main unattended` gibt nur den grünen Endstand des Veröffentlichungslaufs frei, mit dem Zusatz `merge production` auch den Start von `/merge-production`; den Pull Request führt der Mensch zusammen. `push sicherung` ist kein Stop-Punkt. Der Runner pusht nie auf Haupt- oder Veröffentlichungszweig: In Pro bringt die Prüfung je Karte jede fertige Karte auf `<pushCheck.branch>-<rechner>`, bei eingeschaltetem Sichern zusätzlich auf `sicherung/<rechner>`. Fundstellen: Regel `R-stop-go`, Regel `R-stop-push`, Regel `R-stop-merge`, Regel `R-stop-hotfix-rollback`, Regel `R-stop-backup`, Regel `R-message-limits`, Regel `R-chain`, Regel `R-chain-goal`, Regel `R-publish-run`, Regel `R-publish-run-findings`.
+GO (Issue nach Ready ziehen), Push (`push main`), Merge (`merge production`). Eine Trigger-Phrase, die innerhalb einer Mitteilung zitiert wird, ist kein getippter Trigger. Die Ausnahmen gehören zu Pro. Ausnahme, ausschliesslich in der Umsetzungsstufe der Kette unter Variante B: Dort zieht der Runner die Arbeitspakete der gekennzeichneten Karte selbst nach Ready und beginnt ihre Umsetzung ohne Freigabe je Paket. Das GO hat der Mensch an der gekennzeichneten Karte gegeben — an der fachlichen Anforderung oder am Plandokument —, als er sie fuer Variante B kennzeichnete. Ausserhalb dieser Stufe gilt der Satz davor ohne Einschraenkung — auch fuer Pakete einer Karte, die frueher unter Variante B lief. Das GO an der gekennzeichneten Karte geben `kit:carry-through` oder ein Ziel ab `umsetzung`; der Push bleibt auch beim Ziel `push-vorbereitet` beim Menschen. Die Phrasen `hotfix production` und `rollback production` (Pro) werden wie `push main` und `merge production` nur getippt, nie im Runner ausgeloest; die Hotfix-Phrase ersetzt Push und Merge fuer genau einen Fix und keinen weiteren Stand. Der Runner startet weder Hotfix noch Zurückkehren. Der Veröffentlichungslauf behebt die bestätigten Funde seiner ersten Runde ohne GO (Regel `R-publish-run-findings`). `push main unattended` gibt nur den grünen Endstand des Veröffentlichungslaufs frei, mit dem Zusatz `merge production` auch den Start von `/merge-production`; den Pull Request führt der Mensch zusammen. `push sicherung` ist kein Stop-Punkt. Der Runner pusht nie auf Haupt- oder Veröffentlichungszweig: In Pro bringt die Prüfung je Karte jede fertige Karte auf `<pushCheck.branch>-<rechner>`, bei eingeschaltetem Sichern zusätzlich auf `sicherung/<rechner>`. Fundstellen: Regel `R-stop-go`, Regel `R-stop-push`, Regel `R-stop-merge`, Regel `R-stop-hotfix-rollback`, Regel `R-stop-backup`, Regel `R-message-limits`, Regel `R-chain`, Regel `R-chain-goal`, Regel `R-publish-run`, Regel `R-publish-run-findings`, Regel `R-pacer-follow-ups`.
 
 ### W2 — Der Git-Workflow ist strikt bindend `[Urteil]`
 
@@ -343,7 +344,7 @@ Kein Force-Push auf `mainBranch` oder `productionBranch` ohne explizite Einzelan
 
 ### W3 — Rote Pflichtchecks blockieren den Push mechanisch `[Urteil]`
 
-Alle **betroffenen** `buildChecks` der **faelligen Stufe** laufen gruen, bevor gepusht wird; unberuehrte Bereiche werden mit Nachweis ausgelassen, und ein nicht lokal ausfuehrbarer Check wird im Abschlussbericht vermerkt, nicht verschwiegen. Die Mechanik bleibt unveraendert hart, nur ihr Umfang haengt am Zeitpunkt: **Keine Pflichtpruefung entfaellt aus dem Gesamtprozess**: Jede Pruefung jeder Stufe laeuft **einmal** vor der Freigabe — Paket- und Push-Stufe beim `push main` oder in der Vorbereitung der Kette für genau den Commit, den `push main` unverändert übernimmt; in Pro mit Build-Dienst läuft sie in der Prüfung je Karte, deren grün geprüften Commit `push main` unverändert veröffentlicht, sonst im Build-Dienst beim `push main` auf dem Prüfzweig; die Merge-Stufe laeuft beim `merge production`. Kein Commit ohne gruenen Nachweis, keine Uebernahme eines roten oder geaenderten Stands. Eine Pruefung, die bei der einmaligen Wiederholung erst rot und dann gruen war, ist bestanden; Rot und Rot blockiert. Ein Vorschlag, der einen Check zur Empfehlung macht oder eine Schwelle senkt, hebt die Mechanik auf. **Eine Guetemessung unter ihrer Marke wird gemeldet und haelt nicht an** — **kein vierter Stop-Punkt**, keine eigene Entscheidungsstelle; die Marke zu senken bleibt ein Absenken der Strenge. **Die einzige Ausnahme vom Zeitpunkt ist der Hotfix** (`hotfix production`, Pro): Die Pruefungen mit `deferOnHotfix`, die statische Analyse und das Review laufen erst nach der Auslieferung, und der nächste `push main` holt sie nach; alle uebrigen laufen vorher, und ein roter Lauf blockiert auch dort. Fundstellen: Regel `R-affected-checks-green`, Regel `R-checks-staged`, Regel `R-no-mandatory-check-dropped`, Regel `R-quality-measurement`, Regel `R-push-stage-commit`, Regel `R-red-check-retried-once`, Regel `R-hotfix-checks-after-delivery`.
+Alle **betroffenen** `buildChecks` der **faelligen Stufe** laufen gruen, bevor gepusht wird; unberuehrte Bereiche werden mit Nachweis ausgelassen, und ein nicht lokal ausfuehrbarer Check wird im Abschlussbericht vermerkt, nicht verschwiegen. Die Mechanik bleibt unveraendert hart, nur ihr Umfang haengt am Zeitpunkt: **Keine Pflichtpruefung entfaellt aus dem Gesamtprozess**: Jede Pruefung jeder Stufe laeuft **einmal** vor der Freigabe — Paket- und Push-Stufe beim `push main` oder in der Vorbereitung der Kette für genau den Commit, den `push main` unverändert übernimmt; in Pro mit Build-Dienst läuft sie in der Prüfung je Karte, deren grün geprüften Commit `push main` unverändert veröffentlicht, sonst im Build-Dienst beim `push main` auf dem Prüfzweig; die Merge-Stufe laeuft beim `merge production`. Die Vorbereitung gehört zu Pro. Kein Commit ohne gruenen Nachweis, keine Uebernahme eines roten oder geaenderten Stands. Eine Pruefung, die bei der einmaligen Wiederholung erst rot und dann gruen war, ist bestanden; Rot und Rot blockiert. Ein Vorschlag, der einen Check zur Empfehlung macht oder eine Schwelle senkt, hebt die Mechanik auf. **Eine Guetemessung unter ihrer Marke wird gemeldet und haelt nicht an** — **kein vierter Stop-Punkt**, keine eigene Entscheidungsstelle; die Marke zu senken bleibt ein Absenken der Strenge. **Die einzige Ausnahme vom Zeitpunkt ist der Hotfix** (`hotfix production`, Pro): Die Pruefungen mit `deferOnHotfix`, die statische Analyse und das Review laufen erst nach der Auslieferung, und der nächste `push main` holt sie nach; alle uebrigen laufen vorher, und ein roter Lauf blockiert auch dort. Fundstellen: Regel `R-affected-checks-green`, Regel `R-checks-staged`, Regel `R-no-mandatory-check-dropped`, Regel `R-quality-measurement`, Regel `R-push-stage-commit`, Regel `R-red-check-retried-once`, Regel `R-hotfix-checks-after-delivery`.
 
 ### W4 — Die Prioritaetenordnung bei Zielkonflikten `[Urteil]`
 

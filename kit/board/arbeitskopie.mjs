@@ -30,6 +30,8 @@ import { join, dirname, basename, resolve, relative, isAbsolute } from "node:pat
 import { tmpdir, hostname } from "node:os";
 
 import { normalisiereConfig } from "./config-namen.mjs";
+// Die Arten mit `nurProgramm` fuer die SYNC-Kopie der Zaehlung (Issue #3770, Plan #3768 E9).
+import { ARTEN } from "./arten.mjs";
 import { festeBasis, festerOrtFuer, projektKennung } from "./fester-ort.mjs";
 import { text } from "./namen.mjs";
 
@@ -256,16 +258,16 @@ export function configVonPlatte(repoRoot) {
  * `RUNNER_SPERREN` fuehrt. Ohne Runner liegt keine Sperre, und die Pruefung findet keine.
  *
  * Rueckgabe: `{ nachziehen, grund }`. `grund` ist bei `true` null, sonst der Satz, den
- * der Skill in seinen Bericht uebernimmt.
+ * der Skill in seinen Bericht uebernimmt. `spawn` ersetzt den git-Aufruf von `gitReste` im Test.
  */
-export function nachziehenPruefen(repoRoot = process.cwd(), sperren = [UMSETZUNG_LOCK]) {
+export function nachziehenPruefen(repoRoot = process.cwd(), sperren = [UMSETZUNG_LOCK], { spawn = spawnSync } = {}) {
   for (const sperre of sperren) {
     const pid = lockPid(join(repoRoot, sperre));
     if (pid !== null && prozessLaeuft(pid)) {
       return { nachziehen: false, grund: t("sperreGehalten", { sperre, pid }) };
     }
   }
-  const reste = gitReste(repoRoot, configVonPlatte(repoRoot));
+  const reste = gitReste(repoRoot, configVonPlatte(repoRoot), { spawn });
   if (reste.length > 0) {
     return { nachziehen: false, grund: t("hauptkopieReste", { reste: reste.join(", ") }) };
   }
@@ -336,6 +338,18 @@ export function volleKennung(repoRoot, commit) {
   return res.stdout.trim();
 }
 
+/** Die Kartennummern aller `(Issue #N)`-Betreffe zwischen `origin` und `commit`, aelteste zuerst (E11). */
+export function paketeZwischen(repoRoot, origin, commit) {
+  const res = gitIm(repoRoot, ["log", "--reverse", "--format=%s", origin ? `${origin}..${commit}` : commit]);
+  if (res.status !== 0) throw new Error(t("paketeLogFehlgeschlagen", { meldung: (res.stderr || "").trim().split(/\r?\n/)[0] }));
+  const pakete = [];
+  for (const betreff of res.stdout.split(/\r?\n/)) {
+    const treffer = /\(Issue #(\d+)\)/.exec(betreff);
+    if (treffer && !pakete.includes(treffer[1])) pakete.push(treffer[1]);
+  }
+  return pakete;
+}
+
 /**
  * Spiegelt `.claude/` der Hauptkopie in den Worktree, ohne Protokolle und Ergebnisstaende.
  *
@@ -385,6 +399,9 @@ export function volleKennung(repoRoot, commit) {
  * (Issue #2389): Der Worktree traegt nur seine eigenen, und nur die holt `ausgabenZurueck`. Auch die
  * Grundlage des Prueflaufs von `push main` `push-grundlage.json` (Issue #3071): Der Lauf liest und
  * schreibt sie mit vollem Pfad in der Hauptkopie, eine Kopie im Worktree waere ein zweiter Stand.
+ * Auch Stand und Sperre des Aufraeumens `konsolidierung.*` (Issue #3741, #3742, Plan #3737 E10): Ein
+ * abgebrochenes Aufraeumen fuehrt allein die Hauptkopie zu Ende. Ebenso der Stand seines Teils fuer die Karten
+ * eines Menschen `konsolidierung-mensch.json` (Issue #3887).
  * Auch der Ordner des Audits `audit` (Issue #3358, Plan #3348 E9): Zustand, Ergebnisse und Protokolle
  * eines Audits gehoeren der Hauptkopie und keiner Arbeitskopie des Runners.
  */
@@ -401,6 +418,8 @@ function bleibtInHauptkopie(name) {
     || name === "kit-stand.json"
     || name === "kartenpruefung.json"
     || name === "push-grundlage.json"
+    || name.startsWith("konsolidierung.")
+    || name === "konsolidierung-mensch.json"
     || name === "reparaturkarten.json"
     || name === "veroeffentlichungen.tsv";
 }
@@ -848,7 +867,7 @@ function installLaufen(kommando, cwd, env, fristMs, { restBeenden = false } = {}
     let fertig = false;
     for (const strom of [kind.stdout, kind.stderr]) {
       strom.setEncoding("utf-8");
-      strom.on("data", (stueck) => { ausgabe += stueck; });
+      strom.on("data", (stueck) => { ausgabe += stueck; });  // eslint-disable-line no-loop-func -- beide Stroeme sammeln mit Absicht in dieselbe Ausgabe
       strom.on("error", () => {});
     }
     const ende = (status, signal, fehler = null) => {
@@ -894,7 +913,8 @@ function installGrund(res, fristMs) {
  * Das Kommando kommt aus der Config und braucht deshalb die Shell der Plattform — derselbe
  * Weg, den der Runner fuer `buildChecks` und `formatFixCommand` nimmt (Issue #199). Seine
  * Ausgabe geht auf stdout: Sie ist bei einem Fehlschlag die Diagnose, und `worktree.mjs`
- * schreibt seine JSON-Zeile erst danach.
+ * schreibt seine JSON-Zeile erst danach. Wer auf stdout allein JSON ausgibt, nimmt sie mit
+ * `{ ausgabeAufStderr: true }` auf stderr (Issue #3834).
  *
  * Ein roter Lauf laesst keinen halbfertigen Worktree zurueck — genau aus dem entstand der
  * stille Fehlmesswert. Der Fehler nennt Kommando und Exitcode.
@@ -908,7 +928,7 @@ function installGrund(res, fristMs) {
  * Asynchron und mit Frist (Issue #2870): Das Kommando blockiert den Prozess nicht, und nach
  * `INSTALL_FRIST_MS` endet es samt allen Prozessen, die es gestartet hat — wie ein roter Lauf.
  */
-export async function installiereIn(pfad, repoRoot, configWurzel = repoRoot, { eingeschraenkt = false } = {}) {
+export async function installiereIn(pfad, repoRoot, configWurzel = repoRoot, { eingeschraenkt = false, ausgabeAufStderr = false } = {}) {
   const kommando = installKommando(configWurzel);
   if (!kommando) return null;
 
@@ -916,7 +936,7 @@ export async function installiereIn(pfad, repoRoot, configWurzel = repoRoot, { e
   const fristMs = abh.installFrist();
   const res = await installLaufen(kommando, pfad, env, fristMs, { restBeenden: eingeschraenkt });
   const { ausgabe } = res;
-  if (ausgabe.trim() !== "") process.stdout.write(ausgabe.endsWith("\n") ? ausgabe : `${ausgabe}\n`);
+  if (ausgabe.trim() !== "") (ausgabeAufStderr ? process.stderr : process.stdout).write(ausgabe.endsWith("\n") ? ausgabe : `${ausgabe}\n`);
   if (res.status === 0 && !res.abgelaufen) return kommando;
 
   worktreeEntfernen(pfad, repoRoot);
@@ -1381,27 +1401,66 @@ function befundeSchwelle(repoRoot) {
   return 3;
 }
 
+// Die Arten, fuer die allein Funde im fertigen Programm zaehlen (Plan #3768 A1).
+const BEFUNDE_NUR_PROGRAMM = new Set(ARTEN.filter((a) => a.nurProgramm === true).map((a) => a.name));
+
 /**
- * Der Nullpunkt je Art aus `befunde-vorschlaege.json` der Hauptkopie (Plan #797, E11).
+ * Ob eine Protokollzeile (als Spalten) fuer die Frage nach einer Pruefung zur Art `art` zaehlt.
+ * SYNC: `zaehltFuerFrage` in kit/findings.mjs (Issue #3770, Plan #3768 A6, E9) — dieselben
+ * Zeilen, dupliziert nach dem Muster #440; test/befunde-zaehlung-sync.test.mjs haelt beide
+ * zusammen. Fuer die Arten mit `nurProgramm` zaehlt allein `frage=ja` (Spalte 8); fuer die
+ * uebrigen jede Stufe ausser `programm`.
+ */
+function befundeZaehltFuerFrage(s, art) {
+  if (s.length < 7 || s[4] !== art) return false;
+  if (BEFUNDE_NUR_PROGRAMM.has(art)) return s[7] === "ja";
+  return s[1] !== "programm";
+}
+
+/**
+ * Der Schluessel im Register `befunde-vorschlaege.json`: `<art>:<gruppe>` bzw. `<art>:programm`
+ * fuer die Arten mit `nurProgramm`, sonst die Art. SYNC: `frageSchluessel` in kit/findings.mjs (E4, E11).
+ */
+function befundeSchluessel(art, gruppe = "-") {
+  if (!BEFUNDE_NUR_PROGRAMM.has(art)) return art;
+  return `${art}:${gruppe && gruppe !== "-" ? gruppe : "programm"}`;
+}
+
+/**
+ * Der Nullpunkt je Art aus `befunde-vorschlaege.json` der Hauptkopie (Plan #797, E11); fuer die
+ * Arten mit `nurProgramm` der des Gruppenschluessels, nie der alte (Plan #3768 E5, E11).
  * SYNC: `nullpunktFuer` in kit/findings.mjs — dupliziert wie die Schwelle darueber.
  */
-function befundeNullpunkt(repoRoot, art) {
+export function befundeNullpunkt(repoRoot, art, gruppe = "-") {
   try {
     const daten = JSON.parse(readFileSync(join(repoRoot, ".claude", "befunde-vorschlaege.json"), "utf-8"));
-    const wert = daten?.[art]?.nullpunkt;
+    const wert = daten?.[befundeSchluessel(art, gruppe)]?.nullpunkt;
     if (Number.isInteger(wert) && wert >= 0) return wert;
   } catch { /* keine Vorschlagsdatei ist der Regelfall — Nullpunkt null. */ }
   return 0;
 }
 
-/** Der Zaehlerstand je Art (Spalte 5) aus Protokollzeilen; fehlerhafte Zeilen zaehlen nicht.
- *  SYNC: `zaehleArten` in kit/findings.mjs. */
-function befundeArtenZaehlen(zeilen) {
+/** Der Zaehlerstand je Art (Spalte 5) aus Protokollzeilen, gezaehlt nach `befundeZaehltFuerFrage`;
+ *  fehlerhafte Zeilen zaehlen nicht. SYNC: `zaehleArten` in kit/findings.mjs. */
+export function befundeArtenZaehlen(zeilen) {
   const zaehler = new Map();
   for (const zeile of zeilen) {
     const spalten = zeile.split("\t");
-    if (spalten.length < 7) continue;
+    if (!befundeZaehltFuerFrage(spalten, spalten[4])) continue;
     zaehler.set(spalten[4], (zaehler.get(spalten[4]) ?? 0) + 1);
+  }
+  return zaehler;
+}
+
+/** Der Zaehlerstand je Schluessel (`befundeSchluessel`) aus denselben Zeilen.
+ *  SYNC: `zaehleGruppen` in kit/findings.mjs. */
+export function befundeGruppenZaehlen(zeilen) {
+  const zaehler = new Map();
+  for (const zeile of zeilen) {
+    const spalten = zeile.split("\t");
+    if (!befundeZaehltFuerFrage(spalten, spalten[4])) continue;
+    const schluessel = befundeSchluessel(spalten[4], spalten[8] ?? "-");
+    zaehler.set(schluessel, (zaehler.get(schluessel) ?? 0) + 1);
   }
   return zaehler;
 }
@@ -1447,11 +1506,20 @@ export function befundeZurueck(pfad, repoRoot, melden = zeileAusgeben) {
     return [];
   }
 
-  const beruehrt = befundeArtenZaehlen(zeilen);
-  const stand = befundeArtenZaehlen(befundeZeilen(ziel));
+  // Je Schluessel gezaehlt (Issue #3770, Plan #3768 E11): Fuer `sicherheit` und `konvention`
+  // gilt die Schwelle je beruehrter Gruppe gegen deren Nullpunkt, und die Art kommt zurueck,
+  // sobald eine Gruppe sie erreicht; fuer die uebrigen Arten ist der Schluessel die Art.
+  const beruehrt = befundeGruppenZaehlen(zeilen);
+  const stand = befundeGruppenZaehlen(befundeZeilen(ziel));
   const schwelle = befundeSchwelle(repoRoot);
-  return [...beruehrt.keys()].sort(vergleicheText)
-    .filter((art) => (stand.get(art) ?? 0) - befundeNullpunkt(repoRoot, art) >= schwelle);
+  const arten = new Set();
+  for (const schluessel of beruehrt.keys()) {
+    const trenner = schluessel.indexOf(":");
+    const art = trenner === -1 ? schluessel : schluessel.slice(0, trenner);
+    const gruppe = trenner === -1 ? "-" : schluessel.slice(trenner + 1);
+    if ((stand.get(schluessel) ?? 0) - befundeNullpunkt(repoRoot, art, gruppe) >= schwelle) arten.add(art);
+  }
+  return [...arten].sort(vergleicheText);
 }
 
 /**
@@ -1593,6 +1661,9 @@ export function gitResteAusnahmen(cfg) {
     // SYNC: dieselben Pfade stecken als ZUSTAND_DATEI und PROTOKOLL_DATEI in kit/night/taktgeber.mjs.
     ".claude/taktgeber.json",
     ".claude/taktgeber.log",
+    ".claude/startauftraege.json", // SYNC: AUFTRAEGE_DATEI in kit/night/taktgeber.mjs (Issue #3806)
+    // Der Vermerk des letzten Schreibens des Server-Stands (Issue #3802), Zustand dieses Rechners.
+    ".claude/serverstand-ergebnis.json", // SYNC: ERGEBNIS_DATEI in kit/board/serverstand.mjs
     // Der Zustand der Vorarbeit (Issue #3594, Plan #3581 A2), getrennt von dem des normalen Durchgangs.
     ".claude/vorarbeit.json", // SYNC: kit/night/vorarbeit.mjs schreibt ihn (VORARBEIT_DATEI)
     // Der Abdruck des Texts je Karte aus dem Board-Dialog (Issue #3593): Zustand dieses Rechners.
@@ -1705,6 +1776,11 @@ export function gitRestePathspec(ausnahmen = gitResteAusnahmen()) {
  * oder Kopie beide Namen, unverfolgte Dateien einzeln statt als Ordner. Ignorierte Dateien zaehlen
  * nicht. Die Uebernahme eines Pakets misst daran, ob es eine Datei beruehrt, an der der Mensch
  * offen arbeitet.
+ *
+ * Unversionierte Platzhalter zaehlen in beiden Formen nicht (Issue #3711): Die Sandbox von Claude
+ * Code legt unter Linux waehrend jedes Befehls Geraetedateien ins Projektverzeichnis, etwa
+ * `.bashrc` oder `.idea`. Sie sind fuer keinen Aufrufer Arbeit des Menschen, und mitgezaehlt
+ * hielten sie nach `push main` das Nachziehen des lokalen `<mainBranch>` auf.
  */
 export function gitReste(cwd = process.cwd(), cfg = null, { spawn = spawnSync, pfade = false } = {}) {
   const art = pfade ? ["--porcelain", "-z", "--untracked-files=all"] : ["--porcelain"];
@@ -1713,20 +1789,40 @@ export function gitReste(cwd = process.cwd(), cfg = null, { spawn = spawnSync, p
   // Im Worktree laesst die Merkdatei des Spiegels die gespiegelten Einstellungen weg, solange
   // ihr Inhalt unveraendert ist (Issue #2504); in der Hauptkopie gibt es sie nicht.
   const merk = spiegelLesen(cwd);
-  if (pfade) return offenePfade(res.stdout).filter((pfad) => !nochGespiegelt(cwd, merk, `   ${pfad}`));
-  return res.stdout.split(/\r?\n/).filter((zeile) => zeile.trim() !== "" && !nochGespiegelt(cwd, merk, zeile));
+  if (pfade) return offenePfade(cwd, res.stdout).filter((pfad) => !nochGespiegelt(cwd, merk, `   ${pfad}`));
+  return res.stdout.split(/\r?\n/)
+    .filter((zeile) => zeile.trim() !== "" && !istPlatzhalter(cwd, zeile) && !nochGespiegelt(cwd, merk, zeile));
+}
+
+/**
+ * Wahr, wenn die Statuszeile einen unversionierten Pfad nennt, der per `lstat` weder gewoehnliche
+ * Datei noch symbolischer Link noch Ordner ist. Entschieden wird an der Art und nicht am Namen:
+ * Eine echte `.bashrc` bleibt offen. Offen bleibt auch, was sich nicht lesen laesst, darunter ein
+ * Name, den git ohne `-z` in Anfuehrungszeichen setzt.
+ *
+ * SYNC: dieselbe Regel steckt als keineGewoehnlicheDatei in kit/checks.mjs (Issue #3625); dort
+ * kommen Ordner nicht vor, weil `--untracked-files=all` ihre Dateien einzeln nennt.
+ */
+function istPlatzhalter(cwd, zeile) {
+  if (!zeile.startsWith("?? ")) return false;
+  try {
+    const st = lstatSync(join(cwd, zeile.slice(3)));
+    return !st.isFile() && !st.isSymbolicLink() && !st.isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Die Pfade aus der Ausgabe von `git status --porcelain -z`: je Eintrag `XY <pfad>`, bei `R` und
- * `C` folgt der alte Name als eigener Eintrag ohne Statusfeld. Beide Namen zaehlen.
+ * `C` folgt der alte Name als eigener Eintrag ohne Statusfeld. Beide Namen zaehlen, Platzhalter nicht.
  */
-function offenePfade(ausgabe) {
+function offenePfade(cwd, ausgabe) {
   const teile = ausgabe.split("\0");
   const pfade = [];
   for (let i = 0; i < teile.length; i++) {
     const eintrag = teile[i];
-    if (eintrag.length < 4) continue;
+    if (eintrag.length < 4 || istPlatzhalter(cwd, eintrag)) continue;
     pfade.push(eintrag.slice(3));
     if (/[RC]/.test(eintrag.slice(0, 2)) && teile[i + 1]) pfade.push(teile[++i]);
   }

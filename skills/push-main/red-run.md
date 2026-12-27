@@ -44,7 +44,7 @@ Zusatz `(früherer Lauf vom …)` — sie steht für das Feld `gewackelt` an ein
 vorige Zusammenfassung. Dann, in dieser Reihenfolge:
 
 1. Die gewackelten Prüfungen mit Namen nennen, die `Gewackelt:`-Zeilen unverändert.
-2. Die Reparaturkandidaten holen und nennen (Plan #1395, E15):
+2. **Pro.** Die Reparaturkandidaten holen und nennen (Plan #1395, E15):
 
    ```bash
    node .claude/kit/board.mjs pro run effectiveness -- candidates
@@ -68,7 +68,7 @@ vorige Zusammenfassung. Dann, in dieser Reihenfolge:
 `checks.mjs run` endet in diesem Fall mit Exitcode 0 — die Prüfung ist bestanden, erst rot,
 dann grün auf demselben Stand ist ein schwankender Prüflauf und kein roter.
 
-**Ohne Wackler** ruft der Skill `pro run effectiveness -- candidates` ebenfalls, an
+**Pro.** **Ohne Wackler** ruft der Skill `pro run effectiveness -- candidates` ebenfalls, an
 derselben Stelle: Reparaturkandidaten ohne Wackler werden genannt, halten aber nicht an.
 
 **Nach einem roten Prüflauf legt der Skill die Reparaturkarten an** (Plan #2087, A1, A4). Der
@@ -126,5 +126,5 @@ Ausgang von `attempt` ohne Push:
 Prüflaufs unverändert und dazu, dass sie als Eintrag in die Sammelmeldung ging. Ohne sie und
 ohne Reparaturkandidaten entfällt der Absatz.
 
-Dazu nennt er jede Zeile `Reparaturkandidat:` aus
+**Pro.** Dazu nennt er jede Zeile `Reparaturkandidat:` aus
 `pro run effectiveness -- candidates` (Schritt 5).

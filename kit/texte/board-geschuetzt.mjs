@@ -20,7 +20,7 @@
  */
 export const TEXTE = Object.freeze({
   de: Object.freeze({
-    haltErklaerung: "Dieses Paket nennt Dateien, die nur ein Mensch schreiben darf — eine Session darf sie nicht aendern und den Schutz nicht umgehen. Ein Mensch nimmt die Aenderung, die die zitierten Zeilen verlangen, selbst vor und nimmt danach das Label `{label}` ab; beim naechsten Anlauf laeuft das Paket dann durch, solange es keine weitere geschuetzte Datei nennt.",
+    haltErklaerung: "Dieses Paket nennt Dateien, die nur ein Mensch schreiben darf — eine Session darf sie nicht aendern und den Schutz nicht umgehen. Ein Mensch nimmt die Aenderung, die die zitierten Zeilen verlangen, selbst vor und nimmt danach das Label `{label}` ab; beim naechsten Anlauf laeuft das Paket dann durch, solange es keine weitere geschuetzte Datei nennt. Kennzeichnet die Tafel nicht, welcher Kommentar vom Kit stammt (GitHub, GitLab, lokale Karten), genuegt das Abnehmen nicht: Dort setzt der Mensch zusaetzlich in der Karte hinter jeden genannten Pfad den Zusatz ` (nur genannt)`.",
     poGeschuetztWas: "Diese Karte verlangt eine Änderung, die nur ein Mensch vornehmen darf. Das Kit hat sie darum nicht umgesetzt und zurück ins Backlog gelegt.",
     poGeschuetztHandlung: "Bitte den Support, die unten genannte Änderung vorzunehmen und die Sperre an der Karte aufzuheben.",
     poGeschuetztFreigabe: "Gib die Karte danach wieder frei.",
@@ -53,7 +53,7 @@ export const TEXTE = Object.freeze({
     i10UeberMarke: "'Umfang: {umfang} Zeilen' liegt ueber der Groessenmarke von {marke} Zeilen — das Paket vor dem Anlegen teilen oder im '## Kontext' mit 'Nicht geteilt: <Grund>' begruenden",
   }),
   en: Object.freeze({
-    haltErklaerung: "This package names files that only a human may write — a session must not change them and must not bypass the protection. A human makes the change the quoted lines require themselves and then removes the label `{label}`; on the next attempt the package then runs through, as long as it names no further protected file.",
+    haltErklaerung: "This package names files that only a human may write — a session must not change them and must not bypass the protection. A human makes the change the quoted lines require themselves and then removes the label `{label}`; on the next attempt the package then runs through, as long as it names no further protected file. If the board does not mark which comment comes from the kit (GitHub, GitLab, local cards), removing the label is not enough: there the human also adds ` (nur genannt)` after every named path in the card.",
     poGeschuetztWas: "This card requires a change only a human may make. The kit therefore did not implement it and put it back in the backlog.",
     poGeschuetztHandlung: "Ask support to make the change named below and to lift the block on the card.",
     poGeschuetztFreigabe: "Release the card again afterwards.",

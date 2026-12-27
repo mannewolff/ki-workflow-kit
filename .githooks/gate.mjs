@@ -18,6 +18,9 @@
 // A committet und das dazugehoerige B ungestagt liegen laesst, erzeugt einen
 // Stand, den so nie jemand geprueft hat (Plan #467, A3).
 //
+// Ist ein Server der Rechner des Projekts, lehnt `pre-commit` an jedem anderen Rechner zuerst den
+// Commit in der Hauptkopie auf `mainBranch` ab (Issue #3808, Plan #3796 E4, E5, E21).
+//
 // `commit-msg` prueft dazu einen Commit, der die Config aendert, auf eine Absenkung der
 // Strenge (Issue #2109, Plan #2102 A11).
 
@@ -29,6 +32,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const HILFE = "node .claude/kit/checks.mjs run";
+
+const CONFIG_PFAD = ".claude/workflow.config.json";
 
 /**
  * Die Texte des Gates in beiden Sprachen (Issue #1458, Plan #1420 E13). Das Gate laeuft in
@@ -65,6 +70,12 @@ export const TEXTE = Object.freeze({
       + "ein unbeaufsichtigter Lauf (KIT_AGENT_MODEL gesetzt) committet keine Absenkung.\n",
     strengeOhneZeile: "Commit abgewiesen — er schwaecht die Strenge des Projekts ab:\n{liste}\n"
       + "  Eine Absenkung braucht in der Commit-Nachricht die Zeile 'Strenge: <alt> -> <neu> (<Urheber>)'.\n",
+    rechnerModulFehlt: "Commit abgewiesen — board/rechner.mjs liegt weder unter .claude/kit/ noch unter kit/; ob dieser Rechner "
+      + "der Rechner des Projekts ist (pacer.projectMachine), laesst sich so nicht pruefen — bitte den Installer laufen lassen.\n",
+    rechnerDesProjekts: "Commit abgewiesen — der Rechner des Projekts ist der Server {server}; "
+      + "an diesem Rechner aendert die Hauptkopie auf {zweig} nichts.\n"
+      + "  Aufgaben setzt {server} um: 'node .claude/kit/board.mjs issue start-request <Nummer>' startet eine dort, eine Kleinigkeit wird mit /task zur Aufgabe.\n"
+      + "  Frei bleibt ein Commit allein an {config}; darin schaltet pacer.projectMachine die Sperre ab.\n",
   }),
   en: Object.freeze({
     abgewiesen: "Commit rejected — {grund}.\n  {hilfe}\n",
@@ -94,6 +105,12 @@ export const TEXTE = Object.freeze({
       + "an unsupervised run (KIT_AGENT_MODEL set) does not commit a weakening.\n",
     strengeOhneZeile: "Commit rejected — it weakens the project's strictness:\n{liste}\n"
       + "  A weakening needs the line 'Strenge: <alt> -> <neu> (<Urheber>)' in the commit message.\n",
+    rechnerModulFehlt: "Commit rejected — board/rechner.mjs is in neither .claude/kit/ nor kit/; whether this computer "
+      + "is the computer of the project (pacer.projectMachine) cannot be checked that way — please run the installer.\n",
+    rechnerDesProjekts: "Commit rejected — the computer of the project is the server {server}; "
+      + "on this computer the main copy on {zweig} stays unchanged.\n"
+      + "  {server} implements the tasks: 'node .claude/kit/board.mjs issue start-request <number>' starts one there, /task turns a trifle into a task.\n"
+      + "  A commit of {config} alone stays free; pacer.projectMachine in it switches the lock off.\n",
   }),
 });
 
@@ -134,6 +151,12 @@ function text(schluessel, werte = {}) {
 function ab(grund, pfad) {
   const werte = { grund, pfad, hilfe: HILFE };
   process.stderr.write(text(pfad ? "abgewiesenPfad" : "abgewiesen", werte));
+  process.exit(1);
+}
+
+/** Weist mit einem eigenen vollstaendigen Text ab, ohne den Verweis auf den Prueflauf. */
+function textAb(schluessel, werte) {
+  process.stderr.write(text(schluessel, werte));
   process.exit(1);
 }
 
@@ -239,6 +262,55 @@ function nodeAbgleichPruefen(abgleich) {
   ab(text("nodeAbgleich", { lokal: abgleich.lokal, fern, hilfe: HILFE }));
 }
 
+// --- Der Rechner des Projekts (Issue #3808, Plan #3796 E4, E5, E21) -------------------------
+//
+// Mit `pacer.projectMachine` setzt nur der Rechner aus `pacer.machine` um. An jedem anderen entsteht
+// in der Hauptkopie auf `mainBranch` kein Commit; ein eigener Arbeitsbereich (Hotfix, `push main`)
+// ist nicht gesperrt.
+
+/** Beide Namen der Einstellung; erst wenn die Config einen traegt, laedt das Gate ein Kit-Modul. */
+const RECHNER_EINSTELLUNG = /projectMachine|rechnerDesProjekts/;
+
+/** Nennt die Config im Arbeitsbaum die Einstellung? Ohne lesbare Config nein. */
+function nenntRechnerDesProjekts() {
+  try {
+    return RECHNER_EINSTELLUNG.test(readFileSync(join(process.cwd(), CONFIG_PFAD), "utf-8"));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `rechnerDesProjekts` aus kit/board/rechner.mjs samt dem Kit-Verzeichnis, in dem es liegt, an
+ * denselben zwei Orten gesucht wie in `ladeStrenge`; ein Ort mit einer aelteren Fassung gilt als leer.
+ */
+async function ladeRechner() {
+  for (const kitDir of [join(__dirname, "..", ".claude", "kit"), join(__dirname, "..", "kit")]) {
+    const rechner = join(kitDir, "board", "rechner.mjs");
+    if (!existsSync(rechner)) continue;
+    const { rechnerDesProjekts } = await import(pathToFileURL(rechner).href);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: der erste vorhandene Ort gewinnt
+    if (typeof rechnerDesProjekts === "function") return { rechnerDesProjekts, kitDir };
+  }
+  textAb("rechnerModulFehlt");
+  return null;
+}
+
+/**
+ * Weist den Commit ab, wenn ein anderer Rechner der Rechner des Projekts ist. Ausgenommen ist ein
+ * Commit allein an der Team-Config: Mit ihm schaltet der Mensch die Einstellung wieder ab, darum
+ * steht die Ausnahme vor dem Laden des Moduls. In Community sperrt nichts, wie `projektServer` in
+ * kit/board/dokumente.mjs: Der Taktgeber gehoert zu Pro, dort naehme niemand einen Startauftrag an.
+ */
+async function rechnerDesProjektsPruefen() {
+  if (!nenntRechnerDesProjekts() || !inHauptkopieAufHauptzweig()) return;
+  const pfade = indexEintraege().map((e) => e.pfad);
+  if (pfade.length > 0 && pfade.every((pfad) => pfad === CONFIG_PFAD)) return;
+  const { rechnerDesProjekts, kitDir } = await ladeRechner();
+  const { server, hier } = rechnerDesProjekts(projektConfig(), process.cwd());
+  if (server === null || hier || !proTeilLiegt(kitDir, "taktgeber.mjs")) return;
+  textAb("rechnerDesProjekts", { server, zweig: hauptzweig(), config: CONFIG_PFAD });
+}
+
 function preCommit(zusammenfassungPfad) {
   const daten = leseZusammenfassung(zusammenfassungPfad(process.cwd()));
 
@@ -288,8 +360,6 @@ function preCommit(zusammenfassungPfad) {
 // Config in HEAD mit der im Index ueber `strengeVergleich` aus kit/board/strenge.mjs — erst in
 // diesem Hook liegt die Commit-Nachricht vor, die pre-commit noch nicht kennt.
 
-const CONFIG_PFAD = ".claude/workflow.config.json";
-
 /** Der Vermerk eines Menschen, der die Strenge senkt (A10); `settings.mjs` und die App schreiben ihn. */
 const STRENGE_ZEILE = /^Strenge: \S.* -> \S.* \(.+\)\s*$/m;
 
@@ -320,11 +390,6 @@ async function ladeStrenge() {
   return null;
 }
 
-function strengeAb(schluessel, werte) {
-  process.stderr.write(text(schluessel, werte));
-  process.exit(1);
-}
-
 /**
  * Weist einen Commit ab, der die Strenge abschwaecht: mit `KIT_AGENT_MODEL` jeden, ohne nur
  * einen, dessen Nachricht keine Zeile `Strenge: <alt> -> <neu> (<Urheber>)` traegt. Ohne Config
@@ -345,7 +410,7 @@ async function commitMsg(nachrichtDatei) {
   try {
     if (nachher !== null) neu = JSON.parse(nachher);
   } catch {
-    strengeAb("configUnlesbar", { pfad: CONFIG_PFAD });
+    textAb("configUnlesbar", { pfad: CONFIG_PFAD });
   }
   const { strengeVergleich, abschwaechungText, normalisiereConfig } = await ladeStrenge();
   // Ohne Streichen (Plan #2593 E2, E5): Eine entfallene Uebersteuerung der Prueferzahl im alten Stand
@@ -355,7 +420,7 @@ async function commitMsg(nachrichtDatei) {
   if (abschwaechungen.length === 0) return;
   const liste = abschwaechungen.map((a) => `  - ${abschwaechungText(a)}`).join("\n");
   const unbeaufsichtigt = typeof process.env.KIT_AGENT_MODEL === "string" && process.env.KIT_AGENT_MODEL.trim() !== "";
-  if (unbeaufsichtigt) strengeAb("strengeAbgewiesen", { liste });
+  if (unbeaufsichtigt) textAb("strengeAbgewiesen", { liste });
   // Restrisiko (Plan #2102 A11): Eine interaktive KI-Sitzung ohne KIT_AGENT_MODEL kann die Config
   // per Bash am Hook write-check vorbei schreiben und die Strenge-Zeile selbst in die Nachricht
   // setzen. Der Vermerk macht die Absenkung dann in der Historie sichtbar, verhindert sie aber
@@ -366,7 +431,7 @@ async function commitMsg(nachrichtDatei) {
   } catch {
     // keine lesbare Nachricht: keine Zeile
   }
-  if (!STRENGE_ZEILE.test(nachricht)) strengeAb("strengeOhneZeile", { liste });
+  if (!STRENGE_ZEILE.test(nachricht)) textAb("strengeOhneZeile", { liste });
 }
 
 // --- Die Pruefung je Karte nach Commit und Merge (Issue #2156, Plan #2145 E1) ---------------
@@ -393,12 +458,12 @@ function kitVerzeichnis() {
 }
 
 /**
- * Pro mit dem Teil `card-check`? Die Ausgabe steht in `board/fassung.mjs` als `KIT_AUSGABE`;
+ * Pro mit dem Teil, dessen Hauptdatei `night/<datei>` ist? Die Ausgabe steht in `board/fassung.mjs` als `KIT_AUSGABE`;
  * fehlt sie, gilt Pro. Der Teil muss zudem liegen — ohne ihn bliebe der Start wirkungslos.
  * SYNC: dieselbe Regel wie `ausgabe` in kit/board/ausgabe.mjs, die Datei des Teils wie
- * `PRO_TEILE["card-check"]` dort.
+ * `PRO_TEILE["card-check"]` und `PRO_TEILE.pacer` dort.
  */
-function kartenpruefungInPro(kitDir) {
+function proTeilLiegt(kitDir, datei) {
   let fassung = "";
   try {
     fassung = readFileSync(join(kitDir, "board", "fassung.mjs"), "utf-8");
@@ -406,23 +471,31 @@ function kartenpruefungInPro(kitDir) {
     // keine Fassung: Vorgabe Pro
   }
   if (/^export const KIT_AUSGABE = "community";$/m.test(fassung)) return false;
-  return existsSync(join(kitDir, "night", "kartenpruefung.mjs"));
+  return existsSync(join(kitDir, "night", datei));
+}
+
+const hauptzweig = () => (typeof projektConfig().mainBranch === "string" ? projektConfig().mainBranch : "main");
+
+/**
+ * Steht der Arbeitsbaum auf `mainBranch` der Hauptkopie? Ein Worktree hat ein eigenes
+ * Git-Verzeichnis neben dem gemeinsamen; nur die Hauptkopie nicht.
+ */
+function inHauptkopieAufHauptzweig() {
+  const zweig = git("symbolic-ref", "-q", "--short", "HEAD");
+  if (zweig.status !== 0 || zweig.stdout.trim() !== hauptzweig()) return false;
+  const eigenes = gitPfad("--git-dir");
+  return eigenes !== null && eigenes === gitPfad("--git-common-dir");
 }
 
 /**
- * Steht der Arbeitsbaum auf `mainBranch` der Hauptkopie, ohne laufenden Rebase, mit
- * `origin/<mainBranch>`? Ohne den Ursprungszweig fehlt der Pruefung je Karte die Basis
- * (Plan #2145, E4) — wie im Abschluss eines Laufs (`abschlussDesLaufs` in kit/night/kitstand.mjs).
- * Ein Worktree hat ein eigenes Git-Verzeichnis neben dem gemeinsamen; nur die Hauptkopie nicht.
+ * Die Hauptkopie auf `mainBranch`, ohne laufenden Rebase, mit `origin/<mainBranch>`? Ohne den
+ * Ursprungszweig fehlt der Pruefung je Karte die Basis (Plan #2145, E4) — wie im Abschluss eines
+ * Laufs (`abschlussDesLaufs` in kit/night/kitstand.mjs).
  */
 function aufHauptzweigDerHauptkopie() {
-  const mainBranch = typeof projektConfig().mainBranch === "string" ? projektConfig().mainBranch : "main";
-  const zweig = git("symbolic-ref", "-q", "--short", "HEAD");
-  if (zweig.status !== 0 || zweig.stdout.trim() !== mainBranch) return false;
-  const eigenes = gitPfad("--git-dir");
-  if (!eigenes || eigenes !== gitPfad("--git-common-dir")) return false;
+  if (!inHauptkopieAufHauptzweig()) return false;
   if (["rebase-merge", "rebase-apply"].some((name) => existsSync(gitPfad("--git-path", name)))) return false;
-  return git("rev-parse", "--verify", "-q", `refs/remotes/origin/${mainBranch}^{commit}`).status === 0;
+  return git("rev-parse", "--verify", "-q", `refs/remotes/origin/${hauptzweig()}^{commit}`).status === 0;
 }
 
 /**
@@ -442,7 +515,7 @@ const ohneRepoBindung = (env) => Object.fromEntries(Object.entries(env).filter((
 
 function kartenpruefungAnstossen(hook) {
   const kitDir = kitVerzeichnis();
-  if (!kitDir || !kartenpruefungInPro(kitDir) || !aufHauptzweigDerHauptkopie()) return;
+  if (!kitDir || !proTeilLiegt(kitDir, "kartenpruefung.mjs") || !aufHauptzweigDerHauptkopie()) return;
   const res = spawnSync(process.execPath, [join(kitDir, "night.mjs"), "--card-check", "--detach", "--from-hook"], {
     cwd: process.cwd(), env: ohneRepoBindung(process.env), stdio: ["ignore", "inherit", "pipe"], encoding: "utf-8", timeout: 60_000,
   });
@@ -518,5 +591,6 @@ if (!alsModulGeladen()) {
     process.stderr.write(text("einzigesKommando"));
     process.exit(2);
   }
+  await rechnerDesProjektsPruefen();
   process.exit(preCommit(await ladeZusammenfassungPfad()));
 }

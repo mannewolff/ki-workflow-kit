@@ -24,6 +24,9 @@
  *    `checks.mjs` vorher in seine Zusammenfassung schreibt. Gilt dort eine andere Kennung, ist der
  *    Block veraltet — etwa weil der letzte Lauf die Datei nicht ersetzen konnte.
  *
+ * `gesichertSchreiben` gibt denselben Schreibweg an andere Dateien des Kits unter der Wurzel weiter
+ * (Issue #4021), etwa an die vermerkten Entscheidungen der App.
+ *
  * Windows kennt `O_NOFOLLOW` nicht; dort bleibt die Pruefung per `lstat` davor.
  */
 
@@ -64,10 +67,10 @@ export function pruefblockKennung(zeitpunkt = new Date().toISOString()) {
   return `${zeitpunkt}-${randomBytes(4).toString("hex")}`;
 }
 
-function dateiname(karte) {
+function dateiname(karte, endung = "checks.md") {
   const schluessel = pruefblockSchluessel(karte);
   if (schluessel === "" || /[\\/]/.test(schluessel) || schluessel.startsWith(".")) throw new PruefblockAbgewiesen("karte", schluessel);
-  return `${schluessel}.checks.md`;
+  return `${schluessel}.${endung}`;
 }
 
 /** Die Art des Eintrags `pfad` per `lstat`; fehlt er und ist `anlegen` gesetzt, erst als Ordner angelegt. */
@@ -83,21 +86,21 @@ function stufe(pfad, anlegen) {
 }
 
 /**
- * Die Ablage, nachdem jede Stufe als gewoehnlicher Ordner bestaetigt ist: `{ pfad, erwartet, art }`
- * mit dem aufgeloesten Soll-Pfad und dem `lstat` der letzten Stufe, oder null, wenn sie fehlt und
+ * Die Ablage aus den Ordnern `teile` unter `wurzel`, nachdem jede Stufe als gewoehnlicher Ordner
+ * bestaetigt ist: `{ pfad, erwartet, art }` mit dem aufgeloesten Soll-Pfad und dem `lstat` der letzten Stufe, oder null, wenn sie fehlt und
  * `anlegen` nicht gesetzt ist. Ein Link oder etwas anderes als ein Ordner wirft
  * `PruefblockAbgewiesen`; zuletzt muss der aufgeloeste Pfad unter der aufgeloesten Wurzel liegen.
  */
-function ablage(wurzel, anlegen) {
+function ablage(wurzel, teile, anlegen) {
   let pfad = wurzel;
   let art;
-  for (const teil of PRUEFBLOCK_ABLAGE) {
+  for (const teil of teile) {
     pfad = join(pfad, teil);
     art = stufe(pfad, anlegen);
     if (!art) return null;
     if (art.isSymbolicLink() || !art.isDirectory()) throw new PruefblockAbgewiesen("ordner", pfad);
   }
-  const erwartet = join(realpathSync(wurzel), ...PRUEFBLOCK_ABLAGE);
+  const erwartet = join(realpathSync(wurzel), ...teile);
   if (realpathSync(pfad) !== erwartet) throw new PruefblockAbgewiesen("ordner", pfad);
   return { pfad, erwartet, art };
 }
@@ -114,8 +117,8 @@ function gleicherPfad(a, b) {
  * Kennung (Geraet, Inode) weichen ab —, wirft das `PruefblockAbgewiesen`, bevor etwas geoeffnet ist.
  * Das vorige Arbeitsverzeichnis gilt danach in jedem Fall wieder.
  */
-function inAblage(wurzel, anlegen, arbeit) {
-  const geprueft = ablage(wurzel, anlegen);
+function inAblage(wurzel, teile, anlegen, arbeit) {
+  const geprueft = ablage(wurzel, teile, anlegen);
   if (geprueft === null) return null;
   const vorher = process.cwd();
   process.chdir(geprueft.pfad);
@@ -140,13 +143,24 @@ export function pruefblockPfad(wurzel, karte) {
  * jedem Fehler; eine liegengebliebene Nachbardatei wird geraeumt.
  */
 export function pruefblockSchreiben(wurzel, karte, block, kennung) {
-  const name = dateiname(karte);
+  dateiSchreiben(wurzel, dateiname(karte), `<!-- pruefblock-lauf: ${kennung} -->\n${block}`);
+}
+
+/** Schreibt `text` atomar als `name` in die Ablage des Pruefblocks. */
+const dateiSchreiben = (wurzel, name, text) => gesichertSchreiben(wurzel, PRUEFBLOCK_ABLAGE, name, text);
+
+/**
+ * Schreibt `text` atomar als `name` in den Ordner aus `teile` unter `wurzel`, ohne einem Link zu
+ * folgen; fehlende Ordner legt es an. `name` ist ein blosser Dateiname, den das Kit bestimmt. Wirft
+ * bei jedem Fehler und raeumt dann die Nachbardatei.
+ */
+export function gesichertSchreiben(wurzel, teile, name, text) {
   const zwischen = `.${name}.${process.pid}.${randomBytes(4).toString("hex")}`;
-  inAblage(wurzel, true, () => {
+  inAblage(wurzel, teile, true, () => {
     try {
       const fd = openSync(zwischen, fsKonstanten.O_WRONLY | fsKonstanten.O_CREAT | fsKonstanten.O_EXCL | NICHT_FOLGEN, 0o600);
       try {
-        writeFileSync(fd, `<!-- pruefblock-lauf: ${kennung} -->\n${block}`, "utf-8");
+        writeFileSync(fd, text, "utf-8");
       } finally {
         closeSync(fd);
       }
@@ -165,7 +179,27 @@ export function pruefblockSchreiben(wurzel, karte, block, kennung) {
  */
 export function pruefblockLesen(wurzel, karte) {
   const name = dateiname(karte);
-  return inAblage(wurzel, false, (ordner) => dateiLesen(name, join(ordner, name)));
+  return inAblage(wurzel, PRUEFBLOCK_ABLAGE, false, (ordner) => dateiLesen(name, join(ordner, name)));
+}
+
+/**
+ * Der Beleg, dass `issue report --no-move` den Bericht der Karte in dieser Arbeitskopie abgelegt hat (Issue
+ * #3949): `<karte>.abgelegt` mit dem Start der Arbeitskopie. Der Runner braucht ihn, wo die Tafel die Herkunft
+ * eines Kommentars nicht nennt; an diese Datei kommt niemand, der nur an der Tafel schreibt.
+ */
+export function berichtBelegSchreiben(wurzel, karte, stempel) {
+  dateiSchreiben(wurzel, dateiname(karte, "abgelegt"), `${stempel}\n`);
+}
+
+/** Der Start aus dem Beleg zur Karte; `null`, wenn er fehlt oder die Ablage ihn abweist. */
+export function berichtBelegLesen(wurzel, karte) {
+  try {
+    const name = dateiname(karte, "abgelegt");
+    return inAblage(wurzel, PRUEFBLOCK_ABLAGE, false, (ordner) => dateiLesen(name, join(ordner, name)))?.block.trim() || null;
+  } catch (e) {
+    if (e instanceof PruefblockAbgewiesen) return null;
+    throw e;
+  }
 }
 
 /** Liest `name` im Arbeitsverzeichnis (der festgehaltenen Ablage); `ziel` steht nur in Meldungen. */

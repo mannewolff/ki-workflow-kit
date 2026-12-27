@@ -23,6 +23,7 @@ import { spawnSync } from "node:child_process";
 import { normalisiereConfig } from "./config-namen.mjs";
 import { text } from "./namen.mjs";
 import { hauptkopieDesWorktrees } from "./fester-ort.mjs";
+import { herkunftAngaben } from "./herkunft.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -42,6 +43,12 @@ export const COLUMN_DEFAULTS = {
   in_review:   "In review",
   done:        "Done",
 };
+
+/** Die Dateinamen der Grobspezifikation und des Architekturdokuments im Projektverzeichnis. */
+export const DOKUMENTE = Object.freeze({
+  grobspezifikation: Object.freeze({ datei: "CLAUDE-project.md" }),
+  architektur: Object.freeze({ datei: "CLAUDE-architecture.md" }),
+});
 
 export function columnLabels(config) {
   return config.columns || COLUMN_DEFAULTS;
@@ -344,6 +351,9 @@ export function mergeWorkflowConfig(sharedRoh, localRoh) {
   return { config: zugangNurPersoenlich(config, local), ignored, hinweise };
 }
 
+// Steht in strenge.mjs, das sich ohne Import einbetten laesst (Issue #3838, Plan #3837 E2).
+export { istBeimAnbieter } from "./strenge.mjs";
+
 // Die persoenliche Config neben der geteilten. Fehlt sie, aendert sich nichts; ist sie
 // kaputt, wird sie mit Hinweis uebersprungen — eine Datei, die nur einem Entwickler
 // gehoert, darf nicht die Arbeitsgrundlage des ganzen Teams kippen. Bei der geteilten
@@ -597,10 +607,11 @@ export function normalizeComments(rawComments) {
       body: String(c.body ?? ""),
       createdAt: String(c.createdAt ?? c.created_at ?? ""),
       id: kommentarIdAus(c),
-      // Das Feld, an dem die Toolbox einen Beitrag der KI kennzeichnet (Issue #3513, Plan #3510
-      // A9, V2). Nur ein echter Wahrheitswert gilt; sonst fehlt es, und die Leser bleiben beim
-      // Vergleich mit dem Konto.
-      ...(typeof c.vonKi === "boolean" ? { vonKi: c.vonKi } : {}),
+      // `vonKi`, an dem die Toolbox einen Beitrag der KI kennzeichnet (Issue #3513, Plan #3510 A9, V2);
+      // fehlt es, bleiben die Leser beim Vergleich mit dem Konto. `zugangArt`, der Zugang, ueber den er
+      // kam (`STANDARD`, `APP`); im Browser geschrieben fehlt er (Issue #3945), dort sagt
+      // `verfasserBerechtigt`, ob sein Verfasser entscheiden darf (Issue #4039).
+      ...herkunftAngaben(c),
     }))
     .filter((c) => c.body !== "");
 }

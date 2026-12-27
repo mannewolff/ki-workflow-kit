@@ -7,7 +7,7 @@ Was nicht als Pro gekennzeichnet ist, gehört zu Community.
 
 <!-- rule: R-reviewed-documents -->
 
-Geprueft werden die fachliche Anforderung und das Plandokument: `/issue-review` laesst sie von Modellen lesen, die sie nicht geschrieben haben; wie viele das sind, sagt `reviewStages`. Ein Arbeitspaket wird nicht standardmaessig geprueft — wer es will, ruft `/issue-review #N`. Der Schalter `issueReview.requiredBeforeReady` bleibt fuer Projekte, die das Gate wollen; ausgeschaltet ist der Regelfall. Bei gesetztem `issueReview.requiredBeforeReady` stellt der Runner ungepruefte Ready-Issues zurueck.
+Geprueft werden die fachliche Anforderung und das Plandokument: `/issue-review` laesst sie von Modellen lesen, die sie nicht geschrieben haben; wie viele das sind, sagt `reviewStages`. Ein Arbeitspaket wird nicht standardmaessig geprueft — wer es will, ruft `/issue-review #N`. Der Schalter `issueReview.requiredBeforeReady` bleibt fuer Projekte, die das Gate wollen; ausgeschaltet ist der Regelfall. Bei gesetztem `issueReview.requiredBeforeReady` stellt in Pro der Runner ungepruefte Ready-Issues zurueck.
 
 <!-- rule: R-issue-review-call -->
 
@@ -28,7 +28,7 @@ Das Label bleibt eine Spur der Pruefung und gibt den Inhalt nicht frei; die Kett
 
 <!-- rule: R-finding-kinds -->
 
-**Die Artenliste hat genau einen Wortlaut:** `node .claude/kit/findings.mjs kinds`. Dieser Abschnitt zaehlt die Arten nicht selbst auf, sondern verweist auf das Kommando — zwei Orte driften auseinander, sobald eine Art hinzukommt oder ihren Namen wechselt. Ein Projekt ergaenzt keine eigenen Arten.
+**Die Artenliste hat genau einen Wortlaut:** `node .claude/kit/board.mjs issue-review kinds`. Dieser Abschnitt zaehlt die Arten nicht selbst auf, sondern verweist auf das Kommando — zwei Orte driften auseinander, sobald eine Art hinzukommt oder ihren Namen wechselt. Ein Projekt ergaenzt keine eigenen Arten.
 
 <!-- rule: R-finding-form-no-gate -->
 
@@ -36,11 +36,15 @@ Das Label bleibt eine Spur der Pruefung und gibt den Inhalt nicht frei; die Kett
 
 <!-- rule: R-finding-terms -->
 
-Vier Begriffe tragen die Auswertung: ein **Fund** ist eine gemeldete Beanstandung einer Modell-Pruefung; die **Gegenprobe** ist die Beobachtung, die den Fund widerlegen wuerde, samt ihrem Stand; die **Art** ist die Einordnung aus der festen Liste; ein **Vorkommen** ist ein uebernommener Fund mit bestaetigter Gegenprobe — nicht gepruefte, unvollstaendige und abgelehnte Funde sind keine Vorkommen.
+Vier Begriffe tragen die Funde und in Pro ihre Auswertung: ein **Fund** ist eine gemeldete Beanstandung einer Modell-Pruefung; die **Gegenprobe** ist die Beobachtung, die den Fund widerlegen wuerde, samt ihrem Stand; die **Art** ist die Einordnung aus der festen Liste; ein **Vorkommen** ist ein uebernommener Fund mit bestaetigter Gegenprobe — nicht gepruefte, unvollstaendige und abgelehnte Funde sind keine Vorkommen.
 
 <!-- rule: R-finding-measurement-limits -->
 
-Zwei Messgrenzen gehoeren auch hier zum Bild: Vor der Einfuehrung dieser Form geschriebene Funde zaehlen nicht und werden nicht nachtraeglich eingeordnet. Und Buchungen, die im Worktree eines abgestuerzten Laufs entstanden sind, gehen verloren — `worktreesAufraeumen` in `kit/night.mjs` raeumt liegengebliebene Worktrees beim naechsten Start weg, samt allem, was darin noch ungesichert wartet.
+**Pro.** Zwei Messgrenzen gehoeren auch hier zum Bild: Vor der Einfuehrung dieser Form geschriebene Funde zaehlen nicht und werden nicht nachtraeglich eingeordnet. Und Buchungen, die im Worktree eines abgestuerzten Laufs entstanden sind, gehen verloren — `worktreesAufraeumen` in `kit/night.mjs` raeumt liegengebliebene Worktrees beim naechsten Start weg, samt allem, was darin noch ungesichert wartet.
+
+<!-- rule: R-finding-question-program -->
+
+Funde stehen in beiden Ausgaben vollstaendig an der Karte. **Pro.** **Nur das fertige Programm zaehlt fuer die Frage nach einer Pruefung.** Fuer die Arten `sicherheit` und `konvention` (Feld `nurProgramm` in `node .claude/kit/board.mjs issue-review kinds`) zaehlen fuer die Frage nach einer maschinellen Pruefung nur Funde im fertigen Programm: aus Sicherheitspruefung, Code-Review und Pruefung auf Auftragstreue vor dem Veroeffentlichen, bei `push main` von Hand und im Veroeffentlichungslauf, sowie aus dem von Hand gestarteten Code-Review. Sicherheit zaehlt je Angriffsart; ein Fund zaehlt einmal je neuer oder erstmals erneut gemeldeter Aufgabe. Je Angriffsart ist hoechstens eine Idee mit dieser Frage offen; beantwortet ist sie in Done oder mit einem Kommentar des Kits `Fortsetzung:` oder `Abgewiesen:`. Funde aus Anforderung, Plan und Aufgabe stehen weiter in der Auswertung. Das Zaehlen haelt nichts auf; scheitert es, steht ein Satz im Bericht.
 
 ---
 

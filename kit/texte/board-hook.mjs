@@ -12,7 +12,7 @@
 
 /**
  * Die Meldungen des Hooks je Sprache. Vertragswerte bleiben ausserhalb (E14): Exitcodes,
- * die Feldnamen `abweisen` und `grund`, die Befehlsnamen `bash-check` und `write-check` und der
+ * die Feldnamen `abweisen` und `grund`, die Befehlsnamen `bash-check`, `agent-check` und `write-check` und der
  * Anker `## Geschuetzte Datei`, den das Kit in jeder Sprache so liest.
  */
 export const TEXTE = Object.freeze({
@@ -36,12 +36,28 @@ export const TEXTE = Object.freeze({
       + "noch laeuft, ist die Sitzung zu Ende und sein Ergebnis verloren. Richtige Form: denselben "
       + "Befehl im Vordergrund aufrufen und auf ihn warten; das Bash-Zeitlimit der Session reicht "
       + "bis knapp unter das Rundenlimit (Issue #668).",
+    helferAbgewiesen: "Abgewiesen: Helfer-Agenten im Hintergrund sind ohne Aufsicht gesperrt (KIT_AGENT_MODEL gesetzt), "
+      + "ein Fork laeuft immer im Hintergrund. Eine unbeaufsichtigte Session hat keinen Folge-Zug — beendet sie ihren "
+      + "Zug, waehrend der Helfer noch laeuft, bricht Claude Code ihn ab und sein Ergebnis ist verloren. Richtige Form: "
+      + "die Arbeit selbst erledigen oder einen Helfer im Vordergrund aufrufen (run_in_background: false, kein "
+      + "subagent_type fork) und sein Ergebnis im selben Zug verwenden (Issue #3832).",
     durchgelassen: "board.mjs hook bash-check: {warum} — Aufruf durchgelassen",
+    helferDurchgelassen: "board.mjs hook agent-check: {warum} — Aufruf durchgelassen",
     eingabeUnlesbar: "Eingabe nicht lesbar ({grund})",
     dateiUnlesbar: "{pfad} nicht lesbar ({grund})",
     hookUnbekannt: "Unbekannter hook-Befehl: '{befehl}'",
     sitzungsbeginnFehler: "board.mjs hook session-start: Pruefstand nicht gelesen ({grund})",
     taktgeberFehler: "board.mjs hook session-start: Zeile des Taktgebers nicht gelesen ({grund})",
+    serverFehler: "board.mjs hook session-start: Zeile des Servers nicht gebildet ({grund})",
+    serverZeile: "Server: {teile}.",
+    server_arbeitet: "arbeitet",
+    server_wartet: "wartet",
+    server_bereit: "bereit",
+    server_steht: "steht",
+    server_unbekannt: "Zustand unbekannt",
+    serverAnKarte: "{zustand} an {karte}",
+    serverGemeldet: "{arbeit} (gemeldet {zeit})",
+    serverVorgezogen: "die Kopie ist auf seinen Stand vorgezogen",
     schreibenAbgewiesen: "Abgewiesen: {werkzeug} auf {pfad} — der Pfad trifft die Schreibsperre \"{sperre}\" aus "
       + "permissions.deny. Diese Datei schreibt nur ein Mensch; der Schutz wird nicht umgangen, auch nicht ueber "
       + "die Shell. Das Paket haelt an, wie es die implement-Skills beschreiben: eigene Aenderungen namentlich "
@@ -75,12 +91,28 @@ export const TEXTE = Object.freeze({
       + "still running, the session is over and its result is lost. Correct form: call the same "
       + "command in the foreground and wait for it; the session's Bash time limit reaches "
       + "just below the round limit (Issue #668).",
+    helferAbgewiesen: "Rejected: helper agents in the background are blocked without supervision (KIT_AGENT_MODEL set), "
+      + "and a fork always runs in the background. An unsupervised session has no follow-up turn — if it ends its "
+      + "turn while the helper is still running, Claude Code stops it and its result is lost. Correct form: do the "
+      + "work yourself or call a helper in the foreground (run_in_background: false, no subagent_type fork) and use "
+      + "its result in the same turn (Issue #3832).",
     durchgelassen: "board.mjs hook bash-check: {warum} — call let through",
+    helferDurchgelassen: "board.mjs hook agent-check: {warum} — call let through",
     eingabeUnlesbar: "input not readable ({grund})",
     dateiUnlesbar: "{pfad} not readable ({grund})",
     hookUnbekannt: "Unknown hook command: '{befehl}'",
     sitzungsbeginnFehler: "board.mjs hook session-start: check state not read ({grund})",
     taktgeberFehler: "board.mjs hook session-start: pacer line not read ({grund})",
+    serverFehler: "board.mjs hook session-start: server line not built ({grund})",
+    serverZeile: "Server: {teile}.",
+    server_arbeitet: "working",
+    server_wartet: "waiting",
+    server_bereit: "ready",
+    server_steht: "stopped",
+    server_unbekannt: "state unknown",
+    serverAnKarte: "{zustand} on {karte}",
+    serverGemeldet: "{arbeit} (reported {zeit})",
+    serverVorgezogen: "the copy was moved forward to its state",
     schreibenAbgewiesen: "Rejected: {werkzeug} on {pfad} — the path matches the write lock \"{sperre}\" from "
       + "permissions.deny. Only a human writes this file; the protection is not bypassed, not via the shell "
       + "either. The package stops as the implement skills describe: revert your own changes by name, move the "

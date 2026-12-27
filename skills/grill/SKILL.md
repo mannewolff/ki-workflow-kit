@@ -12,15 +12,19 @@ Kapitel unbeaufsichtigt: big-picture
 
 Vor dem ersten Schritt liest die Sitzung den Kern `.claude/CLAUDE-workflow.md` und genau die Kapitel ihrer Zeile unter `.claude/workflow/<name>.md`, unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) die der zweiten, sonst die der ersten. Die erste Ausgabe ist die Zeile `Geladen: Kern, big-picture`.
 
-Das Grill-Gespräch ist das erste der beiden Gespräche zum Projektstart: Der Skill fragt den Menschen so lange nach, bis die Grobspezifikation steht, die jede Planung danach liest (Regel `R-big-picture`). Es gilt dem ganzen Projekt, einmal zu Beginn und wieder, wenn sich das Projekt neu ausrichtet. Das Gespräch selbst steht nicht hier, sondern genau einmal je Sprache in einer eigenen Datei neben diesem Skill; dieselbe Datei steht in der Doku zum Kopieren für Claude Web. Dieser Skill ist nur der Rahmen im Projekt: Datei lesen, Gespräch führen, Ergebnis ablegen.
+Das Grill-Gespräch ist das erste der beiden Gespräche zum Projektstart: Der Skill fragt den Menschen so lange nach, bis die Grobspezifikation steht, die jede Planung danach liest (Regel `R-big-picture`). Es gilt dem ganzen Projekt, einmal zu Beginn und wieder, wenn sich das Projekt neu ausrichtet. Das Gespräch selbst steht nicht hier, sondern genau einmal je Sprache in einer eigenen Datei neben diesem Skill. Dieser Skill ist nur der Rahmen im Projekt: Datei lesen, Gespräch führen, Ergebnis ablegen.
 
 ## Ablauf
 
-### 1. Einstieg
+### 1. Tor fragen
 
-Unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) endet der Skill mit einem Satz, ohne etwas zu schreiben: Das Grill-Gespräch braucht einen Menschen, der antwortet. Keine Datei, kein Commit, kein Eintrag am Board.
+Erster Schritt, vor allem anderen, ist das Tor. Exit 3 heißt Community: Der Skill gibt die Ausgabe des Tors unverändert weiter und endet; es entsteht keine Datei, und kein weiterer Befehl läuft. Exit 0 heißt weiter.
 
-Interaktiv nennt der Skill zuerst in einem Satz die Doku-Seite `https://docs.mwolff.org/grill`: Dort steht derselbe Gesprächstext zum Kopieren, wer das Gespräch lieber in Claude Web führt.
+```bash
+node .claude/kit/board.mjs edition gate grill
+```
+
+**Pro.** Unbeaufsichtigt (gesetztes `KIT_AGENT_MODEL`) endet der Skill mit einem Satz, ohne etwas zu schreiben: Das Grill-Gespräch braucht einen Menschen, der antwortet. Keine Datei, kein Commit, kein Eintrag am Board.
 
 ### 2. Gesprächsdatei lesen
 
@@ -50,7 +54,7 @@ Der Skill nennt den Commit und den nächsten Schritt: eine Anforderung mit `/req
 
 ## Stop-Punkte
 
-- Unbeaufsichtigt: nichts schreiben, nichts committen.
+- **Pro.** Unbeaufsichtigt: nichts schreiben, nichts committen.
 - Die Grobspezifikation schreiben oder ändern: nie ohne das Ja des Menschen zum gezeigten Text.
 - Selbst recherchieren: nie — alles im Dokument kommt vom Menschen.
 - Pushen: nie.

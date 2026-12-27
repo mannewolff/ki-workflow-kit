@@ -22,6 +22,7 @@ import { basename, extname, join } from "node:path";
 import { BoardError, ohneAufsichtGesperrt } from "./grundlagen.mjs";
 import { fenceLauf, istIdee, normalisiereZeilenenden, zerlegeAbschnitte } from "./dokumente.mjs";
 import { fragenLesen } from "./grooming.mjs";
+import { nurVomKit } from "./herkunft.mjs";
 import { kanonischeUeberschrift, leseMarker, praefix, prozessSprache, text, ueberschriftName,
   ueberschriftZeile } from "./namen.mjs";
 
@@ -257,10 +258,13 @@ function ergebnisAus(m, quelle) {
   return { art: "commit", wert: m[3], quelle };
 }
 
-/** Das Ergebnis aus dem juengsten Spur-Kommentar; die Kommentare kommen juengster zuletzt. */
+/**
+ * Das Ergebnis aus dem juengsten Spur-Kommentar; die Kommentare kommen juengster zuletzt. Es zaehlt nur einer,
+ * den die Tafel dem Kit zuschreibt (Issue #3942): Sonst gaelte eine Idee durch einen fremden Kommentar als
+ * schon auf dem Weg. Nennt die Tafel keine Herkunft, bleibt allein die Ergebnis-Zeile.
+ */
 function ergebnisAusKommentaren(comments) {
-  for (const k of [...(comments ?? [])].reverse()) {
-    const body = typeof k === "string" ? k : k?.body;
+  for (const { body } of nurVomKit(comments).reverse()) {
     const erste = String(body ?? "").split(/\r\n|\r|\n/).find((z) => z.trim() !== "") ?? "";
     const ergebnis = ergebnisAus(FORTSETZUNG.exec(erste.trim()), "kommentar");
     if (ergebnis) return ergebnis;
@@ -275,7 +279,7 @@ function ergebnisAusKommentaren(comments) {
  * Wert der letzten Bahn-Zeile im Abschnitt, kanonisch deutsch, sonst null. `vorlage` ist der
  * Wert der letzten Vorlage-Zeile im Abschnitt. `ergebnis` ist `{ art, wert, quelle }` mit `art`
  * `issue`, `idee` oder `commit`: aus der Ergebnis-Zeile (`quelle: "zeile"`), fehlt sie oder ist
- * sie unlesbar, aus dem juengsten Kommentar `Fortsetzung: …` (`quelle: "kommentar"`), sonst null.
+ * sie unlesbar, aus dem juengsten Kommentar `Fortsetzung: …` des Kits (`vonKi: true`, `quelle: "kommentar"`), sonst null.
  */
 export function standLesen(body, comments) {
   const r = fragenLesen(body ?? "", "geklaerterStand");

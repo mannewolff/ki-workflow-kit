@@ -26,6 +26,7 @@
 
 import { COLUMN_DEFAULTS } from "./grundlagen.mjs";
 import { auftragAlleKarten, herkunftNummern, istFachlich, istIdee, istPlan, istStapel, kitStandZeileFuer } from "./dokumente.mjs";
+import { nurVomBerechtigten, nurVomKit } from "./herkunft.mjs";
 import { erkenneMarker, markerName, praefix, prozessSprache, text } from "./namen.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-ursprung.mjs (Issue #1526).
@@ -69,13 +70,18 @@ function dokument(karte, id, art, aktion, grund) {
   return { id, art, spalte: karte?.spalte ?? null, aktion, grund };
 }
 
-/** Ein weiterer Plan haelt die Anforderung fest, wenn er nicht durch und nicht als ueberholt vermerkt ist (A6). */
+/**
+ * Ein weiterer Plan haelt die Anforderung fest, wenn er nicht durch und nicht als ueberholt vermerkt ist (A6).
+ * Kommentieren darf an der Tafel jeder: Der Vermerk zaehlt nur vom Kit oder von einem berechtigten Menschen
+ * (Issue #3947). Nennt die Tafel keine Herkunft, haelt der Plan die Anforderung fest, und der Mensch zieht sie.
+ */
 async function haltenderPlan(karten, nr, kommentareVon) {
   const stand = planStand(karten, nr);
   if (stand.durch) return null;
-  const kommentare = await kommentareVon(nr);
+  const alle = await kommentareVon(nr);
+  const belegt = [...nurVomKit(alle), ...nurVomBerechtigten(alle)];
   // Der Vermerk unter beiden Namen (Issue #1443).
-  const ueberholt = (kommentare ?? []).some((k) => erkenneMarker(String(typeof k === "string" ? k : k?.body ?? "")) === "ueberholt");
+  const ueberholt = belegt.some((k) => erkenneMarker(k.body) === "ueberholt");
   return ueberholt ? null : t("ohneVermerk", { plan: nr, anker: markerName("ueberholt", prozessSprache()), grund: stand.grund });
 }
 
@@ -137,7 +143,9 @@ export async function ursprungAuswerten({ karten, planNr, kommentareVon }) {
 
 /** Die Kommentare einer Karte, streng gelesen: Ein Fehler wirft, statt still leer zu sein. */
 async function kommentareStreng(tracker, nr) {
+  // Kommentar-Herkunft: weitergereicht
   if (typeof tracker.kommentareStreng === "function") return tracker.kommentareStreng(nr);
+  // Kommentar-Herkunft: weitergereicht
   return (await tracker.getIssue(nr)).comments ?? [];
 }
 
@@ -149,6 +157,7 @@ export async function ursprungLesen(tracker, planNr) {
   } catch (e) {
     return { plan: ohneFuehrendeNullen(planNr), durch: false, grund: nichtFeststellbar("kartenNichtLesbar", { fehler: e.message }), fehlend: [], dokumente: [] };
   }
+  // Kommentar-Herkunft: geprueft in haltenderPlan -- der Vermerk zaehlt dort nur vom Kit oder von einem berechtigten Menschen
   return ursprungAuswerten({ karten, planNr, kommentareVon: (nr) => kommentareStreng(tracker, nr) });
 }
 

@@ -23,6 +23,7 @@ import { erkenneLabel, erkenneMarker, erkenneUeberschrift, kanonischeUeberschrif
   markerWerte, praefix, prozessSprache, text, ueberschriftName, ueberschriftZeile } from "./namen.mjs";
 
 import { ohneAufsichtGesperrt } from "./grundlagen.mjs";
+import { nurVomKit } from "./herkunft.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-grooming.mjs.
 import { TEXTE } from "../texte/board-grooming.mjs";
@@ -218,10 +219,11 @@ const ersteZeile = (body) => String(body ?? "").split(/\r\n|\r|\n/).find((z) => 
  * `## Einarbeitung, Runde <n>` ist (beide Sprachen, ueber das Namensregister). Ergebnis
  * `{ kommentar: { id, datum, text }, grund: null }`, sonst `{ kommentar: null, grund }` —
  * ohne einen solchen Kommentar oder wenn juenger als er ein `## Kette angehalten` steht.
- * Die Kommentare kommen in der Reihenfolge des Boards, der juengste zuletzt.
+ * Die Kommentare kommen in der Reihenfolge des Boards, der juengste zuletzt. Es zaehlen nur die, die
+ * nachweislich vom Kit stammen (Issue #3941); wo die Tafel das nicht nennt, gibt es keine Stopp-Frage.
  */
 export function stoppKommentar(comments) {
-  const liste = (comments ?? []).map((k) => (typeof k === "string" ? { id: null, createdAt: null, body: k } : k ?? {}));
+  const liste = nurVomKit(comments);
   let einarbeitung = -1;
   let halt = -1;
   liste.forEach((k, i) => {

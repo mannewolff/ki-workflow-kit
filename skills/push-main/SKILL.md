@@ -1,6 +1,6 @@
 ---
 name: push-main
-description: Step 7 of the 8-step process: pushes the current batch of commits to main. Only on the explicit trigger phrase of the human. Use this skill ONLY when the user explicitly types "push main". The only exception is the mode `prepare` (Community): it does not push, so the runner may start it without the phrase.
+description: Step 7 of the 8-step process: pushes the current batch of commits to main. Only on the explicit trigger phrase of the human. Use this skill ONLY when the user explicitly types "push main". The only exception is the mode `prepare` (Pro): it does not push, so the runner may start it without the phrase.
 user-invocable: true
 disable-model-invocation: true
 ---
@@ -30,13 +30,13 @@ Eine Nachricht mit `push main unattended` ist kein `push main`, sondern der Ver�
 **Pro. Im Fernbetrieb** (`hosting.mode: "provider"`, `KIT_DIALOG=board`, Regel `R-remote-approval`)
 ersetzt `issue dialog approval` die Phrase (`publish-state.md`); bei `kein-fernbetrieb` gilt sie.
 
-**Einzige Ausnahme: der Modus `prepare`** (Community). `/push-main prepare` pusht nicht — weder
-`<mainBranch>` noch einen Prüf- oder Vorab-Zweig — und darf darum vom Runner ohne
+**Einzige Ausnahme: der Modus `prepare`** (Pro; dort tritt die Prüfung je Karte an ihre Stelle).
+Zuerst läuft `edition gate runner`; bei Exit 3 gibt er die Ausgabe weiter und endet. Er
+pusht nicht — weder `<mainBranch>` noch einen Prüf- oder Vorab-Zweig — und darf darum vom Runner ohne
 Phrase gestartet werden. Er endet beim lokalen Commit `chore: vX.Y.Z` in einem eigenen
 Worktree, siehe den Abschnitt „Modus `prepare` (unbeaufsichtigt)" in `prepare.md`; auch der Runner bringt
-danach nichts auf einen Prüfzweig oder den Hauptzweig. Den Push auf `<mainBranch>` gibt
-weiterhin nur die getippte Phrase frei; sie übernimmt beim nächsten `push main` den vorbereiteten Stand
-(Schritt 3).
+danach nichts auf Prüfzweig oder Hauptzweig. Den Push auf `<mainBranch>` gibt
+weiterhin nur die getippte Phrase frei; den vorbereiteten Stand übernimmt der volle Weg (Schritt 3).
 
 **Der Notfallweg `/push-main emergency`** braucht die getippte Phrase wie jeder Push und läuft
 nur interaktiv, siehe den Abschnitt „Notfallweg (`emergency`)" in `emergency.md`.
@@ -84,7 +84,8 @@ node .claude/kit/board.mjs edition show
 Das Feld `ausgabe` sagt, ob die Installation Community oder Pro ist. In Community gibt der
 Skill das Feld `zeile` unverändert in einer Zeile aus, wenn es nicht leer ist — es nennt die
 Pro-Einstellungen, die dieser Lauf übergeht; in Pro ist es leer. Die Absätze unten, die mit
-**Pro.** beginnen, beschreiben Schritte, die in Community ohne weitere Zeile entfallen.
+**Pro.** beginnen, beschreiben Schritte, die in Community ohne weitere Zeile entfallen,
+ausgenommen die Auswertungen, die je eine Zeile ausgeben (unten).
 
 In Community danach das Tor zum selbsttätigen Code-Review (E11 aus #2533):
 
@@ -94,7 +95,7 @@ node .claude/kit/board.mjs edition gate code-review-auto
 
 Seine Zeile geht unverändert hinaus; sein Exit 3 hält nichts an.
 
-**Aufwand melden.** Noch vor dem ersten Schritt:
+**Pro.** **Aufwand melden.** Noch vor dem ersten Schritt:
 
 ```bash
 node .claude/kit/board.mjs pro run effort -- finding
@@ -103,7 +104,7 @@ node .claude/kit/board.mjs pro run effort -- finding
 Zeige die Ausgabe **unverändert**; dieselbe Form steht als Abschlussblock im Laufprotokoll eines
 unbeaufsichtigten Laufs.
 
-Unmittelbar danach der zweite Befund:
+**Pro.** Unmittelbar danach der zweite Befund:
 
 ```bash
 node .claude/kit/board.mjs pro run effectiveness -- finding
@@ -114,7 +115,7 @@ Für ihn gelten **dieselben Regeln**: Ausgabe unverändert zeigen, und er liest 
 welche Pflichtprüfung sich verdient hat, was sie kostet — und welche in ihrem Fenster nie
 beanstandet hat. Auch er ist kein Gate.
 
-Unmittelbar danach der dritte Befund:
+**Pro.** Unmittelbar danach der dritte Befund:
 
 ```bash
 node .claude/kit/board.mjs pro run findings -- finding
@@ -132,16 +133,13 @@ gescheiterter Aufwands-Befund sagt nichts über die beiden anderen, und umgekehr
 Alle drei brauchen die Config nicht; fehlt ihre Datei (`.claude/aufwand.json`), ist die
 Ausgabe leer.
 
-**Auswertung nicht installiert.** Der Skill ruft Aufwand, Wirksamkeit und Befunde nur über
-`node .claude/kit/board.mjs pro run <teil> -- …` (Plan #1853, E2; Plan #2008, E3).
-Fehlt ein Teil, gibt das Kommando allein die Zeile `<Auswertung>: nicht installiert` aus und
-endet mit 0. Der Skill zeigt sie unverändert, und der Schritt läuft weiter, ohne Fehler — eine
-Zeile je Schritt und Auswertung. Die weiteren Aufrufe derselben Auswertung in diesem Schritt
-entfallen; ein Schritt ist hier der ganze Durchlauf von `/push-main`. Also entfallen nach
-`pro run findings -- finding` mit dieser Zeile die Buchung `record` (Schritt 5) und der
-Vorschlag `suggest` (Schritt 8), nach `pro run effectiveness -- finding` mit dieser Zeile der
-Aufruf `candidates` (Schritt 5). Dann gibt es keine Reparaturkandidaten, und der Eintrag nach
-einem Wackler steht ohne sie.
+**Auswertungen in Community.** Jeder der drei Aufrufe läuft auch in Community, gibt dort allein
+die Zeile zu Pro aus und endet mit 0. Der Skill zeigt sie unverändert, und der Schritt läuft
+weiter — eine Zeile je Schritt und Auswertung. Die weiteren Aufrufe derselben Auswertung in
+diesem Schritt entfallen; ein Schritt ist hier der ganze Durchlauf von `/push-main`: `record`
+(Schritt 5) und `suggest` (Schritt 8) der Befunde, `candidates` (Schritt 5) der Wirksamkeit.
+Dann gibt es keine Reparaturkandidaten, und der Eintrag nach einem Wackler steht ohne sie.
+Dasselbe gilt in Pro bei der Zeile `<Auswertung>: nicht installiert`, wenn die Datei fehlt.
 
 Dieser Block trägt bewusst **keine Nummer** und zählt in keiner Fortschrittszeile mit.
 
@@ -176,7 +174,7 @@ node .claude/kit/board.mjs code delivery begin --stage push
 Das Kommando hält Name und Zeitpunkt der Freigabe fest und trägt ein ausstehendes Ergebnis des
 Build-Diensts an den Paketen früherer Läufe nach. Ab hier ruft jeder Ausgang dieses Laufs einmal
 `code delivery end`, immer aus der Hauptkopie, denn dort liegt die Versuchsdatei.
-`<Modell der Sitzung>` ist die Modellkennung der laufenden Sitzung, etwa `claude-opus-5-5`.
+`<Modell der Sitzung>` ist die Modellkennung der laufenden Sitzung, etwa `claude-opus-5-6`.
 Scheitert einer dieser Aufrufe, steht das als eine Zeile im Bericht und hält nichts auf.
 Im Modus `prepare` entfällt der Aufruf, denn er überträgt nichts (E12).
 
@@ -435,7 +433,7 @@ Das Kommando ersetzt `.claude/checks-summary.json` der Hauptkopie durch die des 
 (`.claude/ausfuehrungen.tsv`) und die Befunde (`.claude/befunde.tsv`) an und nennt in
 `befundeArten` die Arten, die damit die Schwelle erreichen.
 
-Für **jede** davon ein Aufruf nach `findings-booking.md`.
+**Pro.** Für **jede** davon ein Aufruf nach `findings-booking.md`.
 
 Dann das lokale `<mainBranch>`, das nach dem Push aus dem Worktree hinter `origin`
 zurückliegt:
@@ -482,8 +480,10 @@ Gelesen wird die Zusammenfassung des **Worktrees** — dort lief die Prüfung. D
 sagt, ob der Nachweis zu diesem Stand gehört oder von einem früheren Lauf stammt. Hat Schritt 6 keinen Commit erzeugt, gehört auch **das** in
 den Bericht — ein Lauf ohne Commit sieht sonst aus wie ein Lauf mit Commit.
 
-**Wackler und Reparaturkandidaten.** Der Bericht nennt jede Zeile `Reparaturkandidat:` aus
-`pro run effectiveness -- candidates` (Schritt 5); nach einem Wackler gilt dazu `red-run.md`.
+**Wackler und Reparaturkandidaten.** Nach einem Wackler gilt `red-run.md`.
+
+**Pro.** Der Bericht nennt jede Zeile `Reparaturkandidat:` aus
+`pro run effectiveness -- candidates` (Schritt 5).
 
 **Strenge.** Der Bericht nennt die Strenge in der Zeile `zeile` aus `config strictness`
 (Schritt 5).
@@ -517,6 +517,8 @@ Die Bestätigung nennt `karte`.
 
 **Schlusszeile.** Ist `nichtGemeldet` in der Ausgabe von `code delivery begin` oder `end` nicht leer, endet die Bestätigung mit der Zeile `Nicht gemeldet: #<a>, #<b>`. Diese Karten tragen die Meldung nicht; am Ausgang des Laufs ändert das nichts.
 
+**Aufräumen.** Nur nach gelungener Übertragung gilt zuletzt `consolidate.md`; der Bericht steht vor der Schlusszeile.
+
 ## Was dieser Skill nicht tut
 
 - Kein Commit und kein Push bei einem roten Prüflauf (Schritt 5)
@@ -542,10 +544,7 @@ Die Bestätigung nennt `karte`.
 - Kein Push des Runners auf `<mainBranch>` oder `productionBranch` — den Hauptzweig schiebt
   nur der getippte `push main` vor
 - Kein automatischer Push nach Commit, nach grünem Check oder nach Review, ausgenommen das Sichern nach Regel `R-stop-backup`
-- Kein Halt wegen des Aufwands-, des Wirksamkeits- oder des Befunds zu den
-  Modell-Prüfungen: Alle drei sind **kein Gate**, weder ihr Inhalt noch ihr Fehlschlag
-  hält das Veröffentlichen auf. Sie sagen, was auffällt — was daraus folgt, entscheidet
-  der Mensch.
-- Kein Halt wegen der Buchung der Code-Review-Befunde: Auch sie ist kein Gate, und sie
-  bucht nichts ohne Übernahmevermerk — entschieden hat der Mensch, bevor eingearbeitet
-  wurde.
+- Kein Halt wegen des Aufwands-, Wirksamkeits- oder des Befunds zu den Modell-Prüfungen:
+  Alle drei sind, auch gescheitert, **kein Gate**; was daraus folgt, entscheidet der Mensch.
+- Kein Halt wegen der Buchung der Code-Review-Befunde: Kein Gate, keine Buchung ohne
+  Übernahmevermerk; der Mensch entscheidet vor dem Einarbeiten.
