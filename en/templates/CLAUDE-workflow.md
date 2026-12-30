@@ -53,7 +53,7 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 ---
 
 ## The three stop points (never automated)
-<!-- de: e6054916bc56 -->
+<!-- de: 9b670fbd25ab -->
 
 <!-- rule: R-stop-go -->
 
@@ -61,7 +61,7 @@ This is the core of the rule text, every session reads it. The chapters lie unde
 
 <!-- rule: R-stop-push -->
 
-2. **Push (step 7):** trigger phrase `push main`. Claude does not push autonomously. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase. **Pro.** The typed phrase `push main unattended` releases the state that is checked green at the end of the publish run, including repairs, on the pacer computer together with the confirmation on the board (chapter `publish-confirmation`); no fourth stop point (chapter `publish-run`).
+2. **Push (step 7):** trigger phrase `push main`. Claude does not push autonomously. In remote operation the approval on the board according to rule `R-remote-approval` takes the place of the phrase. **Pro.** The typed phrase `push main unattended` releases the state that is checked green at the end of the publish run, including repairs, on the pacer computer together with the confirmation on the board (chapter `publish-confirmation`). Without a phrase, `pacer.publish` and a standing consent release it likewise (rule `R-publish-run-by-pacer`). No fourth stop point (chapter `publish-run`).
 
 <!-- rule: R-stop-merge -->
 
@@ -296,15 +296,15 @@ Absolutely binding:
 ---
 
 ## Long texts to the board
-<!-- de: fd0e3643c920 -->
+<!-- de: 373285361383 -->
 
 <!-- rule: R-board-text-via-file -->
 
-**Every text a session writes to the board goes via a file outside the project directory — never in the command itself.** First `printenv TMPDIR` — if empty: `mktemp -d` once per session, at the end `rm -rf <tmpdir>` —, then piece by piece `cat >` and `cat >>` into `<tmpdir>/<name>.md`, then a call with `--text-file` or `--body-file`. Four rules, each with evidence behind it:
+**Every text a session writes to the board goes via a file outside the project directory — never in the command itself.** First `printenv TMPDIR` — if empty: `mktemp -d` once per session, at the end `rm -rf <tmpdir>` —, then piece by piece `cat >` and `cat >>` into `<tmpdir>/<name>.md`, then a call with `--text-file` or `--body-file`. Four rules:
 
 <!-- rule: R-board-text-6000-chars -->
 
-1. **At most 6,000 characters per tool call**, not per file. The 6,000 are an **observation** of 2026-09-10 in the kit repo: calls up to 9,722 characters went through, from 10,154 on the command parser rejected them — also a `cat >>`, not only the board call.
+1. **At most 6,000 characters per tool call**, not per file. **Observation** of 2026-09-10: calls up to 9,722 characters went through, from 10,154 on the command parser rejected them — also a `cat >>`, not only the board call.
 
 <!-- rule: R-board-text-literal-path -->
 
@@ -320,7 +320,7 @@ Absolutely binding:
 
 <!-- rule: R-report-exception -->
 
-A file in the repo would make the working tree unclean. Whoever writes tersely notices nothing of the limit; whoever checks thoroughly would otherwise lose everything. **Named exception: `issue report --text` and `--part`.** The completion report of an implementation is carried by `issue report <id> --text '<report>'` as an argument in single quotes — without an intermediate file, without a heredoc, without a pipe; a `'` in the report is written as `'\''`. Above 6,000 characters it goes in numbered pieces (`issue report <id> --part <n> --text '…'`, each a tool call of its own), the closing call `issue report <id>` without `--text` puts them together. Reason: the storage place outside the project directory was, in the measured run, exactly the spot where a report failed and went out twice. For `issue create`, `update` and `comment` the rule above applies unchanged.
+A file in the repo would make the working tree unclean. **Named exception: `issue report --text` and `--part`.** The completion report of an implementation is carried by `issue report <id> --text '<report>'` as an argument in single quotes — without an intermediate file, without a heredoc, without a pipe; a `'` in the report is written as `'\''`. Above 6,000 characters it goes in numbered pieces (`issue report <id> --part <n> --text '…'`, each a tool call of its own), the closing call `issue report <id>` without `--text` puts them together. Reason: at the storage place outside the project a report failed and went out twice. For `issue create`, `update` and `comment` the rule above applies unchanged.
 
 ---
 
@@ -348,9 +348,9 @@ A file in the repo would make the working tree unclean. Whoever writes tersely n
 Four rules that apply independently of the review stage and carry the frame of the process — meant is the review stage (`reviewStages`), not the stage of a mandatory check (`stage`) and not the stage of the chain. They quote sentences from the core and its chapters, the places name their identifiers; a proposal that overrides one of them is no change of detail but a change of the design — and with that a question of the stop class.
 
 ### W1 — The three stop points stay human `[Urteil]`
-<!-- de: 9da410145e20 -->
+<!-- de: 4c62933a5d49 -->
 
-GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. The exceptions belong to Pro. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. The publish run fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`). `push main unattended` only releases the green final state of the publish run, with the addition `merge production` also the start of `/merge-production`; the human merges the pull request. `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`, rule `R-publish-run`, rule `R-publish-run-findings`, rule `R-pacer-follow-ups`.
+GO (move an issue to Ready), push (`push main`), merge (`merge production`). A trigger phrase quoted within a message is no typed trigger. The exceptions belong to Pro. Exception, exclusively in the implementation stage of the chain under variant B: there the runner itself moves the work packages of the marked card to Ready and starts their implementation without a release per package. The human gave the GO on the marked card — on the requirement or on the plan document — when marking it for variant B. Outside this stage the sentence before applies without restriction — also for packages of a card that ran under variant B earlier. The GO on the marked card is given by `kit:carry-through` or by a goal from `implementation` on; the push stays with the human also with the goal `push-prepared`. The phrases `hotfix production` and `rollback production` (Pro) are, like `push main` and `merge production`, only typed, never triggered in the runner; the hotfix phrase replaces push and merge for exactly one fix and no further state. The runner starts neither hotfix nor rollback. The publish run fixes the confirmed findings of its first round without a GO (rule `R-publish-run-findings`). `push main unattended` only releases the green final state of the publish run, with the addition `merge production` also the start of `/merge-production`; the human merges the pull request. Second release, without the addition: `pacer.publish` with a standing consent (rule `R-publish-run-by-pacer`). `push backup` is no stop point. The runner never pushes to the main or production branch: in Pro the check per card brings every finished card to `<pushCheck.branch>-<host>`, with backing up switched on additionally to `backup/<host>`. Places: rule `R-stop-go`, rule `R-stop-push`, rule `R-stop-merge`, rule `R-stop-hotfix-rollback`, rule `R-stop-backup`, rule `R-message-limits`, rule `R-chain`, rule `R-chain-goal`, rule `R-publish-run`, rule `R-publish-run-findings`, rule `R-pacer-follow-ups`.
 
 ### W2 — The Git workflow is strictly binding `[Urteil]`
 <!-- de: 605461e5c6ae -->

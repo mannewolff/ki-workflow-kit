@@ -179,14 +179,23 @@ export const EINSTELLUNGEN_IN_BEREICHEN = Object.freeze({
     "Ob der Taktgeber aus einer geklärten Anforderung auch Plan, Gegenlesen und Aufgaben anstößt.",
     "Whether the pacer also starts plan, review and tasks from a clarified requirement.")),
   "pacer.stage3": tech("selbsttaetig", paar(
-    "Ob der Taktgeber die Umsetzung freigegebener Aufgaben von selbst startet; freigeben, veröffentlichen und in die Produktion übertragen bleibt beim Menschen.",
-    "Whether the pacer starts implementing approved tasks on its own; approving, publishing and transferring to production stay with the human.")),
+    "Ob der Taktgeber die Umsetzung freigegebener Aufgaben von selbst startet; freigeben und in die Produktion übertragen bleibt beim Menschen, das Veröffentlichen hat eine eigene Einstellung.",
+    "Whether the pacer starts implementing approved tasks on its own; approving and transferring to production stay with the human, publishing has a setting of its own.")),
   "pacer.followUps": tech("selbsttaetig", paar(
     "Ob die KI Nacharbeiten aus ihren eigenen Prüfungen selbst erledigt, ohne dass du jede einzeln freigibst; geht nur, wenn sie auch umsetzt.",
     "Whether the AI takes care of follow-up work from its own checks itself, without you approving each one; only possible when it also implements.")),
   "pacer.followUpsCostShare": tech("selbsttaetig", paar(
     "Wie viel vom Kostenrahmen am Tag höchstens auf diese Nacharbeiten entfällt, in Prozent.",
     "How much of the cost limit per day may go to this follow-up work at most, in percent.")),
+  "pacer.publish": tech("selbsttaetig", paar(
+    "Ob der Taktgeber Fertiges von selbst veröffentlicht, sobald eine Weile nichts mehr umzusetzen ist; geht nur, wenn er auch umsetzt, und in die Produktion überträgt weiter der Mensch.",
+    "Whether the pacer publishes finished work on its own once there has been nothing left to implement for a while; only possible when it also implements, and transferring to production stays with the human.")),
+  "pacer.publishQuietMinutes": tech("selbsttaetig", paar(
+    "Wie viele Minuten lang nichts mehr umzusetzen sein darf, bevor der Taktgeber von selbst veröffentlicht.",
+    "For how many minutes there must be nothing left to implement before the pacer publishes on its own.")),
+  "pacer.publishMaxPerDay": tech("selbsttaetig", paar(
+    "Wie oft am Tag der Taktgeber höchstens von selbst mit dem Veröffentlichen beginnt; was du selbst startest, zählt nicht mit.",
+    "How often per day the pacer starts publishing on its own at most; what you start yourself does not count.")),
   "pacer.preparation": tech("selbsttaetig", paar(
     "Ob der Taktgeber neue Ideen klärt, offene Fragen mit Empfehlung vorbereitet und Antworten einarbeitet, auch ohne Fernbetrieb; entscheiden bleibt beim Menschen.",
     "Whether the pacer clarifies new ideas, prepares open questions with a recommendation and works in answers, even without remote operation; deciding stays with the human.")),

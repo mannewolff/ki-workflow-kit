@@ -406,7 +406,10 @@
       und jeder Plan dialog (die Lage des Dialogs), mit geladenem Teil dazu warten { grund, weiter } mit grund
       abgeschaltet|zustimmung|tagesgrenze|nicht-erreichbar|fehlgeschlagen|umsetzung-laeuft|offene-dateien|
       pruefung-rot|zustimmung-zurueck|zugang|unbekannt, im Fernbetrieb beim-anbieter mit seit (Issue #3515, #3592);
-      beimAnbieter sagt, ob das Vorhaben beim Anbieter laeuft (hosting.mode provider, Issue #4084).
+      beimAnbieter sagt, ob das Vorhaben beim Anbieter laeuft (hosting.mode provider, Issue #4084), form nennt
+      dasselbe als provider oder local (Issue #3980). nacharbeiten.karten traegt je Karte folge, den Satz, was
+      schiefgehen kann, sonst null; vollstaendig ist nur wahr, wenn sich alles lesen liess, sonst nennt nichtGeladen je
+      Teil { teil, id?, kacheln } (Issue #4199).
   node board.mjs app cards   JSON: alle nicht archivierten Karten des Projekts fuer die Suche der App, { karten: [{ id,
       titel, art, stand }] } nach Nummer — titel wie an der Tafel, art idee|anforderung|plan|stapel|mensch|aufgabe|
       vorhaben, stand die Spalte, bei einem Vorhaben und ohne Spalte null. Liest nur; laesst sich etwas nicht lesen
@@ -416,6 +419,15 @@
       offen ist der Teil in Alltagssprache, technik der Rest, je null ohne Inhalt; geteilt wird nur ein Kommentar des
       Kits. Archiviert oder unbekannt { ok: false, grund: "nicht-gefunden", id, meldung }; ein Lesefehler und
       hosting.mode provider Exit 1 ohne Ausgabe. Liest nur (Issue #4086, Plan #4082 E6, E8, E9).
+  node board.mjs app attachments [<id>]   JSON: der Rahmen fuer Anhaenge einer Idee, ohne <id> einer neuen, { ok, ort
+      tafel|ablage|keine, grund anbieter|kein-rechner|anderer-rechner|null, arten, maxBytes, maxAnzahl, nachgebbar,
+      wegGesperrt (ein angekuendigter Anhang ist ungelesen, Issue #4180),
+      anhaenge: [{ ort, kennung, name, lesestand gelesen|nicht-gelesen|ungelesen, grund }] }; keine Idee oder unbekannt
+      { ok: false, id, grund, meldung }, ein Lesefehler Exit 1. Liest nur (Issue #4140, Plan #4134 A1, A2, A10).
+  node board.mjs app attach <id> --file <pfad>   JSON: legt die Datei in die Ablage .claude/ideas/<id>/ und traegt sie in
+      .lesestand.json als ungelesen ein, { ok, id, name }; nur bei ort ablage und vor dem gewaehlten Weg, nach Art, Inhalt,
+      Groesse und Anzahl geprueft, sonst { ok: false, id, grund, meldung }. Ein gleicher Name bekommt den Zusatz (2),
+      Vorhandenes bleibt (Issue #4140, Plan #4134 A6, E2).
   node board.mjs app run-status   JSON: der Laufstand der App — laeuft (ein Runner lebt), laeufe (die letzten fuenf
       Laeufe aus Journal und Puls je { lauf, art, lebt, karten: [{ id, titel, stufe, ausgang }], beginn, ende,
       protokoll, kostenUsd, angehalten }, der juengste zuerst; kostenUsd aus dem Ergebnisstand, angehalten am
@@ -433,7 +445,8 @@
   node board.mjs app version   JSON: die veroeffentlichte App-Fassung aus dem Asset app.json des juengsten
       Releases von PRO_REPO, { ok: true, version, url } mit dem Paket der laufenden Plattform oder
       { ok: false, grund }; ohne Zugang oder ohne Asset app.json grund "nicht-pruefbar" mit meldung
-      (Issue #1903, #1928, Plan #1918 E16); karten: 1 sagt der App, dass das Kit app cards und app card kennt (Issue #4086).
+      (Issue #1903, #1928, Plan #1918 E16); karten: 1 sagt der App, dass das Kit app cards und app card kennt (Issue #4086),
+      anhaenge: 1 dasselbe fuer app attachments und app attach (Issue #4140).
   node board.mjs app brand   JSON: die Marke der App aus app.brand — name, logo (data-URL, hoechstens 512 KB, sonst
       null mit Hinweis), akzent, akzentDunkel —, veroeffentlichen { team, betrieb } aus app.publish, leitstand aus
       app.controlCenterUrl und hinweise (Issue #1941, Plan #1939 E3).
@@ -444,7 +457,7 @@
       und setzt kit:night, je nach Option; ohne Aufsicht gesperrt (Issue #2345).
   node board.mjs app answer <id> --file <json>   JSON: rechnet die Antwort des Menschen als Kommentar ## Antwort mit Block
       kit-antwort aus und gibt ihn unter schreiben zurueck, ohne zu schreiben; an einer Idee nie ja: true, den Weg nur als
-      eigene Antwort nach dem Einarbeiten; ueberholte Rueckfrage: ok: false, grund ueberholt; ohne Aufsicht gesperrt (Issue #3516). An einer Karte fuer einen
+      eigene Antwort nach dem Einarbeiten und ohne ungelesenen Anhang (sonst grund anhang-ungelesen, Issue #4142); ueberholte Rueckfrage: ok: false, grund ueberholt; ohne Aufsicht gesperrt (Issue #3516). An einer Karte fuer einen
       Menschen gilt die Rueckfrage des Eintrags, zu der vorlage gehoert, oder die des Felds eintrag (Issue #3899).
   node board.mjs app done <id> [--entry <schluessel>]   JSON: meldet einen Handgriff einer Karte fuer einen Menschen als
       erledigt; an einer Sammelmeldung mit --entry ein Haken und nach dem letzten offenen Eintrag der Zug nach Done, an
@@ -462,6 +475,10 @@
       reichendes Ziel ab und legt kein fehlendes Label an (ok: false mit grund); ohne Aufsicht gesperrt (Issue #2452).
   node board.mjs app unmark <id>   JSON: nimmt Kettenlabel und Ziel ab, solange die Karte vorgemerkt ist, kein
       Laufstand-Label traegt und keine Aufgabe entstanden ist, sonst ok: false mit grund; ohne Aufsicht gesperrt.
+  node board.mjs app defer <id>   JSON: stellt eine Idee mit kit:deferred zurueck, auch mit offenen Fragen; keine Idee
+      oder kein solches Label am Board ergibt ok: false mit grund; ohne Aufsicht gesperrt (Issue #4198).
+  node board.mjs app resume <id>   JSON: nimmt eine zurueckgestellte Idee wieder auf, sonst ok: false mit grund;
+      ohne Aufsicht gesperrt (Issue #4198).
   node board.mjs app start-target --kind ready|list|chain   JSON: server (Rechner des Projekts, null, wenn der Start hier
       beginnt), karten je mit einem Startauftrag an ihn und hier, die Durchlaeufe, die vor der Umsetzung enden (Issue #3807).
   node board.mjs app local-copy   JSON: zieht die Hauptkopie am eigenen Rechner auf den Stand des Servers vor, nur als
@@ -483,7 +500,7 @@ import { spawnSync } from "node:child_process";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.7.0";
+const KIT_VERSION = "6.8.0";
 
 // Die Hilfe gibt es je Kommando genau einmal, englisch, in jedem Projekt (Issue #1557, Plan
 // #1548 E7). Sie antwortet, bevor ein Teil geladen ist (Plan #1199, E2).
@@ -635,7 +652,20 @@ Usage:
       loads the card's attachments into .claude/ideas/<id>/ (Issue #1681): a file already
       there stays unchanged; ablage.anhaenge ({ geladen, vorhanden, fehlgeschlagen: [{ name,
       grund, meldung }], fehler }) reports it, herkunft is karte or ablage. Other trackers
-      never create the folder, and ablage.anhaenge is missing.
+      never create the folder, and ablage.anhaenge is missing. ausDerApp is true for an idea put in
+      through the app; ungelesen ([{ ort, kennung, name }], ort tafel or ablage, missing with --finish alone)
+      lists the attachments still to be read. While there is one, --body-file rejects a body that sets
+      the lane anew with the rule anhang-ungelesen (Issue #4141).
+  node board.mjs issue triage <id> --attachments-read <file>
+      Notes what the session has read (Issue #4141, Plan #4134 A7, E2, E8). <file> is JSON
+      [{ "name", "gelesen", "grund"? }] with exactly one entry per name in ablage.dateien, per
+      attachment that could not be loaded and per one left in ungelesen. gelesen true means read in
+      full; false needs a grund: kennwort, art, fehlt, zu-gross, nicht-ladbar, teilweise or unlesbar.
+      Attachments of the card go into the comment '## Attachments read', files from the app into
+      .lesestand.json in the folder; if the board does not credit the comment to the kit, the
+      attachments of the card go there as well. Adds lesevermerk: { ok, verstoesse: [{ regel, meldung
+      }], kommentar } to the output; on a violation exit 1 and nothing is written. Not together with
+      --body-file or --finish.
   node board.mjs issue triage <id> --finish [--template <file>]
       Closes the attachments folder of an idea once the chosen path has begun (Issue #1629,
       Plan #1623 A13, E2): --template first moves that file from .claude/ideas/<id>/ to
@@ -1301,7 +1331,9 @@ Usage:
       'kartenAdresse' is the address of a card on the board with the placeholder {nummer},
       otherwise null (Issue #2031); 'prioritaeten' maps every card number, also in Done, to its
       priority { name, stufe } after app.priorities (Issue #2073); 'beimAnbieter' is true with
-      hosting.mode provider (Issue #4084).
+      hosting.mode provider (Issue #4084), 'form' says the same as provider or local (Issue #3980).
+      Each card in nacharbeiten.karten carries 'folge', the sentence on what can go wrong, otherwise null; 'vollstaendig'
+      is true only if everything could be read, otherwise 'nichtGeladen' names each part { teil, id?, kacheln } (Issue #4199).
 
   node board.mjs app cards
       JSON with every card of the project that is not archived, for the app's search:
@@ -1319,6 +1351,23 @@ Usage:
       wrote, kommentierbar whether the app can comment there. An archived or unknown card gives
       { ok: false, grund: "nicht-gefunden", id, meldung }; a failed read and hosting.mode provider
       end with exit 1 and without output. Reads only (Issue #4086).
+
+  node board.mjs app attachments [<id>]
+      JSON with the frame for attachments of an idea, without <id> of a new one: { ok, ort, grund,
+      arten, maxBytes, maxAnzahl, nachgebbar, wegGesperrt, anhaenge: [{ ort, kennung, name,
+      lesestand, grund }] }. wegGesperrt is true while an announced attachment is unread (Issue #4180).
+      ort is tafel (the board takes them), ablage (the folder of the idea on this machine) or keine
+      with grund anbieter, kein-rechner or anderer-rechner; nachgebbar is false once the way is
+      chosen; lesestand is gelesen, nicht-gelesen with grund, or ungelesen. An unknown card or one
+      that is no idea gives { ok: false, id, grund, meldung }; a failed read ends with exit 1.
+      Reads only (Issue #4140).
+
+  node board.mjs app attach <id> --file <path>
+      Puts the file into .claude/ideas/<id>/ on this machine and enters it as unread in
+      .lesestand.json there. Checks the frame, kind, first bytes, size and number itself; only with
+      ort ablage and before the way is chosen. Never overwrites: a name that exists on the card or in
+      the folder, ignoring case, gets the suffix (2). JSON: { ok: true, id, name }, otherwise
+      { ok: false, id, grund, meldung }; an unreadable file ends with exit 1 (Issue #4140).
 
   node board.mjs app run-status
       JSON for the app's run view (Plan #1895 E11): 'laeuft' says whether a runner is alive,
@@ -1373,7 +1422,7 @@ Usage:
       schreiben without writing; the app writes it with the human's access. Input: vorlage, ja,
       antworten with nr, fragetext and one of wahl, text, zurueckgestellt; for the way of an idea
       weg alone. On an idea never ja: true; the way only as its own answer once it is
-      selectable. An outdated question writes nothing: ok: false, grund "ueberholt" with the new
+      selectable; with an unread attachment grund "anhang-ungelesen" and meldung (Issue #4142). An outdated question writes nothing: ok: false, grund "ueberholt" with the new
       points and geaendert, without an open question lage (Issue #3516). On a card for a human the
       question of the entry that vorlage belongs to counts, or that of the field eintrag
       (Issue #3899). Rejected while KIT_AGENT_MODEL is set.
@@ -1428,12 +1477,22 @@ Usage:
       no run-state label and no task has been created; otherwise ok: false with grund. JSON: ok,
       abgenommen (Issue #2452). Rejected while KIT_AGENT_MODEL is set.
 
+  node board.mjs app defer <id>
+      Defers an idea with kit:deferred, also with open questions; questions and lane stay. A card
+      that is no idea or a label missing on the board gives ok: false with grund and changes
+      nothing. JSON: ok, schreiben (Issue #4198). Rejected while KIT_AGENT_MODEL is set.
+
+  node board.mjs app resume <id>
+      Resumes a deferred idea by removing kit:deferred; otherwise ok: false with grund. JSON: ok,
+      schreiben (Issue #4198). Rejected while KIT_AGENT_MODEL is set.
+
   node board.mjs app version
       JSON with the published app version from the asset app.json of the latest release of
       PRO_REPO (Plan #1918 E16): { ok: true, version, url } with the package of the running
       platform, otherwise { ok: false, grund }; without access or without the asset app.json
       grund "nicht-pruefbar" with a meldung (Issue #1903, #1928); karten: 1 tells the app that this
-      kit knows app cards and app card (Issue #4086).
+      kit knows app cards and app card (Issue #4086), anhaenge: 1 the same for app attachments and
+      app attach (Issue #4140).
 
   node board.mjs app brand
       JSON with the customer brand from app.brand: name, logo as a data URL (at most 512 KB;
@@ -1783,39 +1842,43 @@ async function issueFragen(tracker, config, args) {
 }
 
 /**
- * `issue triage <id> [--body-file <pfad>] [--finish [--template <datei>]]` (Issue #1628, #1629,
+ * `issue triage <id> [--body-file <pfad>] [--attachments-read <datei>] [--finish [--template <datei>]]` (Issue #1628, #1629,
  * Plan #1623 A2, A3, A11, A13, E2, E5): Einstieg, Ablage und geklaerter Stand einer Idee fuer
- * `/triage`. Die Karte aendert der Aufruf nie — geschrieben wird ueber `issue update --body-file`.
+ * `/triage`. Den Text der Karte aendert der Aufruf nie — geschrieben wird ueber `issue update --body-file`.
+ * `--attachments-read` haelt fest, was die Sitzung gelesen hat (Issue #4141, `anhaengeVermerken`), in
+ * einem Kommentar der Karte und im Lesestand der Ablage, nur bei `start: true`.
  * Die Ablage legt er nur an, wenn er beim Einstieg die Anhaenge einer kanban-kit-Karte laedt
  * (Issue #1681, `anhaengeLaden`); dann steht `ablage.anhaenge` in der Ausgabe, sonst fehlt das
  * Feld. `--finish` schliesst die Ablage ab, nur wenn der Einstieg
  * `start: true` meldet (A3); die Karte beruehrt es nie. Exit 1, wenn `--body-file` gegen den Body
- * der Karte verstoesst oder der Abschluss nicht stattfand.
+ * der Karte verstoesst, die Angaben zu den Anhaengen nicht passen oder der Abschluss nicht stattfand.
  */
-async function issueTriage(tracker, args) {
+async function issueTriage(tracker, config, args) {
   const id = args._[0];
   if (id === undefined) abbruch(t("triageOhneId"));
   if (args.template !== undefined && args.finish === undefined) abbruch(t("triageVorlageOhneFinish"));
   if (args.template === true) abbruch(t("optionOhneWert", { option: "template" }));
-  const { triageEinstieg, ablageLesen, ablageAbschliessen, standLesen, triageKoerperPruefen, anhaengeLaden, anhaengeHolen } =
+  const { triageEinstieg, ablageLesen, ablageAbschliessen, standLesen, triageKoerperPruefen, anhaengeLaden, anhaengeHolen, ausDerApp } =
     await import("./board/triage.mjs");
   const neu = optionDatei(args, "body-file");
+  const angaben = leseAngaben(args);
   const issue = await tracker.getIssue(String(id));
   const body = issue.body || "";
-  await gelesenenText(id, body, neu);
+  // Der Lesevermerk kommt mitten in der Sitzung: Er darf den Text, den sie gelesen hat, nicht neu merken.
+  if (angaben === undefined) await gelesenenText(id, body, neu);
   const einstieg = triageEinstieg({ ...issue, id: String(id) }, process.env);
-  const anhaenge = anhaengeLaden({ einstieg, bodyFile: neu, finish: args.finish, tracker })
+  const anhaenge = angaben === undefined && anhaengeLaden({ einstieg, bodyFile: neu, finish: args.finish, tracker })
     ? await anhaengeHolen(configWurzel(), String(id), tracker)
     : null;
   const ablage = ablageLesen(configWurzel(), String(id), new Set(anhaenge?.geladen ?? []));
   if (anhaenge !== null) ablage.anhaenge = anhaenge;
-  // Kommentar-Herkunft: geprueft in standLesen -- ergebnisAusKommentaren dahinter nimmt `Fortsetzung:` nur vom Kit (nurVomKit)
-  const ausgabe = {
-    einstieg,
-    ablage,
-    stand: standLesen(body, await kartenKommentare(tracker, String(id), issue)),
-  };
-  if (neu !== null) ausgabe.pruefung = triageKoerperPruefen(body, neu);
+  // Kommentar-Herkunft: geprueft in standLesen -- ergebnisAusKommentaren dahinter nimmt `Fortsetzung:` nur vom Kit (nurVomKit); triageAnhaenge zaehlt Ankuendigungen nur von Berechtigten, Lesevermerke nur vom Kit
+  const gelesen = await kartenKommentare(tracker, String(id), issue);
+  // Der Abschluss loescht die Ablage; ein unlesbarer Lesestand darin haelt ihn nicht auf.
+  const zaehlen = args.finish === undefined || neu !== null;
+  const { kommentare, ungelesen, felder } = await triageAnhaenge(String(id), { tracker, config, einstieg, angaben, kommentare: gelesen, zaehlen });
+  const ausgabe = { einstieg, ablage, stand: standLesen(body, kommentare), ausDerApp: ausDerApp(body), ...felder };
+  if (neu !== null) ausgabe.pruefung = triageKoerperPruefen(body, neu, ungelesen);
   if (args.finish !== undefined) {
     ausgabe.abschluss = einstieg.start
       ? ablageAbschliessen(configWurzel(), String(id), args.template ?? null,
@@ -1823,7 +1886,44 @@ async function issueTriage(tracker, args) {
       : { ok: false, pfad: ausgabe.ablage.pfad, geloescht: false, vorlage: null, meldung: einstieg.meldung };
   }
   out(ausgabe);
-  if ((ausgabe.pruefung && !ausgabe.pruefung.ok) || (ausgabe.abschluss && !ausgabe.abschluss.ok)) process.exit(1);
+  if ([ausgabe.pruefung, ausgabe.lesevermerk, ausgabe.abschluss].some((teil) => teil?.ok === false)) process.exit(1);
+}
+
+/** Die Angaben aus der Datei hinter `--attachments-read`, `undefined` ohne die Option; sie steht allein (Issue #4141). */
+function leseAngaben(args) {
+  const inhalt = optionDatei(args, "attachments-read");
+  if (inhalt === null) return undefined;
+  if (args["body-file"] !== undefined || args.finish !== undefined) return abbruch(t("triageLesevermerkAllein"));
+  try {
+    return JSON.parse(inhalt);
+  } catch (e) {
+    return abbruch(t("triageLesevermerkKeinJson", { datei: args["attachments-read"], grund: e.message }));
+  }
+}
+
+/**
+ * Der Lesestand der Anhaenge fuer `issue triage` (Issue #4141): Mit `angaben` haelt es sie zuerst fest, wenn der
+ * Einstieg `start: true` meldet; sonst nennt `lesevermerk` dessen Grund als Regel. `{ kommentare, ungelesen, felder }`:
+ * die Kommentare danach, die ungelesenen Anhaenge (leer ohne `zaehlen`) und die Felder der Ausgabe.
+ */
+async function triageAnhaenge(id, { tracker, config, einstieg, angaben, kommentare, zaehlen }) {
+  const { anhaengeVermerken, ungeleseneVon } = await import("./board/triage.mjs");
+  const selbstBesprechen = async () => {
+    const { proLaden } = await import("./board/pro.mjs");
+    // Ohne den Pro-Teil bereitet niemand Ideen vor: Es gilt „Selbst besprechen“.
+    return await (await proLaden("app"))?.selbstBesprechenGilt(tracker, config) ?? true;
+  };
+  const felder = {};
+  let danach = kommentare;
+  if (angaben !== undefined && !einstieg.start) {
+    felder.lesevermerk = { ok: false, verstoesse: [{ regel: einstieg.grund, meldung: einstieg.meldung }], kommentar: false };
+  } else if (angaben !== undefined) {
+    ({ kommentare: danach, ...felder.lesevermerk } = await anhaengeVermerken(configWurzel(), id, { angaben, tracker, kommentare, selbstBesprechen }));
+  }
+  if (!zaehlen) return { kommentare: danach, ungelesen: [], felder };
+  const ungelesen = await ungeleseneVon(configWurzel(), id, { kommentare: danach, selbstBesprechen });
+  felder.ungelesen = ungelesen.map((a) => ({ ort: a.ort, kennung: a.id, name: a.name }));
+  return { kommentare: danach, ungelesen, felder };
 }
 
 /**
@@ -1999,7 +2099,7 @@ async function dispatchIssue(command, args) {
     case "start-request": return issueStartauftrag(tracker, args);
     case "origin":  return issueUrsprung(tracker, args);
     case "questions": return issueFragen(tracker, config, args);
-    case "triage":  return issueTriage(tracker, args);
+    case "triage":  return issueTriage(tracker, config, args);
     case "label":   return issueLabel(tracker, config, args, HELP);
     case "check-form": return issueCheckForm(tracker, config, args);
     case "pinned-coverage": return issueFestgeschriebenAbgleich(tracker, args);
@@ -2800,19 +2900,25 @@ async function configAntwort(command) {
 
 /**
  * Die Achse `operating-model` (Issue #3838, Plan #3837 E1), ohne Unterbefehl und ohne Board: Anstoss
- * und Ort des Projekts aus derselben Funktion wie die Auskunft in den Einstellungen der App.
+ * und Ort des Projekts aus derselben Funktion wie die Auskunft in den Einstellungen der App. Die
+ * Zustimmung zum Veroeffentlichen von selbst kommt aus dem letzten Befund des Taktgebers (Issue #4012).
  */
 async function betriebsweiseAntwort() {
-  const [{ betriebsweise }, { rechnerErmitteln }, { ausgabe }] = await Promise.all([
+  const [{ betriebsweise, dauerzustimmungAus }, { rechnerErmitteln }, { ausgabe }] = await Promise.all([
     import("./board/betriebsweise.mjs"), import("./board/rechner.mjs"), import("./board/ausgabe.mjs"),
   ]);
   const roh = readWorkflowConfig() ?? {};
   const wurzel = configWurzel();
+  let inhalt = null;
+  try {
+    inhalt = readFileSync(join(wurzel, ".claude", "publish-auto.json"), "utf-8");
+  } catch { /* Ohne lesbare Datei gibt es keinen Befund. */ }
   return betriebsweise({
     config: normalisiereConfig(roh).config,
     rechner: rechnerErmitteln({ repoRoot: wurzel, anlegen: false }),
     fassung: ausgabe({ wurzel }),
     sprache: projektSprache(roh),
+    dauerzustimmung: dauerzustimmungAus(inhalt),
   });
 }
 

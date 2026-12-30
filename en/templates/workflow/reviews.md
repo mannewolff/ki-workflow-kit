@@ -23,11 +23,11 @@ The label remains a trace of the check and does not release the content; the cha
 ---
 
 ## Findings of the model reviews
-<!-- de: 5ef92e709e7f -->
+<!-- de: 95fe40cf7f67 -->
 
 <!-- rule: R-finding-structure -->
 
-**Structure of a finding.** Every finding of a model review provided by the kit — requirement, plan, work package, code — carries, besides severity, location and suggestion, three further details: the observation that would refute it; the status of this counter-check, `geprueft, bestaetigt` (checked, confirmed) or `nicht geprueft` (not checked); and its kind of defect. A finding refuted by its own counter-check is not reported. The form words of the findings (`KRITISCH|BLOCKER|WICHTIG|HINWEIS`, `Fundstelle:`, `Vorschlag:`, `Gegenprobe:`, `Art:` and the kind names) are machine words and stay German in every project language.
+**Structure of a finding.** Every finding of a model review provided by the kit — requirement, plan, work package, code — carries, besides severity, location and suggestion, three further details: the observation that would refute it; the status of this counter-check, `geprueft, bestaetigt` (checked, confirmed) or `nicht geprueft` (not checked); and its kind of defect. A finding refuted by its own counter-check is not reported. A finding KRITISCH or WICHTIG of the code review also carries `Folge: <sentence in everyday language>` (consequence), what can go wrong; the line stands on its card. If it is missing, nothing halts. The form words of the findings (`KRITISCH|BLOCKER|WICHTIG|HINWEIS`, `Fundstelle:`, `Vorschlag:`, `Gegenprobe:`, `Folge:`, `Art:` and the kind names) are machine words and stay German in every project language.
 
 <!-- rule: R-finding-kinds -->
 

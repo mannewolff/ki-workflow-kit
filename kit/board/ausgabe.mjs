@@ -109,7 +109,7 @@ export const PRO_TEILE = Object.freeze({
   }),
   // Die Achse `app` fuer die Desktop-App (Issue #1898, Plan #1895 A11), installiert mit Pro.
   app: Object.freeze({
-    dateien: Object.freeze(["kit/board/app.mjs", "kit/board/app-karten.mjs", "kit/board/kommentar-anzeige.mjs", "kit/board/vorhaben.mjs", "kit/texte/board-app.mjs"]),
+    dateien: Object.freeze(["kit/board/app.mjs", "kit/board/app-karten.mjs", "kit/board/anbieter-app.mjs", "kit/board/kommentar-anzeige.mjs", "kit/board/vorhaben.mjs", "kit/texte/board-app.mjs"]),
     muster: Object.freeze([]),
   }),
   // Die Achse `doctor` (Issue #2014, Plan #2008 A2).
@@ -194,6 +194,8 @@ export const PRO_TEILE = Object.freeze({
       "kit/night/taktgeber.mjs", "kit/texte/night-taktgeber.mjs", "kit/board/taktgeber-zeitplan.mjs",
       "kit/night/vorarbeit.mjs", "kit/texte/night-vorarbeit.mjs",
       "kit/night/sofort.mjs", "kit/texte/night-sofort.mjs",
+      "kit/night/ruhelage.mjs",
+      "kit/night/selbstveroeffentlichung.mjs", "kit/texte/night-selbstveroeffentlichung.mjs",
     ]),
     muster: Object.freeze([]),
   }),

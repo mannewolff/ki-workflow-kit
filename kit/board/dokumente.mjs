@@ -317,6 +317,12 @@ function kontextKopf(body) {
 export const KONTEXT_SCHLUSS_UMBRUECHE = /(?<!\n)\n+$/;
 
 /**
+ * Das Autor-Modell, das der Body schon nennt, sonst `undefined`: die Zeile unter beiden Namen ueber das
+ * Register (Issue #1443); der Wert reicht wie bei AUTOR_MODELL_ZEILE vom ersten bis zum letzten Nicht-Leerzeichen.
+ */
+export const autorModellVon = (body) => markerWerte(body, "autorModell", { eingerueckt: false }).map((w) => w.trim()).find((w) => w !== "");
+
+/**
  * Liefert den Body mit garantierter Autor-Modell-Zeile — oder bricht ab.
  *
  * Reihenfolge: vorhandene Zeile gewinnt, sonst --author-model, sonst
@@ -324,9 +330,7 @@ export const KONTEXT_SCHLUSS_UMBRUECHE = /(?<!\n)\n+$/;
  * stilles Ueberschreiben: Wer eine Autorschaft ueberschreibt, faelscht sie.
  */
 export function autorModellSicherstellen(body, flagWert, env = process.env) {
-  // Die Zeile unter beiden Namen ueber das Register (Issue #1443); der Wert reicht wie bei
-  // AUTOR_MODELL_ZEILE vom ersten bis zum letzten Nicht-Leerzeichen.
-  const vorhanden = markerWerte(body, "autorModell", { eingerueckt: false }).map((w) => w.trim()).find((w) => w !== "");
+  const vorhanden = autorModellVon(body);
   const flag = typeof flagWert === "string" ? flagWert.trim() : "";
   if (vorhanden) {
     if (flag && flag !== vorhanden) {
@@ -881,6 +885,16 @@ export function freigabeVeraltet(titel, body, kommentare, belegt = vonKiBelegt) 
 }
 
 /**
+ * Der Text des Vermerks `## Freigegebene Fassung` mit dem Abdruck `fassung`, nach dem Ende der Freigabe mit
+ * `FASSUNG_AUFGEHOBEN`. Beim Anbieter schreibt ihn die App (Issue #3979, Plan #3974 E9), sonst `fassungVermerken`.
+ */
+export const fassungsVermerk = (fassung) => meldungBauen({
+  kopf: markerName("freigegebeneFassung", prozessSprache()),
+  was: t(fassung === FASSUNG_AUFGEHOBEN ? "fassungAufgehoben" : "fassungFreigegeben"),
+  einzelheiten: `sha256: ${fassung}`, ziel: "board",
+});
+
+/**
  * Schreibt `fassung` in jeden Vermerk des Kits an der Karte; ohne einen legt sie mit einem Abdruck einen an.
  * Einen anderen ersetzt sie nie (Issue #3944): Sein Verfasser koennte ihn danach aendern oder loeschen. Ein
  * fremder haelt die Freigabe auch nicht auf (Issue #4022). Anhalten kann nur ein Vermerk zu einer anderen
@@ -899,11 +913,7 @@ async function fassungVermerken(tracker, id, fassung) {
     && ![fassung, FASSUNG_AUFGEHOBEN].includes(vermerkteFassung(k.body)));
   const fremder = () => new BoardError(t("fassungFremd", { id, kopf: markerName("freigegebeneFassung", prozessSprache()) }));
   if (andereBleiben && !aufheben) throw fremder();
-  const neu = meldungBauen({
-    kopf: markerName("freigegebeneFassung", prozessSprache()),
-    was: t(aufheben ? "fassungAufgehoben" : "fassungFreigegeben"),
-    einzelheiten: `sha256: ${fassung}`, ziel: "board",
-  });
+  const neu = fassungsVermerk(fassung);
   for (const alt of vermerke) {
     if (vermerkteFassung(alt.body) === fassung) continue;
     await tracker.ersetzeKommentar(id, alt.id, neu);  // eslint-disable-line no-await-in-loop -- NOSONAR S9382: Kommentare einer Karte nacheinander

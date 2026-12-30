@@ -181,7 +181,8 @@ function kartenOhneErgebnis(zeilen, befunde, karten) {
  * Anforderung fehlt; `ausfall` bei leerem Teil und bei einem Teil ohne Fundblock und ohne Zeile
  * `Karte #N: keine Abweichung` — eine Fehlermeldung des Pruefers ist kein Ergebnis, auch wenn sie
  * eine Karte nennt (Issue #2718, #2737); `ausfall` auch, sobald eine erwartete Karte weder Fund
- * noch diese Zeile hat (Issue #2759), die gelesenen Funde stehen dann daneben. Erwartet sind die Karten `karten` des Auftrags und jede, mit
+ * noch diese Zeile hat (Issue #2759), die gelesenen Funde stehen dann daneben, die Nummern dieser
+ * Karten in `ohneErgebnis` (Issue #4119). Erwartet sind die Karten `karten` des Auftrags und jede, mit
  * der eine Zeile des Teils beginnt; sonst `ok`. `wurzeln` wie bei `reviewAuswerten`. Zeilen
  * `Unbewertet: …` stehen als `unbewertet` daneben und sind kein Fund (Issue #3186).
  */
@@ -194,10 +195,10 @@ export function auftragstreueAuswerten(antwort, { wurzeln = [], karten = [] } = 
     return { ergebnis: "ausfall", grund: t("antwortOhneKarte"), befunde: [] };
   }
   const offen = kartenOhneErgebnis(zeilen, befunde, karten);
-  if (offen.length > 0) return { ergebnis: "ausfall", grund: t("kartenOhneErgebnis", { karten: offen.map((nr) => `#${nr}`).join(", ") }), befunde };
-  const ergebnis = befunde.some((b) => b.schweregrad === "KRITISCH") ? "kritisch" : "ok";
   const unbewertet = unbewerteteKriterien(zeilen);
-  return unbewertet.length > 0 ? { ergebnis, befunde, unbewertet } : { ergebnis, befunde };
+  const daneben = unbewertet.length > 0 ? { befunde, unbewertet } : { befunde };
+  if (offen.length > 0) return { ergebnis: "ausfall", grund: t("kartenOhneErgebnis", { karten: offen.map((nr) => `#${nr}`).join(", ") }), ...daneben, ohneErgebnis: offen };
+  return { ergebnis: befunde.some((b) => b.schweregrad === "KRITISCH") ? "kritisch" : "ok", ...daneben };
 }
 
 /** Die Karte aus der Kennung einer Reparaturkarte der Auftragstreue (E4), sonst `null`. */

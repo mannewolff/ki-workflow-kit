@@ -106,6 +106,10 @@ export const LABELS = Object.freeze({
   // Die Karte, an der eine Freigabe des Kunden aussteht (Issue #2524, Plan #2521 E6, V3): Das
   // Rechenzentrum setzt es und nimmt es nach der Freigabe ab; kein deutscher Altname.
   freigabe: runnerEintrag("wartet", "kit:approval"),
+  // Die Idee, die der Mensch in der App zurueckgestellt hat (Issue #4198, Plan #4184 E6). Es sperrt
+  // nichts, dafuer steht `manuell`. Der Runner liest es nicht; verlangt wird es nur mit Pro, weil allein
+  // die App es setzt und abnimmt, darum `runnerEintrag`; kein deutscher Altname.
+  zurueckgestellt: runnerEintrag("wartet", "kit:deferred"),
 });
 
 /** Die Sache, an deren Stelle ein Laufstand-Label aus `night.stand.labels` / `night.status.labels` tritt. */
@@ -383,6 +387,9 @@ export const MARKER = Object.freeze({
   // Der Beleg eines Funds der Rollen code-review und auftragstreue (Issue #3253, Plan #3219 E10,
   // E11, E17): kit/board/sicherheit.mjs liest beide Fassungen gleich, die Formen bleiben deutsch.
   beleg: eintrag("Beleg:", "Evidence:"),
+  // Was schiefgehen kann, in einem Satz auf der Karte eines Funds der Rollen sicherheit und code-review
+  // (Issue #4197, Plan #4184 E3): kit/board/sicherheit.mjs schreibt sie. Im Fundblock bleibt `Folge:` deutsch.
+  folge: eintrag("Folge:", "Consequence:"),
   geprueftBestaetigt: eintrag("— geprueft, bestaetigt", "— checked, confirmed"),
   // Uebernahme- und Angabenvermerk im Fundblock, als ganze Zeile (Issue #1568).
   uebernommen: eintrag("Uebernahme: uebernommen", "Adoption: adopted"),
@@ -439,6 +446,10 @@ export const MARKER = Object.freeze({
   startauftrag: eintrag("## Startauftrag", "## Start request"),
   // Der Anstoss des Menschen, eine Sache vorzubereiten, als Kommentar (Issue #3592, Plan #3581 E4).
   vorbereitenLassen: eintrag("## Vorbereiten lassen", "## Prepare this"),
+  // Die Anhaenge an einer Idee (Issue #4138, Plan #4134 A7): die Ankuendigung nach dem Hochladen und der
+  // Lesevermerk nach dem Klaeren. kit/board/anhaenge.mjs schreibt und liest beide.
+  neueAnhaenge: eintrag("## Neue Anhänge", "## New attachments"),
+  anhaengeGelesen: eintrag("## Anhänge gelesen", "## Attachments read"),
   // Die Meldungen zu Commit, Uebertragung und Veroeffentlichung, die kanban-kit je Zeilenanfang
   // liest (Issue #1833, Plan #1831 V1 bis V4, E9). `Stand:` bleibt allein die Laufstand-Zeile.
   commit: eintrag("Commit:"),
@@ -832,6 +843,11 @@ export function prozessSprache() {
 export function spracheFestlegen(neu) {
   if (neu !== null && !SPRACHEN.includes(neu)) throw new Error(`namen: unbekannte Sprache "${neu}"`);
   sprache = neu;
+}
+
+/** Legt die Sprache des Prozesses nur fest, wenn sie es noch nicht ist; dann liest kein Text mehr die Config im cwd (Issue #3977). */
+export function spracheVorgeben(vorgabe) {
+  if (sprache === null) spracheFestlegen(vorgabe);
 }
 
 const PLATZHALTER = /\{([A-Za-z_]\w*)\}/g;

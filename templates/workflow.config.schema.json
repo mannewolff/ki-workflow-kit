@@ -983,7 +983,7 @@
     },
     "taktgeber": {
       "type": "object",
-      "description": "Der Taktgeber: Er sieht von selbst nach, welche fachliche Anforderung als Nächstes dran ist, und schickt genau diese eine Karte in den nächsten Schritt — in Ausbaustufe 1 zur Prüfung, mit Zustimmung zu Ausbaustufe 2 auch zu Plan, Prüfung des Plans und Arbeitspaketen. Mit Zustimmung zu Ausbaustufe 3 startet er außerdem die Umsetzung der Aufgaben, die ein Mensch freigegeben hat. Freigabe, Veröffentlichen und Übertragen in die Produktion bleiben beim Menschen. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, und der Taktgeber ist abgeschaltet. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
+      "description": "Der Taktgeber: Er sieht von selbst nach, welche fachliche Anforderung als Nächstes dran ist, und schickt genau diese eine Karte in den nächsten Schritt — in Ausbaustufe 1 zur Prüfung, mit Zustimmung zu Ausbaustufe 2 auch zu Plan, Prüfung des Plans und Arbeitspaketen. Mit Zustimmung zu Ausbaustufe 3 startet er außerdem die Umsetzung der Aufgaben, die ein Mensch freigegeben hat. Freigabe, Veröffentlichen und Übertragen in die Produktion bleiben beim Menschen; allein das Veröffentlichen beginnt er mit der eigenen Zustimmung pacer.publish selbst. Optional — fehlt der Block oder ein Feld darin, gelten die eingebauten Vorgaben, und der Taktgeber ist abgeschaltet. Gilt teamweit; ein abweichender Wert in workflow.config.local.json wird ignoriert.",
       "properties": {
         "eingeschaltet": {
           "type": "boolean",
@@ -998,7 +998,7 @@
         "stufe3": {
           "type": "boolean",
           "default": false,
-          "description": "Die Zustimmung zu Ausbaustufe 3: Liegen Aufgaben bereit, die ein Mensch zum Umsetzen freigegeben hat, startet der Taktgeber ihre Umsetzung von selbst. Eine eigene Zustimmung je Projekt, unabhängig von der Zustimmung zu Ausbaustufe 2; ohne sie warten freigegebene Aufgaben auf den Start durch den Menschen."
+          "description": "Die Zustimmung zu Ausbaustufe 3: Liegen Aufgaben bereit, die ein Mensch zum Umsetzen freigegeben hat, startet der Taktgeber ihre Umsetzung von selbst. Eine eigene Zustimmung je Projekt, unabhängig von der Zustimmung zu Ausbaustufe 2; ohne sie warten freigegebene Aufgaben auf den Start durch den Menschen. Das Veröffentlichen erlaubt sie nicht; dafür gibt es pacer.publish."
         },
         "vorarbeit": {
           "type": "boolean",
@@ -1032,6 +1032,23 @@
           "maximum": 100,
           "default": 100,
           "description": "Welcher Anteil der Kostengrenze je Tag des Taktgebers höchstens auf technische Nacharbeiten entfällt, in Prozent. Ist er oder die Kostengrenze je Tag erreicht, gibt das Kit an diesem Tag keine weitere Nacharbeit frei. Gilt nur mit eingeschaltetem pacer.followUps; ohne Angabe gilt die ganze Kostengrenze je Tag."
+        },
+        "veroeffentlichen": {
+          "type": "boolean",
+          "default": false,
+          "description": "Die Zustimmung, dass der Taktgeber Fertiges von selbst veröffentlicht: Ist lange genug nichts mehr umzusetzen, beginnt er den Veröffentlichungslauf selbst. Wirkt nur mit eingeschaltetem Taktgeber, mit der Zustimmung zu Ausbaustufe 3 und mit einer dauerhaften Zustimmung an der Aufgabentafel, und nicht im Fernbetrieb. Die Zustimmungen zum Umsetzen, zur Vorarbeit und zu Nacharbeiten erlauben es nicht. In die Produktion überträgt weiter der Mensch. Das Einschalten gilt wie das Absenken der Strenge und ist nur einem Menschen erlaubt."
+        },
+        "veroeffentlichenRuheMinuten": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10,
+          "description": "Wie viele Minuten lang nichts mehr umzusetzen sein darf, bevor der Taktgeber von selbst veröffentlicht. Kommt in dieser Zeit etwas dazu, beginnt die Wartezeit neu. Gilt nur mit eingeschaltetem pacer.publish; sie dann zu verkürzen gilt wie das Absenken der Strenge und ist nur einem Menschen erlaubt."
+        },
+        "veroeffentlichenHoechstzahl": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "Wie oft am Tag der Taktgeber höchstens von selbst mit dem Veröffentlichen beginnt. Ein Versuch ohne Ergebnis zählt mit, ein vom Menschen gestartetes Veröffentlichen nicht. Gilt nur mit eingeschaltetem pacer.publish; sie dann zu erhöhen gilt wie das Absenken der Strenge und ist nur einem Menschen erlaubt."
         },
         "tageskostenUsd": {
           "type": "number",

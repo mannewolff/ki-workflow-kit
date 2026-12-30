@@ -221,6 +221,10 @@ export const SCHLUESSEL = Object.freeze({
   // Nacharbeiten selbst erledigen und ihr Anteil an der Tagesgrenze (Issue #3784, Plan #3782 A1, A2).
   "taktgeber.nacharbeiten": "followUps",
   "taktgeber.nacharbeitenAnteil": "followUpsCostShare",
+  // Veroeffentlichen von selbst, Wartezeit und Hoechstzahl je Tag (Issue #4003, Plan #4000 A10).
+  "taktgeber.veroeffentlichen": "publish",
+  "taktgeber.veroeffentlichenRuheMinuten": "publishQuietMinutes",
+  "taktgeber.veroeffentlichenHoechstzahl": "publishMaxPerDay",
   "taktgeber.tageskostenUsd": "dailyCostUsd",
   "taktgeber.abstandMinuten": "intervalMinutes",
   "taktgeber.rechner": "machine",

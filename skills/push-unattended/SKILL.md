@@ -32,7 +32,7 @@ Die Phrase ist weder `push main` noch `merge production`: Sie startet weder `/pu
 
 ## Ablauf
 
-**Pro.** **Nur interaktiv.** Ist `KIT_AGENT_MODEL` gesetzt, hält der Skill vor Schritt 1 an — kein Auftrag, kein Start. Der Runner und der Taktgeber starten den Veröffentlichungslauf nie von selbst; es braucht die getippte Phrase des Menschen (Regel `R-publish-run`, W1).
+**Pro.** **Nur interaktiv.** Ist `KIT_AGENT_MODEL` gesetzt, hält der Skill vor Schritt 1 an — kein Auftrag, kein Start. Der Runner startet den Veröffentlichungslauf nie von selbst, der Taktgeber nur nach Regel `R-publish-run-by-pacer` und nie über diesen Skill; der Skill braucht die getippte Phrase des Menschen (Regel `R-publish-run`, W1).
 
 ### 1. Tor fragen
 
@@ -70,9 +70,9 @@ Der Aufruf prüft zuerst die Voraussetzungen (E5) und legt erst dann den Auftrag
 
 Die Ausgabe sagt, wie es weitergeht:
 
-- **Exit 0, Zeile `Auftrag <id> angelegt: …`** — der Auftrag steht. `<id>` ist die **Lauf-ID**; weiter mit Schritt 4.
+- **Exit 0, Zeile `Auftrag <id> angelegt: …`** — der Auftrag steht. `<id>` ist die **Lauf-ID**; weiter mit Schritt 4. Einen wartenden Auftrag des Taktgebers, der noch nicht begonnen hat, ersetzt der Aufruf dabei selbst (Regel `R-publish-run-by-pacer`); der neue braucht seine eigene Bestätigung.
 - **Exit 1, Zeile `Der Veröffentlichungslauf beginnt nicht, eine Voraussetzung fehlt:`** — darunter steht je fehlender Voraussetzung eine Zeile `- <grund>`. Der Skill meldet jede einzeln mit ihrem Grund und endet; ein Auftrag entsteht nicht. Eine fehlende Voraussetzung ist dauerhaft: Ein zweiter Versuch ohne Änderung an der Einstellung endet gleich.
-- **Exit 1, Zeile `Es gibt schon einen offenen Auftrag {id} auf {zweig}; …`** — es läuft schon ein Veröffentlichungslauf, und jede Phrase gilt für genau einen. Der Skill lehnt ab und nennt die **ID des offenen Auftrags**; einen zweiten legt er nicht an und startet nichts. Wer den offenen Lauf beenden will, bricht ihn ab — in der App mit dem Knopf „Lauf abbrechen“ in der Ansicht Veröffentlichen oder mit `node .claude/kit/night.mjs --publish-run --abort` — und tippt die Phrase danach neu. Den Abbruch löst der Skill nicht selbst aus.
+- **Exit 1, Zeile `Es gibt schon einen offenen Auftrag {id} auf {zweig}; …`** — es läuft schon ein Veröffentlichungslauf, und jede Phrase gilt für genau einen. Auch ein vom Taktgeber begonnener hält die Phrase auf. Der Skill lehnt ab und nennt die **ID des offenen Auftrags**; einen zweiten legt er nicht an und startet nichts. Wer den offenen Lauf beenden will, bricht ihn ab — in der App mit dem Knopf „Lauf abbrechen“ in der Ansicht Veröffentlichen oder mit `node .claude/kit/night.mjs --publish-run --abort` — und tippt die Phrase danach neu. Den Abbruch löst der Skill nicht selbst aus.
 - **Exit 1 mit einer anderen Zeile** (`Auftrag nicht angelegt: …`, ein Konflikt beim Zusammenführen des Stands verschiedener Rechner, ein nicht erreichbarer Code-Host) — der Skill nennt die Zeile unverändert und endet. Ein Konflikt zwischen Rechnern löst der Mensch; danach tippt er die Phrase neu. Dazu gehört die Ablehnung des Zusatzes `merge production` aus einer abgeschirmten Sitzung: Würde der Lauf ohne Bestätigung auf diesem Rechner starten, legt das Kommando keinen Auftrag an und nennt Grund und Weg (`push main unattended` ohne Zusatz, danach `merge production`). Der Skill startet dann **nicht** still ohne den Zusatz: Das änderte, was der Mensch freigegeben hat (Nicht-Ziel der fachlichen Quelle #2635).
 
 Steht beim Tippen eine Karte noch in Arbeit, nimmt der Auftrag sie nicht mit: Veröffentlicht wird, was beim Anlegen fertig war, samt den Reparaturen des Laufs (Regel `R-publish-run`, Stand der Phrase).

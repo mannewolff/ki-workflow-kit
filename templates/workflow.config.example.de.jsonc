@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Ein neues Projekt setzt 8 Einstellungen; 95 weitere kann es setzen.
+// Ein neues Projekt setzt 8 Einstellungen; 98 weitere kann es setzen.
 // Beispieldatei zu .claude/workflow.config.json: jede Einstellung, die ein Projekt setzen kann, mit dem Satz der Einstellungsseite.
 // Das Kit liest diese Datei nie, und jedes Update erneuert sie — Änderungen hier gehen verloren.
 // Aktiv stehen die Einstellungen, die beim Einrichten nötig sind, mit Beispielwerten; alle übrigen stehen auskommentiert mit ihrer Vorgabe.
@@ -367,7 +367,7 @@
     // "enabled": false,
     // Die Zustimmung zu Ausbaustufe 2: Aus einer geprüften und geklärten Anforderung stößt der Taktgeber Plan, Prüfung des Plans und Arbeitspakete an. Vorgabe: `false`. Lässt den Taktgeber aus einer geklärten Anforderung auch Plan und Pakete anstoßen; setzen, wenn auch das ohne Anstoß weitergehen soll.
     // "stage2": false,
-    // Die Zustimmung zu Ausbaustufe 3: Liegen Aufgaben bereit, die ein Mensch zum Umsetzen freigegeben hat, startet der Taktgeber ihre Umsetzung von selbst. Vorgabe: `false`. Lässt den Taktgeber freigegebene Aufgaben auch von selbst umsetzen; setzen, wenn Freigegebenes nicht mehr auf deinen Start warten soll.
+    // Die Zustimmung zu Ausbaustufe 3: Liegen Aufgaben bereit, die ein Mensch zum Umsetzen freigegeben hat, startet der Taktgeber ihre Umsetzung von selbst. Vorgabe: `false`. Lässt den Taktgeber freigegebene Aufgaben auch von selbst umsetzen; setzen, wenn Freigegebenes nicht mehr auf deinen Start warten soll. Veröffentlicht wird damit nichts, dafür gibt es pacer.publish.
     // "stage3": false,
     // Die Zustimmung zur Vorarbeit des Taktgebers: Mit ihr klärt der Taktgeber neue Ideen, bereitet offene Fragen mit Empfehlung für die App vor, arbeitet Antworten ein und geht den gewählten Weg, auch ohne Fernbetrieb; ohne sie bespricht der Mensch Ideen und offene Fragen selbst mit der KI auf seinem Rechner. Vorgabe: `false`. Lässt den Taktgeber neue Ideen klären und offene Fragen für die App vorbereiten; setzen, wenn der Fachbereich ohne eigene KI antworten soll.
     // "preparation": false,
@@ -381,6 +381,12 @@
     // "followUps": false,
     // Welcher Anteil der Kostengrenze je Tag des Taktgebers höchstens auf technische Nacharbeiten entfällt, in Prozent. Werte: 1 bis 100. Vorgabe: `100`. Begrenzt, wie viel der Kostengrenze je Tag auf Nacharbeiten entfällt, solange pacer.followUps eingeschaltet ist; setzen, wenn fachliche Arbeit am Tag Vorrang vor Nacharbeiten haben soll.
     // "followUpsCostShare": 100,
+    // Die Zustimmung, dass der Taktgeber Fertiges von selbst veröffentlicht: Ist lange genug nichts mehr umzusetzen, beginnt er den Veröffentlichungslauf selbst. Vorgabe: `false`. Lässt den Taktgeber Fertiges von selbst veröffentlichen, sobald nichts mehr umzusetzen ist; setzen, wenn Fertiges nicht mehr auf deinen Auftrag zum Veröffentlichen warten soll.
+    // "publish": false,
+    // Wie viele Minuten lang nichts mehr umzusetzen sein darf, bevor der Taktgeber von selbst veröffentlicht. Werte: ab 1. Vorgabe: `10`. Bestimmt, wie lange Ruhe herrschen muss, bevor das Veröffentlichen von selbst beginnt; höher setzen, wenn du öfter in kurzen Abständen Aufgaben freigibst.
+    // "publishQuietMinutes": 10,
+    // Wie oft am Tag der Taktgeber höchstens von selbst mit dem Veröffentlichen beginnt. Werte: ab 1. Vorgabe: `2`. Begrenzt, wie oft am Tag das Veröffentlichen von selbst beginnt; höher setzen, wenn Fertiges am selben Tag öfter hinausgehen soll, niedriger, wenn einmal genügt.
+    // "publishMaxPerDay": 2,
     // Fester Abstand in Minuten, in dem der Taktgeber zusätzlich zum Ende jedes Laufs an der Reihe ist. Werte: ab 1. Vorgabe: `60`. Ändert, wie oft der Taktgeber außer am Ende eines Laufs an die Reihe kommt; setzen, wenn er öfter oder seltener nachsehen soll.
     // "intervalMinutes": 60,
     // Abstand in Minuten, in dem der Taktgeber nachsieht, ob Vorarbeit ansteht: neue Ideen, Antworten, Gesprächszüge und offene Fragen. Werte: ab 1. Vorgabe: `2`. Ändert, wie schnell der Taktgeber auf neue Ideen und Antworten reagiert; setzen, wenn er öfter oder seltener nachsehen soll.

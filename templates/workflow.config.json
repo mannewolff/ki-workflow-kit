@@ -57,6 +57,9 @@
     "preparation": false,
     "followUps": false,
     "followUpsCostShare": 100,
+    "publish": false,
+    "publishQuietMinutes": 10,
+    "publishMaxPerDay": 2,
     "dailyCostUsd": 20,
     "intervalMinutes": 60
   },

@@ -93,7 +93,7 @@ import { TEXTE } from "./texte/worktree.mjs";
 // Kit-Stand, aus dem diese Datei stammt (Issue #170). Bewusst KEINE eigene
 // Versionsachse: der Wert ist die Kit-Version aus install.mjs und wird von
 // tools/sync-blobs.mjs eingestempelt. Nicht von Hand aendern.
-const KIT_VERSION = "6.7.0";
+const KIT_VERSION = "6.8.0";
 
 // Die Texttabelle liegt im Teil texte/ (Issue #1524); exportiert bleibt sie unter ihrem Namen.
 export { TEXTE };
@@ -1053,6 +1053,10 @@ async function geprueftenCommitBeurteilen({ repoRoot, config, teil, status, comm
  * nimmt das Urteil aus der Statusdatei (`urteilAusStatus`) und legt `status` und `lauf` in jedes
  * Ergebnis, weil die Anzeige sie nur von hier bekommt. Die Sandbox-Sperre gilt nur fuer `pflicht`.
  *
+ * `unveroeffentlicht` (nur mit `nurStatus`, Issue #4120) nennt die Karten und Zweige, die gegen
+ * `origin/<mainBranch>` noch unveroeffentlichte Commits haben (`unveroeffentlichtErmitteln`), auch bei
+ * `nichts`; `null`, wenn der Aufruf vor dem Lesen endete. Daran misst die Anzeige einen gemerkten Konflikt.
+ *
  * `eigeneOffen`, `ungeprueft`, `ohneKarte`, `juengsterCommit` und `juengsterCommitZeit` beschreiben die eigenen
  * unveroeffentlichten Commits; `null` (`ohneKarte`: leer), wenn der Aufruf vor dem Lesen endete.
  *
@@ -1092,7 +1096,7 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
   const zweig = teil.eigenerPruefzweig(config, u.rechner ? { rechner: u.rechner } : {});
   // Pro mit Build-Dienst: Die volle Pruefung startet nicht von selbst, sondern beim Veroeffentlichen (Issue #3427).
   const mitBuildDienst = !vollePruefungVonSelbstIn(teil, config, repoRoot);
-  const anzeige = u.nurStatus ? { status: teil.statusLesen(repoRoot), lauf: teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }) } : {};
+  const anzeige = u.nurStatus ? { status: teil.statusLesen(repoRoot), lauf: teil.pruefungLaeuft(repoRoot, { lebt: u.lebt }), unveroeffentlicht: null } : {};
   let abrufGescheitert = false;
   let offen = { eigeneOffen: null, ungeprueft: null, ohneKarte: [], ungeprueftOhneKarte: [], juengsterCommit: null, juengsterCommitZeit: null };
   let abbruch = anzeige.status?.abbruch ?? null;
@@ -1117,9 +1121,11 @@ export async function veroeffentlichungsStand({ repoRoot, config, teil, kit = nu
 
   // Herausgenommene Karten fehlen nicht (Issue #2701, E7).
   const aus = await ausgelasseneCommits({ repoRoot, config, teil, basis, mainBranch, u, status: anzeige.status });
-  const fremde = teil.fremdeZweige(repoRoot, config?.pushPruefung?.zweig, zweig)
-    .filter((ref) => fehlendePatches(repoRoot, teil, basis, ref, aus).length > 0);
+  const offenJeFremdem = teil.fremdeZweige(repoRoot, config?.pushPruefung?.zweig, zweig)
+    .map((ref) => ({ ref, commits: fehlendePatches(repoRoot, teil, basis, ref, aus) }));
+  const fremde = offenJeFremdem.filter(({ commits }) => commits.length > 0).map(({ ref }) => ref);
   const eigeneOffen = fehlendePatches(repoRoot, teil, basis, mainBranch, aus);
+  if (u.nurStatus) anzeige.unveroeffentlicht = unveroeffentlichtErmitteln({ repoRoot, teil, basis, aus, offen: [{ ref: mainBranch, commits: eigeneOffen }, ...offenJeFremdem] });
   const { karten, ohneKarte } = teil.buendelErmitteln(repoRoot, { basis, commit: mainBranch });
   const juengster = eigeneOffen.at(-1)?.commit;
   offen = {
@@ -1197,20 +1203,32 @@ function vollePruefungVonSelbstIn(teil, config, repoRoot) {
   return teil.vollePruefungVonSelbst(config ?? {}, { wurzel: repoRoot }) !== false;
 }
 
+/** Die Karten aus den Betreffen von `commits`, je einmal, nach Nummer. */
+function kartenDerCommits(teil, commits) {
+  const karten = new Set(commits.map(({ betreff }) => teil.karteAusBetreff(betreff)).filter((karte) => karte !== null).map(String));
+  return [...karten].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+}
+
+/**
+ * Was gegen `basis` noch unveroeffentlicht ist, als `{ karten, zweige }` (Issue #4120): aus `offen`, je
+ * Zweig `{ ref, commits }`. Die Commits herausgenommener Karten unter `aus` fehlen dort, sind aber nicht
+ * veroeffentlicht; nur mit ihnen wird neu gelesen, sonst kostet die Anzeige keinen weiteren git-Aufruf.
+ */
+function unveroeffentlichtErmitteln({ repoRoot, teil, basis, aus, offen }) {
+  const alle = aus.size === 0 ? offen : offen.map(({ ref }) => ({ ref, commits: fehlendePatches(repoRoot, teil, basis, ref) }));
+  return {
+    karten: kartenDerCommits(teil, alle.flatMap(({ commits }) => commits)),
+    zweige: alle.filter(({ commits }) => commits.length > 0).map(({ ref }) => ref),
+  };
+}
+
 /**
  * Die Karten der Commits von `refs`, deren Patch `oben` nicht traegt (Release-Commits und herausgenommene
  * Karten unter `aus` ausgenommen), je Karte einmal, nach Nummer: die eigenen Karten im Hauptzweig und die
  * des anderen Rechners aus seinen Pruef- und Uebertragungszweigen (`fremdeZweige`, Plan #3219 E3).
  */
 function wartendeKartenErmitteln({ repoRoot, teil, oben, refs, aus }) {
-  const karten = new Set();
-  for (const ref of refs) {
-    for (const { betreff } of fehlendePatches(repoRoot, teil, oben, ref, aus)) {
-      const karte = teil.karteAusBetreff(betreff);
-      if (karte !== null) karten.add(String(karte));
-    }
-  }
-  return [...karten].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+  return kartenDerCommits(teil, refs.flatMap((ref) => fehlendePatches(repoRoot, teil, oben, ref, aus)));
 }
 
 /**

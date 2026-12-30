@@ -136,10 +136,11 @@ export function feldMuster(felder) {
 const FELD = feldMuster(FELDER);
 
 // Die Fundblock-Zeilen der Rolle `code-review`. SYNC: kit/rollen/code-review.md
+// `Folge:` sagt in Alltagssprache, was schiefgehen kann (Issue #4197, Plan #4184 E3).
 // `Baut:` nennt die offene Karte, die einen Fund WICHTIG laut ihrer Aufgabe baut (Issue #2992, Plan #2669 A11).
 // `Beleg:` (englisch `Evidence:`) belegt einen Fund (Issue #3253, Plan #3219 E10, E17); kit/board/auftragstreue.mjs liest sie ebenso.
 const BELEG_FELDER = Object.freeze(Object.fromEntries([MARKER.beleg.de, MARKER.beleg.en].map((z) => [z.slice(0, -1), "belegRoh"])));
-const REVIEW_FELDER = Object.freeze({ Fundstelle: "fundstelleRoh", Gegenprobe: "gegenprobe", Art: "art", Bekannt: "bekanntRoh", Baut: "bautRoh", ...BELEG_FELDER });
+const REVIEW_FELDER = Object.freeze({ Fundstelle: "fundstelleRoh", Folge: "folge", Gegenprobe: "gegenprobe", Art: "art", Bekannt: "bekanntRoh", Baut: "bautRoh", ...BELEG_FELDER });
 const REVIEW_FELD = feldMuster(REVIEW_FELDER);
 // Ein Abschnitt der Antwort beendet den Block davor.
 const ABSCHNITT = /^\s{0,3}#{1,6}\s/;
@@ -278,7 +279,7 @@ export function blockBefund(block, felder, feld) {
     const m = imCode[i] ? null : feld.exec(zeile);
     if (m && befund[felder[m[1]]] === undefined) befund[felder[m[1]]] = m[2];
   });
-  // Zuletzt die Folge, die nur die Rolle `sicherheit` als Feld kennt (Issue #3622).
+  // Zuletzt die Folge, die die Rollen `sicherheit` und `code-review` als Feld kennen (Issue #3622).
   if (!befund.titel && befund.folge) befund.titel = ersatzSatz(befund.folge);
   return befund;
 }
@@ -484,8 +485,8 @@ function reviewBefundAus(block, wurzeln) {
 /**
  * Urteil und Befunde einer Antwort der Rolle `code-review` (Issue #2055, Plan #2038 E3): das
  * nachgeholte Review nach einem Hotfix. `kritisch`, wenn ein Fund KRITISCH ist; `ausfall` bei
- * leerer Antwort; sonst `ok` mit allen Befunden. Die Rolle kennt weder Angreifer noch Grenze
- * noch Folge, darum stuft hier nichts herab. `wurzeln` wie bei `sicherheitAuswerten`. Den Teil
+ * leerer Antwort; sonst `ok` mit allen Befunden. Die Rolle kennt weder Angreifer noch Grenze,
+ * und eine fehlende Folge haelt nichts auf (Issue #4197), darum stuft hier nichts herab. `wurzeln` wie bei `sicherheitAuswerten`. Den Teil
  * `--- ROLLE auftragstreue ---` laesst das Urteil ausser Betracht (Plan #2581 E13): Seine Funde
  * wertet `fidelityResult` aus, und ein KRITISCH dort haelt den `push main` nach einem Hotfix nicht an.
  * Bleibt ohne diesen Teil nichts uebrig, fehlt das Code-Review: `ausfall` (Issue #2719).
@@ -587,9 +588,13 @@ const VERMERK_KOPF = /^-\s*Vermerk (\S+) — baut #(\d+) — Rolle: ([a-z-]+)(?:
 // Die Kennung in den Feldern hinter der Rolle; sie steht dort zur Anzeige, unterscheiden tut die ID.
 const VERMERK_KOPF_KENNUNG = /(?:^| — )Kennung: (.+?)(?= — Fundstelle: | — Stufe: |$)/;
 
-// Die Abschnitte, die das Kit selbst fuellt; jeder andere traegt fremden Text (Material, Karten, Plan).
+// Die Abschnitte, deren Aufbau das Kit bestimmt: Kartentext steht darin einzeilig oder eingerueckt. Jeder andere
+// traegt fremden Text im Wortlaut (Material, Auftraege, Plan).
 const KIT_ABSCHNITTE = new Set(["--- BEKANNTE FUNDKARTEN ---", VERMERKTE_ABSCHNITT, "--- OFFENE KARTEN ---"]);
 const ROLLEN_ABSCHNITT = /^--- ROLLE \S+ ---$/;
+// Die Marken des Rahmens um diese Abschnitte (Issue #4167): Sie beginnen keinen fremden Text.
+// SYNC: kit/rollen/code-review.md, kit/rollen/auftragstreue.md
+const KARTEN_MARKE = /^--- (?:(?:ENDE|END) )?KARTEN [0-9a-f]{32} ---$/;
 
 /**
  * Die Lage nach dem Abschnittskopf `kopf` (Issue #3050): `fremd` ab dem ersten Abschnitt mit fremdem
@@ -598,7 +603,7 @@ const ROLLEN_ABSCHNITT = /^--- ROLLE \S+ ---$/;
  */
 function abschnittBetreten(kopf, { fremd, gelesen }) {
   const rolle = ROLLEN_ABSCHNITT.test(kopf);
-  const nachFremdem = fremd || (!rolle && !KIT_ABSCHNITTE.has(kopf));
+  const nachFremdem = fremd || (!rolle && !KIT_ABSCHNITTE.has(kopf) && !KARTEN_MARKE.test(kopf));
   const schonGelesen = rolle && !fremd ? false : gelesen;
   const drin = kopf === VERMERKTE_ABSCHNITT && !nachFremdem && !schonGelesen;
   return { drin, fremd: nachFremdem, gelesen: schonGelesen || drin };
@@ -825,6 +830,30 @@ function messungZeilen(befund) {
   return [...zeilen, t("messungTest"), "", `${zaun}js`, test.trimEnd(), zaun, ""];
 }
 
+/**
+ * Die Folge eines Funds als ein einzeiliger Satz ohne Auszeichnung (Issue #4197, Plan #4184 E3). Der
+ * Satz ist fremder Text: Jeder Umbruch wird ein Leerzeichen, damit nichts darin eine eigene feste
+ * Zeile der Karte beginnt. Ohne einen Buchstaben leer.
+ */
+function folgeSatz(roh) {
+  const satz = ohneLinks(String(roh ?? "").replaceAll(/[\p{Cc}\s]+/gu, " "))
+    .replaceAll(/<\/?\p{L}[^<>]*>/gu, "")
+    .replaceAll(/[\p{Cf}*`~]/gu, "")
+    .replaceAll(/(?<![\p{L}\p{N}_])_+|(?<!_)_+(?![\p{L}\p{N}_])/gu, "")
+    .replaceAll(/ {2,}/g, " ")
+    .trim();
+  return /\p{L}/u.test(satz) ? satz : "";
+}
+
+/** Die Zeile `Folge:` einer Karte: der Satz des schwersten Befunds, der einen nennt; ohne ihn keine. */
+function folgeZeilen(gruppe, sprache) {
+  const satz = ["KRITISCH", "WICHTIG"]
+    .flatMap((stufe) => gruppe.befunde.filter((b) => b.schweregrad === stufe))
+    .map((b) => folgeSatz(b.folge))
+    .find((s) => s !== "");
+  return satz === undefined ? [] : [`${markerName("folge", sprache)} ${satz}`];
+}
+
 /** Der Body der Karte in den vier Abschnitten eines Arbeitspakets. */
 function kartenBody(gruppe, { verursacher, verursacherIds = [], ermittelt = { gruppen: [] }, config, env, sprache, rolle, pruefer, frueher = null }) {
   const h = (sache) => `## ${ueberschriftName(sache, sprache)}`;
@@ -836,6 +865,7 @@ function kartenBody(gruppe, { verursacher, verursacherIds = [], ermittelt = { gr
     text("kontextEinleitung"),
     "",
     ...gruppe.befunde.flatMap((b) => [b.wortlaut, "", ...messungZeilen(b)]),
+    ...(rolle.folge ? folgeZeilen(gruppe, sprache) : []),
     verursacher,
     // Die Aufgabe desselben Funds, die das Kit aufgeraeumt hatte (Issue #3745, Plan #3737 E14).
     ...(frueher === null ? [] : [`${markerName("fruehereKarte", sprache)} #${frueher}`]),
@@ -883,8 +913,8 @@ const traegtLabel = (karte, sache) => (karte?.labels ?? []).some((l) => erkenneL
 
 /**
  * Die Rollen, aus deren Funden Karten entstehen. Je Rolle die Stufen, die eine Karte werden,
- * der Titel, die Texte, das Kriterium, die Zeile `Reparatur:`, das Label und ob der Mensch einen
- * Fund abweisen kann. Die Karten der Sicherheitspruefung tragen `kit:security-finding` und sind
+ * der Titel, die Texte, das Kriterium, ob die Karte die Zeile `Folge:` traegt, die Zeile
+ * `Reparatur:`, das Label und ob der Mensch einen Fund abweisen kann. Die Karten der Sicherheitspruefung tragen `kit:security-finding` und sind
  * nicht abweisbar (Issue #3616).
  */
 const ROLLEN = Object.freeze({
@@ -893,6 +923,7 @@ const ROLLEN = Object.freeze({
     titel: befundTitel,
     text: t,
     kriterium: (b) => t("akzeptanz", { angreifer: b.angreifer, grenze: b.grenze, folge: b.folge }),
+    folge: true,
     reparatur: "sicherheit",
     // Das Label kennzeichnet die Herkunft aus der Sicherheitspruefung (Issue #3616).
     label: () => labelName("securityFinding"),
@@ -904,6 +935,7 @@ const ROLLEN = Object.freeze({
     titel: reviewTitel,
     text: (schluessel, werte) => t(`review_${schluessel}`, werte),
     kriterium: (b) => t("review_akzeptanz", { titel: b.titel, fundstelle: b.fundstelle ?? b.datei ?? "?" }),
+    folge: true,
     reparatur: null,
     // Das Label kennzeichnet die Herkunft, auch beim Folgefund (Plan #2837 E5).
     label: () => labelName("reviewFinding"),

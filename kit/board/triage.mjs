@@ -10,7 +10,9 @@
  * der Session und stehen im Skill, nicht hier (A2). `ablageAbschliessen` raeumt die Ablage,
  * sobald der gewaehlte Weg begonnen hat (`--finish`, Issue #1629, A13, E2). `ablageFuellen`
  * und `anhaengeHolen` laden die Anhaenge einer kanban-kit-Karte in die Ablage (Issue #1681);
- * den Abruf reicht der Einstieg als Tracker bzw. Funktion herein.
+ * den Abruf reicht der Einstieg als Tracker bzw. Funktion herein. `anhaengeVermerken` haelt fest, was die
+ * Sitzung davon gelesen hat, und `triageKoerperPruefen` sperrt die Bahn, solange ein Anhang ungelesen ist
+ * (Issue #4141, Plan #4134 A7 bis A9).
  *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
@@ -20,7 +22,10 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, write
 import { basename, extname, join } from "node:path";
 
 import { BoardError, ohneAufsichtGesperrt } from "./grundlagen.mjs";
-import { fenceLauf, istIdee, normalisiereZeilenenden, zerlegeAbschnitte } from "./dokumente.mjs";
+import {
+  angabeLesen, ANHANG_ARTEN, ANHANG_GRUENDE, LESESTAND_DATEI, lesestandErgaenzen, lesestandLesen, lesevermerkeLesen, lesevermerkText, ungeleseneAnhaenge,
+} from "./anhaenge.mjs";
+import { autorModellVon, fenceLauf, istIdee, kitStandZeileFuer, normalisiereZeilenenden, zerlegeAbschnitte } from "./dokumente.mjs";
 import { fragenLesen } from "./grooming.mjs";
 import { nurVomKit } from "./herkunft.mjs";
 import { kanonischeUeberschrift, leseMarker, praefix, prozessSprache, text, ueberschriftName,
@@ -38,7 +43,7 @@ export const ABLAGE = ".claude/ideas";
 export const VORLAGE_ORT = "design/ideas";
 
 // Die Endungen, die die Session liest (A12); gross/klein gleichgueltig.
-const GELESEN = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".md"]);
+const GELESEN = new Set(ANHANG_ARTEN);
 
 const nummer = (id) => String(id ?? "").trim().replace(/^#/, "");
 
@@ -60,6 +65,9 @@ export function triageEinstieg(issue, env = {}) {
   return { start: true, grund: null, meldung: null };
 }
 
+/** Stammt die Idee aus der App (Plan #4134 E4)? Dort traegt sie als Autor-Modell `mensch`. */
+export const ausDerApp = (body) => autorModellVon(body ?? "")?.toLowerCase() === "mensch";
+
 /**
  * Die Ablage `.claude/ideas/<id>/` unter `wurzel` (A11, A12): `{ pfad, vorhanden, dateien:
  * [{ name, gelesen, vorlageZiel, herkunft }] }`, nach Namen geordnet. `pfad` ist relativ zur Wurzel.
@@ -67,7 +75,7 @@ export function triageEinstieg(issue, env = {}) {
  * Unterverzeichnis ist `gelesen: false`. `vorlageZiel` ist der dauerhafte Ort einer Datei als
  * Vorlage (`design/ideas/<id>/<datei>`), bei einem Unterverzeichnis null. `herkunft` ist
  * `karte` fuer einen Namen aus `vonKarte` (gerade von der Karte geladen, Issue #1681), sonst
- * `ablage`. Liest nur; anlegen kann allein `ablageFuellen`.
+ * `ablage`. Der Lesestand `.lesestand.json` ist kein Anhang und fehlt. Liest nur; anlegen kann allein `ablageFuellen`.
  */
 export function ablageLesen(wurzel, id, vonKarte = new Set()) {
   const n = nummer(id);
@@ -76,6 +84,7 @@ export function ablageLesen(wurzel, id, vonKarte = new Set()) {
   if (!existsSync(verzeichnis)) return { pfad, vorhanden: false, dateien: [] };
   const herkunft = (name) => (vonKarte.has(name) ? "karte" : "ablage");
   const dateien = readdirSync(verzeichnis, { withFileTypes: true })
+    .filter((e) => e.name !== LESESTAND_DATEI)
     .map((e) => (e.isDirectory()
       ? { name: e.name, gelesen: false, vorlageZiel: null, herkunft: herkunft(e.name) }
       : { name: e.name, gelesen: GELESEN.has(extname(e.name).toLowerCase()), vorlageZiel: `${VORLAGE_ORT}/${n}/${e.name}`, herkunft: herkunft(e.name) }))
@@ -105,10 +114,14 @@ export function anhangGrund(fehler) {
   return "abgewiesen";
 }
 
-/** Der Name eines Anhangs in der Ablage: der letzte Teil von `filename`, null wenn ungueltig. */
+/**
+ * Der Name eines Anhangs in der Ablage: der letzte Teil von `filename`, null wenn ungueltig. Den Namen des
+ * Lesestands traegt kein Anhang, auch nicht in anderer Schreibweise: Er gaebe sonst andere als gelesen aus.
+ */
 function anhangName(filename) {
   const name = basename(String(filename ?? ""));
-  return name === "" || name === "." || name === ".." || name.includes("\0") ? null : name;
+  const ungueltig = ["", ".", "..", LESESTAND_DATEI].includes(name.toLowerCase()) || name.includes("\0");
+  return ungueltig ? null : name;
 }
 
 /**
@@ -117,7 +130,8 @@ function anhangName(filename) {
  * liefert die Bytes eines Anhangs `{ id, filename }`. Ein Name, der in der Ablage schon liegt —
  * auch durch einen frueheren Anhang derselben Karte —, bleibt unveraendert und wird nicht
  * abgerufen (`vorhanden`); Gross und Klein entscheidet das Dateisystem. Das Verzeichnis entsteht
- * erst vor dem ersten Schreiben, ohne Anhaenge also nie.
+ * erst vor dem ersten Schreiben, ohne Anhaenge also nie. Zu jeder geladenen Datei haelt der Lesestand der Ablage die
+ * Kennung ihres Anhangs fest (Issue #4181); ein leerer Name laesst sich nicht vermerken und braucht sie nicht.
  */
 export async function ablageFuellen(wurzel, id, anhaenge, laden) {
   const verzeichnis = join(wurzel, ABLAGE, nummer(id));
@@ -143,6 +157,7 @@ export async function ablageFuellen(wurzel, id, anhaenge, laden) {
     }
     mkdirSync(verzeichnis, { recursive: true });
     writeFileSync(join(verzeichnis, name), bytes, { flag: "wx" });
+    if (name.trim() !== "") lesestandErgaenzen(verzeichnis, { geladen: [{ id: anhang.id, name }] });
     ergebnis.geladen.push(name);
   }
   return ergebnis;
@@ -164,6 +179,126 @@ export async function anhaengeHolen(wurzel, id, tracker) {
   const ergebnis = await ablageFuellen(wurzel, id, Array.isArray(liste) ? liste : [],
     (anhang) => tracker.downloadAttachment(nummer(id), anhang.id));
   return { ...ergebnis, fehler: null };
+}
+
+/**
+ * Die ungelesenen Anhaenge der Idee `id` (`ungeleseneAnhaenge`) aus ihren Kommentaren und dem Lesestand der Ablage
+ * unter `wurzel`. `selbstBesprechen()` sagt, ob hier dieser Weg gilt, und wird nur gefragt, wenn es darauf ankommt.
+ */
+export async function ungeleseneVon(wurzel, id, { kommentare, selbstBesprechen }) {
+  const lesestand = lesestandLesen(join(wurzel, ABLAGE, nummer(id)));
+  const selbst = lesestand.tafel.length > 0 && await selbstBesprechen();
+  return ungeleseneAnhaenge({ kommentare, lesestand, selbstBesprechen: selbst });
+}
+
+/** Zwei Namen gelten als gleich, auch wenn ein Umlaut anders zusammengesetzt ist: macOS zerlegt ihn, die Sitzung nicht. */
+const namensform = (name) => name.normalize("NFC");
+
+/** Unter welchem Namen die Sitzung einen Anhang der Tafel kennt: dem in der Ablage, sonst seinem eigenen. */
+const nameInAblage = (name) => anhangName(name) ?? name;
+
+/**
+ * Die Anhaenge der Tafel fuer den Lesevermerk `[{ id, name, anDerKarte }]`: die an der Karte liegen, auch ohne
+ * Ankuendigung (E3), danach die ungelesenen, die sie nicht mehr traegt. Ein leerer Name laesst sich nicht vermerken.
+ */
+async function anhaengeDerTafel(tracker, id, ungelesen) {
+  const liste = typeof tracker.listAttachments === "function" ? await tracker.listAttachments(id) : [];
+  const anDerKarte = liste.map((a) => ({ id: String(a.id), name: String(a.filename ?? ""), anDerKarte: true }));
+  const kennungen = new Set(anDerKarte.map((a) => a.id));
+  const entfernt = ungelesen.filter((a) => a.ort === "tafel" && !kennungen.has(a.id)).map((a) => ({ id: a.id, name: a.name, anDerKarte: false }));
+  return [...anDerKarte, ...entfernt].filter((a) => a.name.trim() !== "");
+}
+
+/** Prueft die Angaben der Sitzung gegen die Namen `erwartet`: `{ verstoesse, jeName }`, `jeName` nach `namensform`. */
+function angabenPruefen(angaben, erwartet) {
+  if (!Array.isArray(angaben)) return { verstoesse: [{ regel: "form", meldung: t("angabenForm") }], jeName: new Map() };
+  const namen = new Map(erwartet.map((name) => [namensform(name), name]));
+  const verstoesse = [];
+  const genannt = new Set();
+  const jeName = new Map();
+  for (const roh of angaben) {
+    const angabe = angabeLesen(roh);
+    const name = typeof roh?.name === "string" ? roh.name : "";
+    const form = namensform(name);
+    if (angabe === null) {
+      verstoesse.push({ regel: "eintrag", meldung: t("angabeUngueltig", { eintrag: JSON.stringify(roh), gruende: ANHANG_GRUENDE.join(", ") }) });
+    } else if (genannt.has(form)) {
+      verstoesse.push({ regel: "doppelt", meldung: t("angabeDoppelt", { name }) });
+    } else if (!namen.has(form)) {
+      verstoesse.push({ regel: "unbekannt", meldung: t("angabeUnbekannt", { name }) });
+    }
+    genannt.add(form);
+    jeName.set(form, angabe);
+  }
+  for (const [form, name] of namen) {
+    if (!genannt.has(form)) verstoesse.push({ regel: "fehlt", meldung: t("angabeFehlt", { name }) });
+  }
+  return { verstoesse, jeName };
+}
+
+/**
+ * Die Eintraege des Lesevermerks zu den Anhaengen der Tafel. Von mehreren mit demselben Namen liegt nur einer in der
+ * Ablage; `geladen` aus dem Lesestand sagt, welcher (Issue #4181). Die uebrigen hat niemand gelesen, was immer die
+ * Sitzung zu dem Namen sagt. Ist zu einem Namen nichts festgehalten, gilt ihre Angabe nur, wenn ihn ein einziger traegt.
+ */
+function vermerkEintraege(tafel, jeName, geladen) {
+  const formVon = (name) => namensform(nameInAblage(name));
+  const kennungJeForm = new Map(geladen.map((g) => [namensform(g.name), g.id]));
+  const anzahl = new Map();
+  for (const { name } of tafel) anzahl.set(formVon(name), (anzahl.get(formVon(name)) ?? 0) + 1);
+  return tafel.map(({ id, name, anDerKarte }) => {
+    const form = formVon(name);
+    const gemeint = kennungJeForm.has(form) ? kennungJeForm.get(form) === id : anzahl.get(form) === 1;
+    if (!gemeint) return { id, name, gelesen: false, grund: anDerKarte ? "nicht-ladbar" : "fehlt" };
+    const { gelesen, grund } = jeName.get(form);
+    return { id, name, gelesen, grund };
+  });
+}
+
+/** Schreibt den Lesevermerk und liest die Kommentare neu: `{ kommentare, belegt }`, `belegt`, wenn die Tafel ihn dem Kit zuschreibt. */
+async function vermerkSchreiben(tracker, id, eintraege) {
+  const koerper = lesevermerkText(eintraege);
+  const kitZeile = kitStandZeileFuer(koerper);
+  await tracker.commentIssue(id, kitZeile ? `${koerper.trimEnd()}\n\n${kitZeile}` : koerper);
+  // Kommentar-Herkunft: geprueft in lesevermerkeLesen -- es zaehlen nur Vermerke, die die Tafel dem Kit zuschreibt
+  const kommentare = await tracker.kommentareStreng(id);
+  const vermerkt = new Map(lesevermerkeLesen(kommentare).map((e) => [e.id, e]));
+  const belegt = eintraege.every((e) => vermerkt.get(e.id)?.gelesen === e.gelesen && vermerkt.get(e.id).grund === e.grund);
+  return { kommentare, belegt };
+}
+
+/**
+ * Haelt fest, was die Sitzung gelesen hat (Issue #4141, Plan #4134 A7, E2, E8): `{ ok, verstoesse: [{ regel, meldung
+ * }], kommentar, kommentare }`. `angaben` ist `[{ name, gelesen, grund? }]` mit genau einem Eintrag je Eintrag der
+ * Ablage (`ablageLesen`), je Anhang der Karte, der dort fehlt, und je sonst noch ungelesenem Anhang. Regeln: `form`,
+ * `eintrag` (auch ein unbekannter Grund), `doppelt`, `unbekannt` und `fehlt`; bei einem Verstoss ist nichts geschrieben.
+ *
+ * Anhaenge der Tafel stehen danach im Kommentar `## Anhänge gelesen`, Dateien aus der App im Lesestand der Ablage.
+ * Schreibt die Tafel den Kommentar nicht dem Kit zu, stehen auch die der Tafel dort. `kommentar` sagt, ob einer
+ * geschrieben ist, `kommentare` sind die der Karte danach.
+ */
+export async function anhaengeVermerken(wurzel, id, { angaben, tracker, kommentare, selbstBesprechen }) {
+  const n = nummer(id);
+  const verzeichnis = join(wurzel, ABLAGE, n);
+  const ungelesen = await ungeleseneVon(wurzel, n, { kommentare, selbstBesprechen });
+  const tafel = await anhaengeDerTafel(tracker, n, ungelesen);
+  const { verstoesse, jeName } = angabenPruefen(angaben, [
+    ...ablageLesen(wurzel, n).dateien.map((d) => d.name),
+    ...tafel.map((a) => nameInAblage(a.name)),
+    ...ungelesen.filter((a) => a.ort === "ablage").map((a) => a.name),
+  ]);
+  if (verstoesse.length > 0) return { ok: false, verstoesse, kommentar: false, kommentare };
+
+  const lesestand = lesestandLesen(verzeichnis);
+  const eintraege = vermerkEintraege(tafel, jeName, lesestand.geladen);
+  const geschrieben = eintraege.length > 0 ? await vermerkSchreiben(tracker, n, eintraege) : { kommentare, belegt: true };
+  const ausApp = lesestand.ablage.flatMap(({ name }) => {
+    const angabe = jeName.get(namensform(name));
+    return angabe ? [{ ...angabe, name }] : [];
+  });
+  const neu = { ablage: ausApp, tafel: geschrieben.belegt ? [] : eintraege };
+  if (neu.ablage.length + neu.tafel.length > 0) lesestandErgaenzen(verzeichnis, neu);
+  return { ok: true, verstoesse: [], kommentar: eintraege.length > 0, kommentare: geschrieben.kommentare };
 }
 
 /** Der Dateiname aus dem Wert der Vorlage-Zeile, `design/ideas/<n>/<datei> — verbindlich | Anregung`; ohne sie null. */
@@ -246,6 +381,9 @@ function bahnWert(rest) {
   return m[1] ?? BAHN_ZWEI[m[2].toLowerCase()];
 }
 
+/** Die gewaehlte Bahn aus der letzten Bahn-Zeile im geklaerten Stand von `body`, sonst null. */
+const bahnIm = (body) => bahnWert(werteIm(standZeilen(body), "bahn").at(-1) ?? "");
+
 // Der Wert der Ergebnis-Zeile (A10): `Issue #M`, `Idee <ideaId>` bzw. `Idea <ideaId>`, `Commit <sha>`.
 const ERGEBNIS = /^(?:Issue\s+#(\d+)|(?:Idee|Idea)\s+(\S+)|Commit\s+([0-9a-f]{7,40}))(?:\s|$)/i;
 // Der Spur-Kommentar der Zielskills als erste nichtleere Zeile: `Fortsetzung: Issue #M` bzw. `Fortsetzung: Idee <ideaId> …`.
@@ -284,12 +422,11 @@ function ergebnisAusKommentaren(comments) {
 export function standLesen(body, comments) {
   const r = fragenLesen(body ?? "", "geklaerterStand");
   const zeilen = standZeilen(body);
-  const bahn = werteIm(zeilen, "bahn").at(-1);
   const ergebnisZeile = werteIm(zeilen, "ergebnis").at(-1);
   return {
     punkte: r.fragen,
     offen: r.offen,
-    bahn: bahn === undefined ? null : bahnWert(bahn),
+    bahn: bahnIm(body),
     vorlage: werteIm(zeilen, "vorlage").at(-1) ?? null,
     ergebnis: ergebnisAus(ERGEBNIS.exec(ergebnisZeile ?? ""), "zeile") ?? ergebnisAusKommentaren(comments),
   };
@@ -312,9 +449,11 @@ function ideentext(body) {
  * }] }`. Regeln: `ideentext` (der Text oberhalb von `## Geklärter Stand` hat sich geaendert)
  * und `antwort` (ein bestaetigter Punkt hat seine Antwortzeile verloren oder traegt eine
  * andere). Ein bestaetigter Punkt findet sich im neuen Body ueber seinen Text, sonst ueber
- * seine Nummer. Angehaengte Punkte und neue Antwortzeilen sind erlaubt.
+ * seine Nummer. Angehaengte Punkte und neue Antwortzeilen sind erlaubt. Dazu `anhang-ungelesen`
+ * (Plan #4134 A9): Der neue Body setzt die Bahn neu, waehrend die Anhaenge `ungelesen` noch warten;
+ * der Weg beruhte sonst auf einem Stand, der sie nicht kennt.
  */
-export function triageKoerperPruefen(alt, neu) {
+export function triageKoerperPruefen(alt, neu, ungelesen = []) {
   const verstoesse = [];
   if (ideentext(alt) !== ideentext(neu)) {
     const ueberschrift = `## ${ueberschriftName("geklaerterStand", prozessSprache())}`;
@@ -325,6 +464,10 @@ export function triageKoerperPruefen(alt, neu) {
     const gegenstueck = nachher.find((p) => p.text === punkt.text) ?? nachher.find((p) => p.nr === punkt.nr);
     if (gegenstueck?.antwortZeile === punkt.antwortZeile) continue;
     verstoesse.push({ regel: "antwort", meldung: t("antwortVerloren", { punkt: punkt.text.split("\n")[0], antwort: punkt.antwortZeile }) });
+  }
+  const bahn = bahnIm(neu);
+  if (ungelesen.length > 0 && bahn !== null && bahn !== bahnIm(alt)) {
+    verstoesse.push({ regel: "anhang-ungelesen", meldung: t("anhangUngelesen", { namen: ungelesen.map((a) => a.name).join(", ") }) });
   }
   return { ok: verstoesse.length === 0, verstoesse };
 }

@@ -19,12 +19,14 @@
  * Daneben die ausgelieferten Claude-Modelle, die frueheren Modellvorgaben und die bekannten
  * Familien der Pruefer mit ihrer Erkennungsregel.
  *
- * Dieses Modul importiert nichts, damit tools/sync-blobs.mjs es in kit/settings.mjs einbetten
+ * Dieses Modul importiert nur `node:path`, damit tools/sync-blobs.mjs es in kit/settings.mjs einbetten
  * und der Installer es als Board-Teil laden kann (E1).
  *
  * QUELLE DER WAHRHEIT: Diese Datei wird im Kit-Repo (claude-workflow-kit) gepflegt.
  * Aenderungen ausschliesslich hier vornehmen, danach `node tools/sync-blobs.mjs`.
  */
+
+import { basename } from "node:path";
 
 /** Die Arten in der Reihenfolge der Zaehlung. */
 export const ARTEN = Object.freeze(["einrichten", "vorgabe", "fest", "abgeleitet", "verwaltet", "entfallen"]);
@@ -39,8 +41,8 @@ export const MODELLVORGABE = "claude-opus-5-6";
 export const FRUEHERE_MODELLVORGABEN = Object.freeze(["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"]);
 
 /**
- * Die bekannten Familien der Pruefer mit ihrer Erkennungsregel (E7), heute die Regel aus
- * `modellFamilie` in kit/board/issue-review.mjs: Ein Name gehoert zur Familie, wenn er mit einem
+ * Die bekannten Familien der Pruefer mit ihrer Erkennungsregel (E7), gelesen von
+ * `familieVon`: Ein Name gehoert zur Familie, wenn er mit einem
  * Praefix beginnt, einen der Teile enthaelt oder einem der Namen gleicht, jeweils klein geschrieben.
  */
 export const FAMILIEN = Object.freeze([
@@ -61,6 +63,27 @@ export function familieVon(name) {
   const treffer = FAMILIEN.find(({ praefixe, enthaelt, gleich }) =>
     praefixe.some((p) => klein.startsWith(p)) || enthaelt.some((t) => klein.includes(t)) || gleich.includes(klein));
   return treffer?.familie ?? null;
+}
+
+/** Die Familie eines Modell- oder Programmnamens nach der Familienliste; `null`, wenn keine Regel greift. */
+export function modellFamilie(modell) {
+  return familieVon(modell);
+}
+
+/** Eine von Hand genannte Familie, klein geschrieben; `null` ohne Angabe. */
+export const familieAus = (wert) => (typeof wert === "string" && wert.trim() !== "" ? wert.trim().toLowerCase() : null);
+
+/** Die Woerter einer Kommandozeile: am Leerraum zerlegt, ohne Shell. */
+export const woerter = (zeile) => zeile.trim().split(/\s+/).filter(Boolean);
+
+/** Das Programm eines Aufrufs ohne Pfad, wie es auch die Tabelle der Lesegrenzen liest. */
+export const programmVon = (aufruf) => (typeof aufruf === "string" ? basename(woerter(aufruf)[0] ?? "") : undefined);
+
+/** Die Familie eines Eintrags von `issueReview.reviewers`: `family`, sonst `model`, sonst das Programm von `command`. Der Name ist frei gewaehlt und zaehlt nicht. */
+export function eintragFamilie(eintrag) {
+  return familieAus(eintrag.family)
+    ?? modellFamilie(eintrag.model)
+    ?? (eintrag.kind === "command" ? modellFamilie(programmVon(eintrag.command)) : null);
 }
 
 const paar = (de, en) => Object.freeze({ de, en });
@@ -237,6 +260,9 @@ export const EINSTELLUNGEN = Object.freeze({
   "pacer.maxTasks": vorgabe("lauf"),
   "pacer.followUps": vorgabe("lauf"),
   "pacer.followUpsCostShare": vorgabe("lauf"),
+  "pacer.publish": vorgabe("lauf"),
+  "pacer.publishQuietMinutes": vorgabe("lauf"),
+  "pacer.publishMaxPerDay": vorgabe("lauf"),
   "pacer.intervalMinutes": vorgabe("lauf"),
   "pacer.dialogMinutes": vorgabe("lauf"),
   "pacer.machine": vorgabe("lauf"),

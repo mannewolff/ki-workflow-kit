@@ -24,7 +24,7 @@ Das Label bleibt eine Spur der Pruefung und gibt den Inhalt nicht frei; die Kett
 
 <!-- rule: R-finding-structure -->
 
-**Aufbau eines Funds.** Jeder Fund einer vom Kit vorgesehenen Modell-Pruefung — fachliche Anforderung, Plan, Arbeitspaket, Code — traegt neben Schweregrad, Fundstelle und Vorschlag drei weitere Angaben: die Beobachtung, die ihn widerlegen wuerde; den Stand dieser Gegenprobe, `geprueft, bestaetigt` oder `nicht geprueft`; und seine Mangel-Art. Ein Fund, den die eigene Gegenprobe widerlegt hat, wird nicht gemeldet.
+**Aufbau eines Funds.** Jeder Fund einer vom Kit vorgesehenen Modell-Pruefung — fachliche Anforderung, Plan, Arbeitspaket, Code — traegt neben Schweregrad, Fundstelle und Vorschlag drei weitere Angaben: die Beobachtung, die ihn widerlegen wuerde; den Stand dieser Gegenprobe, `geprueft, bestaetigt` oder `nicht geprueft`; und seine Mangel-Art. Ein Fund, den die eigene Gegenprobe widerlegt hat, wird nicht gemeldet. Ein Fund KRITISCH oder WICHTIG des Code-Reviews traegt zudem `Folge: <Satz in Alltagssprache>`, was schiefgehen kann; die Zeile steht auf seiner Karte. Fehlt sie, haelt nichts an.
 
 <!-- rule: R-finding-kinds -->
 

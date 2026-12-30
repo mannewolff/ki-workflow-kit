@@ -23,7 +23,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { BoardError, fail, out, loadConfig, configWurzel } from "./grundlagen.mjs";
@@ -35,7 +35,7 @@ import { vorgeschichteAktiv, vorgeschichteSuchen } from "./vorgeschichte.mjs";
 import { repoNamen } from "./vertraege.mjs";
 import { arten } from "./arten.mjs";
 import { strengeVorgaben } from "./strenge.mjs";
-import { familieVon, MODELLVORGABE } from "./config-arten.mjs";
+import { eintragFamilie, familieAus, MODELLVORGABE, modellFamilie, programmVon } from "./config-arten.mjs";
 import { STAENDE, ausfallEintrag, ausfallNichtGemeldet, kommandoVerfuegbar, lesegrenzeVon, prueferStand, woerter } from "./pruefer-erlaubnis.mjs";
 
 // Die Texte an den Menschen liegen unter kit/texte/board-issue-review.mjs (Issue #1526).
@@ -347,15 +347,9 @@ function issueReviewConfig(config = loadConfig()) {
 // `family` eines Eintrags gelten vor ihr. Ein unbekannter Name ist nicht bestimmbar (Issue #2602,
 // Plan #2593 E7): Geraten haette er einen Pruefer derselben Familie verdecken koennen.
 
-/** Die Familie eines Modell- oder Programmnamens nach der Familienliste; `null`, wenn keine Regel greift. */
-export function modellFamilie(modell) {
-  return familieVon(modell);
-}
-
-const familieAus = (wert) => (typeof wert === "string" && wert.trim() !== "" ? wert.trim().toLowerCase() : null);
-
-// Das Programm eines Aufrufs ohne Pfad, wie es auch die Tabelle der Lesegrenzen liest.
-const programmVon = (aufruf) => (typeof aufruf === "string" ? basename(woerter(aufruf)[0] ?? "") : undefined);
+// Die Familie eines Eintrags steht seit Issue #4002 im Katalog, damit kit/settings.mjs sie einbetten
+// kann; die Namen bleiben hier erreichbar.
+export { eintragFamilie, modellFamilie };
 
 /**
  * Das Modell des eingestellten Pruefers: `reviewModel`, ohne `reviewCommand` sonst die Vorgabe des
@@ -369,13 +363,6 @@ export function prueferFamilie(config) {
   return familieAus(config.reviewFamily)
     ?? modellFamilie(prueferModell(config))
     ?? modellFamilie(programmVon(config.reviewCommand));
-}
-
-/** Die Familie eines Eintrags von `issueReview.reviewers`: `family`, sonst `model`, sonst das Programm von `command`. Der Name ist frei gewaehlt und zaehlt nicht. */
-export function eintragFamilie(eintrag) {
-  return familieAus(eintrag.family)
-    ?? modellFamilie(eintrag.model)
-    ?? (eintrag.kind === "command" ? modellFamilie(programmVon(eintrag.command)) : null);
 }
 
 // Die Felder, wie sie in der Datei heissen: Wer eine Angabe nachtragen muss, sucht diesen Namen.
@@ -591,11 +578,10 @@ export function probelauf(kommandozeile, pfad, {
     const letzte = (res.stderr || "").trim().split(/\r?\n/).findLast(Boolean);
     return { ok: false, grund: (letzte || `Exit ${res.status}`).slice(0, 300) };
   }
-  if (res.error) return { ok: false, grund: res.error.message };
-  // Kein Status und kein Fehler heisst: durch ein Signal gestorben (SIGSEGV, SIGKILL).
+  // Kein Status heisst: nie gestartet oder durch ein Signal gestorben (SIGSEGV, SIGKILL).
   // Ohne diesen Zweig fiele der Fall auf `ok: true` durch, und ein abgestuerzter
   // Reviewer gaelte als verfuegbar.
-  return { ok: false, grund: t("signal", { signal: res.signal }) };
+  return { ok: false, grund: ausfallGrund(res) };
 }
 
 // Die Befehle unten liefern ihre Antwort zurueck, statt sie auszugeben; `dispatchIssueReview`
@@ -815,19 +801,21 @@ const ohneLizenzkennung = (text) => (text === null ? null : text.replace(LIZENZK
 
 // Der Abschnitt des Materials in einer Rolle der Code-Pruefung; bei mehreren Rollen steht er
 // nur einmal am Ende des Auftrags, statt den Diff je Rolle zu wiederholen (Plan #1988 E1).
-const MATERIAL_ABSCHNITT = /^--- REVIEW-MATERIAL ---\n\{\{REVIEW_MATERIAL\}\}\n?|^--- REVIEW-MATERIAL \{\{GRENZE\}\} ---\n\{\{REVIEW_MATERIAL\}\}\n--- (?:ENDE|END) REVIEW-MATERIAL \{\{GRENZE\}\} ---\n?/m;
+const MATERIAL_ABSCHNITT = /^--- REVIEW-MATERIAL \{\{GRENZE\}\} ---\n\{\{REVIEW_MATERIAL\}\}\n--- (?:ENDE|END) REVIEW-MATERIAL \{\{GRENZE\}\} ---\n?/m;
 
-// Die Grenze der Marken um das Material, je Auftrag neu gezogen: Material, das die Marke nachahmt,
-// kennt sie nicht (Issue #3657, Plan #3649 E11). Nur die Rolle `sicherheit` traegt den Platzhalter.
+// Der Rahmen, wenn keine Rolle des Auftrags einen mitbringt: Material steht nie hinter einer festen Marke.
+const MATERIAL_RAHMEN = "--- REVIEW-MATERIAL {{GRENZE}} ---\n{{REVIEW_MATERIAL}}\n--- ENDE REVIEW-MATERIAL {{GRENZE}} ---\n";
+
+// Die Grenze der Marken um fremden Text, je Auftrag neu gezogen: Text, der die Marke nachahmt, kennt
+// sie nicht (Issue #3657, Plan #3649 E11). `sicherheit` und `code-review` rahmen damit das Material,
+// `auftragstreue` die Auftraege (Issue #4155), beide dazu als KARTEN, was von Karten kommt: Titel,
+// Aufgaben, Gruende und vermerkte Funde (Issue #4167).
 const neueGrenze = () => randomBytes(16).toString("hex");
 
-/**
- * Das Material am Ende eines Auftrags mit mehreren Rollen: mit Grenzmarke und Schlussmarke im
- * Wortlaut der Rolle, sobald eine den Platzhalter `{{GRENZE}}` traegt, sonst hinter der festen Marke.
- */
+/** Das Material am Ende eines Auftrags mit mehreren Rollen, im Rahmen der ersten Rolle, die einen traegt. */
 function materialAbschnitt(rahmen, werte) {
-  const gerahmt = rahmen.map((text) => MATERIAL_ABSCHNITT.exec(normalisiereZeilenenden(text))?.[0]).find((a) => a?.includes("{{GRENZE}}"));
-  return gerahmt ? montiere(gerahmt, werte).text : `--- REVIEW-MATERIAL ---\n${werte.REVIEW_MATERIAL}`;
+  const gerahmt = rahmen.map((text) => MATERIAL_ABSCHNITT.exec(normalisiereZeilenenden(text))?.[0]).find(Boolean);
+  return montiere(gerahmt ?? MATERIAL_RAHMEN, werte).text;
 }
 
 const mitZeilenende = (text) => (text.endsWith("\n") ? text : `${text}\n`);
@@ -999,6 +987,7 @@ function montiere(rahmen, werte) {
   text = block(text, "VORGESCHICHTE", werte.VORGESCHICHTE_BODY != null);
   text = block(text, "VERTRAEGE", werte.VERTRAGSREPOS != null);
   text = block(text, "OFFENE_KARTEN", werte.OFFENE_KARTEN != null);
+  text = block(text, "VERMERKTE_BITTE", werte.VERMERKTE_BITTE != null);
   const offen = [...new Set([...text.matchAll(PLATZHALTER)].map((m) => m[1]))].filter((name) => werte[name] == null);
   if (offen.length > 0) return { offen };
   return { text: text.replaceAll(PLATZHALTER, (_, name) => werte[name]) };
@@ -1017,7 +1006,7 @@ function montiere(rahmen, werte) {
  * in einer Datei, jeder hinter `--- ROLLE <name> ---`, und die Antwort nennt `rollen`. Scheitert
  * eine Rolle, entsteht keine Datei. Mit einer `--role` bleiben Datei und Antwort wie zuvor.
  * Mit `--material-file` steht das Material dann nur einmal am Ende des Auftrags (Plan #1988 E1),
- * mit der Rolle `sicherheit` zwischen Marken mit einer je Auftrag zufaelligen Grenze (Issue #3657).
+ * zwischen Marken mit einer je Auftrag zufaelligen Grenze (Issue #3657, #4155).
  *
  * `--source-ref <commit>` (nur mit `--material-file`, Issue #2181) nimmt die Blob-Quellen aus dem
  * Baum dieses Commits statt aus dem Arbeitsbaum: Das Material ueber einen frueheren Commit zeigt
@@ -1344,7 +1333,7 @@ async function fundWerte(board, offeneKarten, { rollen = [], ref = null, wurzel 
   if (plan.fehler) return plan;
   const vermerkt = await vermerkteFundeWerte(board, plan.karten, { rollen: rollen.filter((r) => FUND_ROLLEN.has(r)), ref, wurzel });
   if (vermerkt.fehler) return vermerkt;
-  return { werte: { ...fund.werte, OFFENE_KARTEN: offeneKartenText(plan.karten), VERMERKTE_FUNDE: vermerkt.text } };
+  return { werte: { ...fund.werte, OFFENE_KARTEN: offeneKartenText(plan.karten), VERMERKTE_BITTE: vermerkt.bitte, VERMERKTE_FUNDE: vermerkt.text } };
 }
 
 // Die Rollen, die einen Fund einer genannten Karte mit `Bekannt: #N` zuordnen (Issue #2842, Plan #2837 E6).
@@ -1493,8 +1482,9 @@ function offeneKartenText(karten) {
  * ein Commit mit dem Betreff `(Issue #N)` im gelesenen Stand `ref` liegt und sie nicht mehr in Backlog,
  * Ready oder In progress steht. Je offenem Vermerk der Rollen `rollen` an ihr die Kopfzeile
  * `- Vermerk <vermerkId> — baut #N — Rolle: <rolle> — Kennung: <kennung> — …` und der Fund im
- * Wortlaut, eingerueckt, davor die Bitte um die Zeile `Vermerk <vermerkId>: besteht|behoben`; die
- * ID trennt Vermerke derselben Kennung (Issue #3023). Ohne Vermerk `Keine.`; liest das
+ * Wortlaut, eingerueckt; die ID trennt Vermerke derselben Kennung (Issue #3023). Die Bitte um die
+ * Zeile `Vermerk <vermerkId>: besteht|behoben` steht als `bitte` getrennt: Sie ist eine Anweisung des
+ * Kits und gehoert vor den Rahmen um den Kartentext (Issue #4167). Ohne Vermerk `Keine.`; liest das
  * Board eine fertige Karte nicht, `{ fehler }` mit `vermerke-nicht-lesbar`.
  */
 async function vermerkteFundeWerte(board, karten, { rollen, ref, wurzel }) {
@@ -1518,7 +1508,7 @@ async function vermerkteFundeWerte(board, karten, { rollen, ref, wurzel }) {
       zeilen.push(v.wortlaut ? `${kopf}\n${eingerueckt(v.wortlaut)}` : kopf);
     }
   }
-  return { text: zeilen.length > 0 ? [t("vermerkteFundeBitte"), ...zeilen].join("\n") : t("keineVermerktenFunde") };
+  return zeilen.length > 0 ? { text: zeilen.join("\n"), bitte: t("vermerkteFundeBitte") } : { text: t("keineVermerktenFunde") };
 }
 
 /** Der montierte Auftrag einer Rolle, `{ auftrag }` oder `{ offen }`. */
@@ -1614,10 +1604,13 @@ export function prueferUmgebung(env, familie, namen = []) {
   return umgebung;
 }
 
+/** Starb das Kommando durch ein Signal, bevor der Prompt geschrieben war? Das EPIPE dazu ist nur die Folge. */
+const absturzVorPrompt = (res) => Boolean(res.signal) && res.error?.code === "EPIPE";
+
 /** Das Ende von stderr, bei einem Lauf ohne Exit-Status der Startfehler oder das Signal. */
 function ausfallGrund(res) {
   if (res.status !== null) return res.stderr || "";
-  return res.error ? res.error.message : t("signal", { signal: res.signal });
+  return res.error && !absturzVorPrompt(res) ? res.error.message : t("signal", { signal: res.signal });
 }
 
 /**

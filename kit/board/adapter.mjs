@@ -30,7 +30,7 @@ import { VALID_STATUSES, columnLabels, isStateColumn, execJSON, exec, gitRemoteU
 import { kitTokenDateiFuer } from "./arbeitskopie.mjs";
 import { toolboxBudgetMs, toolboxVersuchMs, proxyGesetzt, proxyHinweis, netzfehlerArt, darfWiederholen,
   rueckmeldungFuer, wartezeitMs, VERLAUF_GLEICHZEITIG, hoechstensGleichzeitig, wiederholKommando } from "./wiederholung.mjs";
-import { text } from "./namen.mjs";
+import { projektSprache, spracheVorgeben, text } from "./namen.mjs";
 import { tafelStand, pruefeTafel } from "./tafel-bestaetigung.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
 import { strengeVorgaben } from "./strenge.mjs";
@@ -1497,7 +1497,7 @@ function jobLink(adresse, muster, ersatz) {
 // GitLab-Adapter
 // ============================================================
 
-// Eintraege je Seite fuer `listAlleMitBody`: die Obergrenze der GitLab-API fuer `per_page`.
+// Eintraege je Seite, wo alle Issues gelesen werden (`_alleSeiten`): die Obergrenze der GitLab-API fuer `per_page`.
 const GITLAB_SEITE = 100;
 
 class GitLabIssueTracker {
@@ -1541,26 +1541,30 @@ class GitLabIssueTracker {
     const data = execJSON("glab", ["issue", "view", String(id), "--output", "json"]);
     const labelNames = labelNamesFrom(data.labels);
     const status = labelToStatus(labelNames, this._cfg, data.state) || null;
+    const comments = this._notes(id);
     return {
       id: String(data.iid || data.id),
       title: data.title,
       body: data.description,
       status,
       labels: labelNames,
-      comments: this._notes(id),
+      comments: comments ?? [],
+      // Nur bei einem Fehlschlag: Der Eingang der App nennt den Stand dann unvollstaendig (Issue #4199).
+      ...(comments === null ? { kommentareGelesen: false } : {}),
       ...createdFrom(data.created_at),
     };
   }
 
   // Kommentare liegen bei GitLab als "Notes" an einem eigenen Endpunkt (kanban-kit#449).
   // Ein Fehlschlag darf `issue get` nicht kippen — der Verlauf ist Zusatzinformation,
-  // Titel/Body/Status sind die Hauptsache. Deshalb leeres Array statt Abbruch.
+  // Titel/Body/Status sind die Hauptsache. Deshalb `null` statt Abbruch; `getIssue` macht
+  // daraus eine leere Liste mit `kommentareGelesen: false`.
   _notes(id) {
     try {
       return this._notesStreng(id);
     } catch (e) {
       process.stderr.write(`${t("kommentareNichtAbrufbar", { grund: e.message })}\n`);
-      return [];
+      return null;
     }
   }
 
@@ -1614,18 +1618,33 @@ class GitLabIssueTracker {
   }
 
   /**
-   * Alle Issues jedes Zustands mit Body, ohne Spalte (Issue #3028), wie beim GitHub-Adapter.
-   * `glab issue list` liefert ohne `--all` nur offene und je Seite hoechstens `--per-page`
-   * Eintraege; gelesen wird darum Seite fuer Seite, bis eine nicht mehr voll ist.
+   * Alle Issues jedes Zustands, wie `glab` sie liefert. `glab issue list` liefert ohne `--all` nur
+   * offene und je Seite hoechstens `--per-page` Eintraege; gelesen wird darum Seite fuer Seite, bis
+   * eine nicht mehr voll ist.
    */
-  async listAlleMitBody() {
+  _alleSeiten() {
     const alle = [];
     for (let seite = 1; ; seite += 1) {
       const items = execJSON("glab", ["issue", "list", "--output", "json", "--all", "--per-page", String(GITLAB_SEITE), "--page", String(seite)]);
       const teil = Array.isArray(items) ? items : [];
-      alle.push(...teil.map((i) => ({ id: String(i.iid), title: i.title, body: i.description ?? "" })));
+      alle.push(...teil);
       if (teil.length < GITLAB_SEITE) return alle;
     }
+  }
+
+  /** Alle Issues jedes Zustands mit Body, ohne Spalte (Issue #3028), wie beim GitHub-Adapter. */
+  async listAlleMitBody() {
+    return this._alleSeiten().map((i) => ({ id: String(i.iid), title: i.title, body: i.description ?? "" }));
+  }
+
+  /**
+   * Alle Issues jedes Zustands mit ihrer Spalte, `null` ohne Spalte (Issue #4113). Die Spalte steht bei
+   * GitLab an der Karte selbst; `listIssues(status)` liefert je Spalte nur die erste Seite.
+   */
+  async listAlleMitSpalte() {
+    return this._alleSeiten().map((i) => ({
+      id: String(i.iid), title: i.title, status: labelToStatus(labelNamesFrom(i.labels), this._cfg, i.state),
+    }));
   }
 
   async moveIssue(id, to) {
@@ -2512,6 +2531,31 @@ function kommentarKennung(daten) {
 }
 
 /**
+ * Prueft den Zugang, den ein Aufrufer als Argument hereinreicht (Issue #3977, Plan #3974 E19), und
+ * liefert `{ host, token }` mit dem reinen Ursprung. Der Vergleich mit dem bestaetigten Host aus
+ * `config.json` entfaellt hier, weil es die Datei beim Kunden nicht gibt; darum gilt nur ein
+ * HTTPS-Ursprung. Die Meldungen nennen weder Adresse noch Token: In beiden kann ein Geheimnis stehen.
+ */
+function gepruefterZugang(config, zugang) {
+  if (config?.toolbox?.token) throw new BoardError(t("klartextToken"));
+  const { host, token } = zugang ?? {};
+  const url = typeof host === "string" && URL.canParse(host) ? new URL(host) : null;
+  if (url?.protocol !== "https:" || url.href !== `${url.origin}/`) throw new BoardError(t("zugangHost"));
+  // Nur sichtbares ASCII: Einen anderen Wert zitierte `fetch` in seiner Fehlermeldung.
+  if (typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) throw new BoardError(t("zugangToken"));
+  return Object.freeze({ host: url.origin, token });
+}
+
+/**
+ * Die Felder, mit denen die Aufgabentafel eine Karte anlegt (`POST /api/kanban/items`); beim Anbieter sendet sie die
+ * App (Issue #3979, Plan #3974 V15). Neu angelegte Issues gehen immer DIREKT ins Backlog und tragen sofort ihre
+ * Board-Nummer (Issue #313). Den Ideen-Speicher gibt es nicht mehr, sein Schalter `toolbox.ideaStored` ist entfallen
+ * und wirkt nicht (Issue #1726, Plan #1710 A11). Das Wire-Feld heisst `direct` (Issue #295); Backends ohne `direct`
+ * ignorieren es und legen wie bisher an.
+ */
+export const toolboxAnlage = ({ title, body }) => ({ title, body: body || "", column: "BACKLOG", direct: true });
+
+/**
  * Issue-Tracker gegen das eigene Toolbox-Kanban-Board. Zwei-Achsen-Modell (#368): der Code liegt
  * weiter auf GitHub (codeHost bleibt github), nur der Issue-Tracker ist das Board.
  *
@@ -2522,18 +2566,33 @@ function kommentarKennung(daten) {
  * unbeaufsichtigt zusaetzlich X-Agent-Model als Selbstauskunft (siehe agentModelHeader) und
  * `X-Night-Run` als Laufkennung (siehe nightRunHeader).
  *
+ * Mit dem dritten Argument `{ host, token }` (Issue #3977, Plan #3974 E4, E19) gilt der hereingereichte
+ * Zugang, fuer die App des Kunden ohne Projekt auf dem Rechner: nur `GET` an einen HTTPS-Ursprung, genau
+ * ein Versuch je Anfrage, nichts auf stderr, weder Umgebung noch Dateien gelesen und keiner der Header
+ * `X-Kit-Strictness`, `X-Kit-Review-Before-Ready`, `X-Agent-Model` und `X-Night-Run` (V12: Sie ueberschrieben am
+ * Leitstand die Einstellungen des Anbieters). Er kommt nie aus der Config. Nur `undefined` heisst „ohne
+ * Argument“; jeder andere unbrauchbare Wert wirft, statt auf den Login dieses Rechners auszuweichen.
+ *
  * number vs. DB-id: Der Workflow adressiert Issues ueber die Board-Anzeigenummer (#N). Move/Comment
  * brauchen die DB-id aus der Item-Response; sie wird intern per Board-Fetch aufgeloest.
  */
 export class ToolboxIssueTracker {
+  /** Der hereingereichte Zugang oder null; privat, damit keine Ausgabe des Trackers ihn zeigt. */
+  #zugang = null;
+
   /**
    * `uhr` haelt alles, was die Wiederholschleife aus der Umwelt braucht (Issue #834):
    * Zeitquelle, Schlafen, Zufall und die Meldespur. Injizierbar, damit die Tests die
    * Schleife ohne echtes Warten durchlaufen — eine Schleife, die real bis zu zwei
    * Minuten braucht, waere sonst nur durch Warten belegbar und bliebe ungeprueft.
    */
-  constructor(config, uhr = {}) {
+  constructor(config, uhr = {}, zugang = undefined) {
     this._cfg = config;
+    if (zugang !== undefined) {
+      // Vor dem ersten Text: Sonst laese er die Sprache aus der Config im Arbeitsverzeichnis.
+      spracheVorgeben(projektSprache(config));
+      this.#zugang = gepruefterZugang(config, zugang);
+    }
     // Nummer -> { id, title } je Instanz (Plan #1638, E2, E3): Interne ID und Titel
     // aendert das Kit innerhalb eines Aufrufs nie; alles andere wird frisch gelesen.
     this._zuordnung = new Map();
@@ -2548,6 +2607,7 @@ export class ToolboxIssueTracker {
   }
 
   _host() {
+    if (this.#zugang) return this.#zugang.host;
     const dir = process.env.TBX_CONFIG_DIR || join(homedir(), ".config", "toolbox-cli");
     const stored = this._readJson(join(dir, "config.json"));
     const host = this._cfg.toolbox?.host || stored?.host;
@@ -2558,6 +2618,7 @@ export class ToolboxIssueTracker {
   }
 
   _token() {
+    if (this.#zugang) return this.#zugang.token;
     return resolveToolboxToken({
       cfg: this._cfg,
       env: process.env,
@@ -2620,6 +2681,23 @@ export class ToolboxIssueTracker {
     try { return JSON.parse(readFileSync(path, "utf-8")); } catch { return null; }
   }
 
+  /** Was das Kit je Anfrage ueber Modell, Lauf und Einstellungen meldet; mit hereingereichtem Zugang nichts (V12). */
+  _meldeHeader() {
+    if (this.#zugang) return {};
+    return { ...agentModelHeader(), ...nightRunHeader(), ...strictnessHeader(this._cfg), ...reviewBeforeReadyHeader(this._cfg) };
+  }
+
+  /**
+   * Die Optionen einer Anfrage samt `budget` in Millisekunden. Mit hereingereichtem Zugang (Issue #3977)
+   * wirft jede Methode ausser `GET`, und es bleibt bei einem Versuch, auch gegen die Angabe des Aufrufers.
+   */
+  _grenzen(path, options) {
+    if (!this.#zugang) return { ...options, budget: toolboxBudgetMs() };
+    const methode = (options.method || "GET").toUpperCase();
+    if (methode !== "GET") throw new BoardError(t("zugangNurLesen", { methode, pfad: path }));
+    return { ...options, hoechstensVersuche: 1, budget: 0 };
+  }
+
   /**
    * Der eine Weg ans Board — mit Zeitgrenze, Wiederholung und Idempotenz-Schluessel
    * (Issue #834). Die Regeln stehen ueber den reinen Funktionen darueber
@@ -2632,14 +2710,16 @@ export class ToolboxIssueTracker {
    *
    * `options.hoechstensVersuche` begrenzt die Zahl der Versuche zusaetzlich zum Budget
    * (Issue #1681); ohne die Option wird bis zum Budget wiederholt.
+   *
+   * Mit hereingereichtem Zugang (Issue #3977) geht nur `GET` hinaus, ohne Budget und mit genau
+   * einem Versuch: Die App zeigt sofort, dass der Leitstand nicht erreichbar ist.
    */
   async _fetch(path, options = {}) {
     const { host, token } = this._auth();
-    const { idempotencyKey, hoechstensVersuche, ...rest } = options;
+    const { idempotencyKey, hoechstensVersuche, budget, ...rest } = this._grenzen(path, options);
     const method = (rest.method || "GET").toUpperCase();
-    const headers = { ...rest.headers, "X-Kanban-Token": token, ...agentModelHeader(), ...nightRunHeader(), ...strictnessHeader(this._cfg), ...reviewBeforeReadyHeader(this._cfg) };
+    const headers = { ...rest.headers, "X-Kanban-Token": token, ...this._meldeHeader() };
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
-    const budget = toolboxBudgetMs();
     const frist = this._jetzt() + budget;
     const versuchMs = toolboxVersuchMs(budget);
 
@@ -2681,7 +2761,7 @@ export class ToolboxIssueTracker {
 
   /** Namensaufloesung oder Verbindung scheiterte hinter einem Proxy: die Abhilfe nennen (Issue #998). */
   _proxyZusatz(netz) {
-    if (netz === "zeitablauf" || !netz || !proxyGesetzt(process.env)) return "";
+    if (this.#zugang || netz === "zeitablauf" || !netz || !proxyGesetzt(process.env)) return "";
     return `\n${proxyHinweis()}`;
   }
 
@@ -2798,12 +2878,7 @@ export class ToolboxIssueTracker {
 
   async createIssue({ title, body, derivedFrom, idempotencyKey }) {
     const { host } = this._auth();
-    // Neu angelegte Issues gehen immer DIREKT ins Backlog und tragen sofort ihre
-    // Board-Nummer (Issue #313). Den Ideen-Speicher gibt es nicht mehr, sein Schalter
-    // `toolbox.ideaStored` ist entfallen und wirkt nicht (Issue #1726, Plan #1710 A11).
-    // Das Wire-Feld heisst `direct` (Issue #295); Backends ohne `direct` ignorieren es
-    // und legen wie bisher an.
-    const payload = { title, body: body || "", column: "BACKLOG", direct: true };
+    const payload = toolboxAnlage({ title, body });
     // Die Herkunft geht nur beim Anlegen mit (Issue #356). Ein Nachtragen gibt es
     // nicht: Eine board-lose Pool-Idee ist fuer den Adapter unerreichbar, und der
     // idempotente Wiederholungs-Ingest verwirft ein spaeter mitgeschicktes Feld.
@@ -2898,6 +2973,28 @@ export class ToolboxIssueTracker {
     const item = await this._kartenRef(number);
     const res = await this._fetch(`/api/kanban/items/${item.id}/attachments/${encodeURIComponent(attachmentId)}`, { hoechstensVersuche: 2 });
     return Buffer.from(await res.arrayBuffer());
+  }
+
+  /**
+   * Die Grenzen der Tafel fuer Anhaenge (Issue #4139, Plan #4134 V4): `{ maxBytes, maxAnzahl }`, `null` bei
+   * 404, dann kennt die Tafel kein Hochladen mit Token. Jede andere Stoerung und jede unlesbare Antwort wirft:
+   * Sie ist keine Auskunft. Die anderen Tracker kennen keine Grenzen und tragen diese Methode nicht.
+   */
+  async anhangGrenzen() {
+    const pfad = "/api/kanban/attachments/limits";
+    let res;
+    try {
+      res = await this._fetch(pfad, { hoechstensVersuche: 2 });
+    } catch (e) {
+      if (e instanceof BoardError && e.status === 404) return null;
+      throw e;
+    }
+    const antwort = await res.json().catch(() => null);
+    const grenzen = { maxBytes: antwort?.maxBytes, maxAnzahl: antwort?.maxPerCard };
+    if (!Object.values(grenzen).every((wert) => Number.isSafeInteger(wert) && wert > 0)) {
+      throw new BoardError(t("anhangGrenzenUnerwartet", { pfad }));
+    }
+    return grenzen;
   }
 
   /**
@@ -3236,7 +3333,8 @@ export class ToolboxIssueTracker {
   // ------------------------------------------------------------
   // Vier Aufrufe gegen den Wortlaut der Vertraege V1, V2, V3 und V5, alle ueber `_fetch` und
   // damit an den bestaetigten Host gebunden. V4, die Bestaetigung selbst, gehoert dem Menschen
-  // und der App: Das Kit kennt sie nicht. Die anderen Tracker haben diese Methoden nicht; ein
+  // und der App: Das Kit kennt sie nicht. Dazu kommt das Lesen der dauerhaften Zustimmung (Issue #4004);
+  // auch sie erteilt, aendert und widerruft allein der Mensch. Die anderen Tracker haben diese Methoden nicht; ein
   // Aufrufer fragt vorher `issueTracker` ab.
 
   /**
@@ -3303,6 +3401,27 @@ export class ToolboxIssueTracker {
     }));
   }
 
+  /**
+   * Die dauerhafte Zustimmung zum Veroeffentlichen fuer das Board des Zugangs (Issue #4004, Plan #4000,
+   * E14): `{ approversDefined, consent }`, `consent` ohne Zustimmung `null`. Eine Tafel, die die Route
+   * nicht kennt, antwortet mit 404; dann ist das Ergebnis `null` und gilt als keine Zustimmung. Jede
+   * andere Stoerung und jede unlesbare oder unvollstaendige Antwort wirft: Sie ist keine Auskunft.
+   */
+  async dauerzustimmungLesen() {
+    const pfad = "/api/kanban/publish-standing-consent";
+    let antwort;
+    try {
+      const res = await this._fetch(pfad);
+      antwort = await res.json();
+    } catch (e) {
+      if (e instanceof BoardError && e.status === 404) return null;
+      throw auftragFehler(e, "GET", pfad);
+    }
+    const feld = dauerzustimmungMangel(antwort);
+    if (feld !== null) throw new BoardError(t("zustimmungAntwortUnerwartet", { pfad, feld }));
+    return antwort;
+  }
+
   /** Ein Aufruf zum Auftrag; ein Fehler nennt Methode und Adresse (siehe auftragFehler). */
   async _auftragAufruf(methode, pfad, aufruf) {
     try {
@@ -3327,6 +3446,30 @@ const bekannteZugangArt = (antwort) => (ZUGANG_ARTEN.includes(antwort?.kind) ? a
 
 /** Ein Zeitpunkt im Wortlaut der Tafel, sonst `null` — nie ein erfundener. */
 const zeitpunkt = (wert) => (typeof wert === "string" && !Number.isNaN(Date.parse(wert)) ? wert : null);
+
+const textMitInhalt = (wert) => typeof wert === "string" && wert.trim() !== "";
+
+/** Die Kennung einer Person: Die Tafel liefert eine Zahl, der Vertrag laesst auch Text zu (Issue #4154). */
+const personKennung = (wert) => textMitInhalt(wert) || (Number.isInteger(wert) && wert > 0);
+
+/** Je Feld einer dauerhaften Zustimmung, wann sein Wert lesbar ist (Issue #4004). */
+const ZUSTIMMUNG_FELDER = Object.freeze({
+  userId: personKennung,
+  name: textMitInhalt,
+  at: (wert) => zeitpunkt(wert) !== null,
+  access: (wert) => ["SESSION", "APP", "KIT"].includes(wert),
+  eligible: (wert) => typeof wert === "boolean",
+});
+
+/** Das erste fehlende oder unlesbare Feld der Antwort zur dauerhaften Zustimmung, sonst `null`. */
+function dauerzustimmungMangel(antwort) {
+  if (typeof antwort?.approversDefined !== "boolean") return "approversDefined";
+  const { consent } = antwort;
+  if (consent === null) return null;
+  if (typeof consent !== "object") return "consent";
+  const feld = Object.keys(ZUSTIMMUNG_FELDER).find((name) => !ZUSTIMMUNG_FELDER[name](consent[name]));
+  return feld === undefined ? null : `consent.${feld}`;
+}
 
 /** Eine Karte der Tafel in der Form, die `listIssues` liefert. */
 const listenKarte = (i) => ({ id: String(i.number), title: i.title, body: i.body, status: i.status, labels: labelNamesFrom(i.labels), type: i.type || "task" });

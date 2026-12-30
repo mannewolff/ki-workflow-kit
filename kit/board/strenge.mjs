@@ -272,16 +272,28 @@ export function vorarbeitGilt(config) {
 }
 
 /** Die Zustimmungen des Taktgebers, die nur ein Mensch erteilt. */
-const ZUSTIMMUNGEN = Object.freeze(["stufe3", "vorarbeit", "nacharbeiten"]);
+const ZUSTIMMUNGEN = Object.freeze(["stufe3", "vorarbeit", "nacharbeiten", "veroeffentlichen"]);
+
+/**
+ * Die Grenzen des Veroeffentlichens von selbst (Issue #4003, Plan #4000 E16): je Feld seine Vorgabe
+ * und ob ein neuer Wert lockerer ist als der bisherige.
+ */
+// SYNC: die Vorgaben (`default`) dieser Felder in templates/workflow.config.schema.json.
+const VEROEFFENTLICHEN_GRENZEN = Object.freeze({
+  veroeffentlichenHoechstzahl: Object.freeze({ vorgabe: 2, lockerer: (alt, neu) => neu > alt }),
+  veroeffentlichenRuheMinuten: Object.freeze({ vorgabe: 10, lockerer: (alt, neu) => neu < alt }),
+});
 
 /**
  * Die Zustimmungen zum selbsttaetigen Umsetzen freigegebener Aufgaben (`pacer.stage3`, intern
  * `taktgeber.stufe3`, Issue #3506) und zur Vorarbeit (`pacer.preparation`, intern
  * `taktgeber.vorarbeit`, Issue #3591) und dazu, technische Nacharbeiten selbst freizugeben
- * (`pacer.followUps`, intern `taktgeber.nacharbeiten`, Issue #3784) gibt nur ein Mensch: Das Kit
+ * (`pacer.followUps`, intern `taktgeber.nacharbeiten`, Issue #3784), und zum Veroeffentlichen von
+ * selbst (`pacer.publish`, intern `taktgeber.veroeffentlichen`, Issue #4003) gibt nur ein Mensch: Das Kit
  * nimmt allein `true` als Zustimmung. Ihr Einschalten zaehlt darum wie eine Abschwaechung — der Hook write-check und das
  * Commit-Gate halten es an, die Einstellungen verlangen eine Bestaetigung. Das Ausschalten ist keine.
- * Ebenso zaehlt jedes Vorverlegen des Zeitpunkts der Zustimmung (`vorverlegung`).
+ * Ebenso zaehlt jedes Vorverlegen des Zeitpunkts der Zustimmung (`vorverlegung`) und jedes Lockern
+ * der Grenzen des Veroeffentlichens (`gelockerteGrenzen`).
  */
 function zustimmungsAbschwaechungen(altC, neuC) {
   const alt = taktgeberVon(altC);
@@ -289,7 +301,22 @@ function zustimmungsAbschwaechungen(altC, neuC) {
   return [
     ...ZUSTIMMUNGEN.filter((z) => alt[z] !== true && neu[z] === true).map((z) => ({ feld: `taktgeber.${z}`, alt: false, neu: true })),
     ...vorverlegung(alt, neu),
+    ...gelockerteGrenzen(alt, neu),
   ];
+}
+
+/**
+ * Eine hoehere Hoechstzahl je Tag und eine kuerzere Wartezeit, solange das Veroeffentlichen von selbst
+ * vorher und nachher eingeschaltet ist (Issue #4003, Plan #4000 E16): Beide bremsen den Kreis aus
+ * Nacharbeit und Veroeffentlichen. Ein fehlender Wert gilt als seine Vorgabe. Schaltet dieselbe
+ * Aenderung erst ein, steht schon die Zustimmung als Abschwaechung.
+ */
+function gelockerteGrenzen(alt, neu) {
+  if (alt.veroeffentlichen !== true || neu.veroeffentlichen !== true) return [];
+  return Object.entries(VEROEFFENTLICHEN_GRENZEN).flatMap(([name, { vorgabe, lockerer }]) => {
+    const wert = (t) => (typeof t[name] === "number" ? t[name] : vorgabe);
+    return lockerer(wert(alt), wert(neu)) ? [{ feld: `taktgeber.${name}`, alt: wert(alt), neu: wert(neu) }] : [];
+  });
 }
 
 /**
@@ -321,7 +348,9 @@ function vorverlegung(alt, neu) {
  * (`buildChecks[].kind`, Issue #3384, #3467), dazu das Einschalten der Zustimmung zum
  * selbsttaetigen Umsetzen (`taktgeber.stufe3`, Issue #3506) oder zur Vorarbeit
  * (`taktgeber.vorarbeit`) und das Vorverlegen ihres Zeitpunkts (`taktgeber.vorarbeitSeit`, Issue #3591)
- * sowie das Einschalten der Nacharbeiten (`taktgeber.nacharbeiten`, Issue #3784).
+ * sowie das Einschalten der Nacharbeiten (`taktgeber.nacharbeiten`, Issue #3784) und des
+ * Veroeffentlichens von selbst (`taktgeber.veroeffentlichen`) und das Lockern seiner Grenzen
+ * (`taktgeber.veroeffentlichenHoechstzahl`, `taktgeber.veroeffentlichenRuheMinuten`, Issue #4003).
  */
 export function strengeVergleich(alt, neu) {
   const altC = istObjekt(alt) ? alt : {};

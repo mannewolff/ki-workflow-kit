@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// A new project sets 8 settings; it can set 95 more.
+// A new project sets 8 settings; it can set 98 more.
 // Example file for .claude/workflow.config.json: every setting a project can set, with the sentence from the settings page.
 // The kit never reads this file, and every update renews it — changes made here are lost.
 // The settings needed at setup are active with example values; all others are commented out with their default.
@@ -367,7 +367,7 @@
     // "enabled": false,
     // The consent to stage 2: from a reviewed and clarified requirement the pacer starts plan, review of the plan and work packages. Default: `false`. Lets the pacer also start plan and packages from a clarified requirement; set it when that should go on without a start too.
     // "stage2": false,
-    // The consent to stage 3: when tasks a human has approved for implementation are ready, the pacer starts implementing them on its own. Default: `false`. Lets the pacer also implement approved tasks on its own; set it when approved work should no longer wait for you to start it.
+    // The consent to stage 3: when tasks a human has approved for implementation are ready, the pacer starts implementing them on its own. Default: `false`. Lets the pacer also implement approved tasks on its own; set it when approved work should no longer wait for you to start it. It publishes nothing; that is what pacer.publish is for.
     // "stage3": false,
     // The consent to the pacer's preparation: with it the pacer clarifies new ideas, prepares open questions with a recommendation for the app, works in answers and goes the chosen way, even without remote operation; without it the human discusses ideas and open questions with the AI on their own computer. Default: `false`. Lets the pacer clarify new ideas and prepare open questions for the app; set it when the business side should answer without an AI of its own.
     // "preparation": false,
@@ -381,6 +381,12 @@
     // "followUps": false,
     // Which share of the pacer's cost limit per day may go to technical follow-up work at most, in percent. Values: 1 to 100. Default: `100`. Limits how much of the cost limit per day goes to follow-up work while pacer.followUps is switched on; set it when business work should take precedence over follow-up work during the day.
     // "followUpsCostShare": 100,
+    // The consent that the pacer publishes finished work on its own: once there has been nothing left to implement for long enough, it starts the publish run itself. Default: `false`. Lets the pacer publish finished work on its own once nothing is left to implement; set it when finished work should no longer wait for your order to publish.
+    // "publish": false,
+    // For how many minutes there must be nothing left to implement before the pacer publishes on its own. Values: from 1. Default: `10`. Decides how long things must be quiet before publishing starts on its own; set it higher when you often approve tasks at short intervals.
+    // "publishQuietMinutes": 10,
+    // How often per day the pacer starts publishing on its own at most. Values: from 1. Default: `2`. Limits how often per day publishing starts on its own; set it higher when finished work should go out more often on the same day, lower when once is enough.
+    // "publishMaxPerDay": 2,
     // Fixed interval in minutes at which the pacer takes its turn in addition to the end of every run. Values: from 1. Default: `60`. Changes how often the pacer gets its turn besides the end of a run; set it when it should look more or less often.
     // "intervalMinutes": 60,
     // Interval in minutes at which the pacer checks whether preparation is due: new ideas, answers, conversation turns and open questions. Values: from 1. Default: `2`. Changes how quickly the pacer reacts to new ideas and answers; set it when it should look more or less often.

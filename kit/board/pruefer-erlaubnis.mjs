@@ -40,7 +40,7 @@ import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-import { LESESCHUTZ, familieVon } from "./config-arten.mjs";
+import { LESESCHUTZ, familieVon, woerter } from "./config-arten.mjs";
 import { normalisiereConfig } from "./config-namen.mjs";
 import { hauptkopieDesWorktrees, projektKennung } from "./fester-ort.mjs";
 import { PLATZHALTER, schwaerzen } from "./geheimnisse.mjs";
@@ -467,8 +467,8 @@ export function erlaubnisZuruecknehmen({ aufruf, wurzel = process.cwd(), ordner,
 
 // --- Aufruf (E3) ----------------------------------------------------------------------
 
-/** Die Woerter einer Kommandozeile: am Leerraum zerlegt, ohne Shell. */
-export const woerter = (zeile) => zeile.trim().split(/\s+/).filter(Boolean);
+// Die Zerlegung steht im Katalog neben der Familie eines Eintrags (Issue #4002); ihr Name bleibt hier erreichbar.
+export { woerter };
 
 /** Argumente der Lesegrenze, `null` heisst: keine bekannt. Ein leeres Feld ist keine Grenze. */
 export function lesegrenzeVon({ command, lesegrenze }) {
